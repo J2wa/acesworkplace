@@ -11,13 +11,31 @@ async function req(path,body,cookie='',status=200){const r=await handle(new Requ
 const cookie=r=>r.headers.get('set-cookie').split(';')[0];
 try{
 // Start with the prior deployed schema; the authenticated request must add payment tables safely.
-for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')&&!f.startsWith('0002')&&!f.startsWith('0005')&&!f.startsWith('0006')&&!f.startsWith('0007')&&!f.startsWith('0015')).sort())for(const sql of readFileSync('drizzle/'+f,'utf8').split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
+for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')&&!f.startsWith('0002')&&!f.startsWith('0005')&&!f.startsWith('0006')&&!f.startsWith('0007')&&!f.startsWith('0015')&&!f.startsWith('0018')).sort())for(const sql of readFileSync('drizzle/'+f,'utf8').split('--> statement-breakpoint').map(s=>s.trim()).filter(Boolean))await db.prepare(sql).run();
 const admin=cookie((await req('auth/setup',{name:'Coordinator',email:'admin@example.com',password:randomBytes(24).toString('hex'),bootstrap_token:process.env.BOOTSTRAP_TOKEN})).r);
 await req('workspace',null,admin);assert(await db.prepare('SELECT version FROM payroll_schema_version WHERE version=1').first());
 const passA=randomBytes(24).toString('hex'),passB=randomBytes(24).toString('hex');
 await req('users',{name:'Alice',email:'alice@example.com',role:'EMPLOYEE',active:1,password:passA},admin);await req('users',{name:'Bob',email:'bob@example.com',role:'EMPLOYEE',active:1,password:passB},admin);
 let workspace=(await req('workspace',null,admin)).j;const alice=workspace.users.find(u=>u.email==='alice@example.com').id,bob=workspace.users.find(u=>u.email==='bob@example.com').id;
 const a=cookie((await req('auth/login',{email:'alice@example.com',password:passA})).r),b=cookie((await req('auth/login',{email:'bob@example.com',password:passB})).r);
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=','base64');
+const image=new File([png],'test.png',{type:'image/png'});
+async function upload(path,fields,session,status=200){
+ const form=new FormData();for(const [key,value] of Object.entries(fields))form.set(key,value);
+ const response=await handle(new Request(origin+'/api/'+path,{method:'POST',headers:{Origin:origin,Cookie:session},body:form}));
+ assert.equal(response.status,status,path+' '+(response.ok?'':await response.text()));checks++;
+}
+const payout={bank_name:'Test Bank',account_name:'Alice Example'};
+await req('profile/payout',null,'',401);
+await upload('profile/payout',payout,a,400);
+await upload('profile/payout',{...payout,qr:image},a);
+await upload('profile/payout',{...payout,bank_name:'Updated Bank'},a);
+const savedPayout=(await req('profile/payout?user='+alice,null,admin)).j;
+assert.equal(savedPayout.bank_name,'Updated Bank');assert.equal(savedPayout.qr_image,'data:image/png;base64,'+png.toString('base64'));
+await req('profile/payout?user='+alice,null,b,403);
+await upload('profile/payout?user='+alice,payout,b,403);
+await upload('profile/payout',{...payout,qr:new File(['text'],'fake.png',{type:'image/png'})},a,400);
+assert.equal((await req('profile/payout',null,b)).j,null);
 const project=(await req('projects',{name:'Hourly project',time_tracking_enabled:1,description:'',status:'active',hourly_target:40,rate_cents:6000,client_rate_cents:10000,pay_basis:'WORKING_HOUR',color:'#2563eb',employee_ids:[alice,bob]},admin)).j.id;
 await req('accounts',{project_id:project,name:'Hourly account',active:1,sheet_tab:'',employee_ids:[alice,bob]},admin);workspace=(await req('workspace',null,admin)).j;const account=workspace.accounts.find(x=>x.project_id===project).id;
 const taskBody={date:'2026-10-31',project_id:project,account_id:account,duration:'0:03:00',status:'PENDING',minutes:60,notes:'Original work'};
@@ -35,6 +53,9 @@ const standalone=(await req('time',{project_id:project,start_ms:midnight('2026-1
 await req('timesheets',{week_start:'2026-10-19',action:'submit'},a);await req('timesheets',{week_start:'2026-10-19',user_id:alice,action:'approve'},admin);
 const filters={from:'2026-10-01',to:'2026-11-30',employee:'',project:'',account:'',status:''};
 await req('payroll/preview',{filters},a,403);await req('payroll/preview',{filters},'',401);
+const scoped=(await req('payroll/preview',{filters:{account:taskAccount}},admin)).j;
+assert.deepEqual(scoped.people.map(p=>p.user_id),[alice]);assert.equal(scoped.total_cents,12345);
+assert(scoped.items.every(item=>item.lines.every(line=>line.account_id===taskAccount)));
 let preview=(await req('payroll/preview',{filters},admin)).j;
 assert.equal(preview.total_cents,27345);assert.equal(preview.people.length,2);assert.equal(preview.task_count,3);assert.equal(preview.time_count,1);
 const payload={filters,signature:preview.signature,request_id:randomUUID(),reference:'PAY-REFERENCE-001',notes:'Recorded payment'};
@@ -54,6 +75,14 @@ for(const table of ['payment_batches','payment_invoices','payment_invoice_items'
 await db.prepare('DROP TRIGGER test_payment_failure').run();
 const paid=(await req('payroll/pay',payload,admin)).j;assert.equal(paid.invoices.length,2);
 const aliceInvoice=paid.invoices.find(invoice=>invoice.user_id===alice),bobInvoice=paid.invoices.find(invoice=>invoice.user_id===bob);
+const proofPath='invoices/'+aliceInvoice.id+'/proof';
+assert.equal((await req(proofPath,null,a)).j,null);
+await upload(proofPath,{proof:image},a,403);
+await upload(proofPath,{proof:image},admin);
+await req(proofPath,null,b,404);await req(proofPath,null,'',401);
+const proof=await req(proofPath,null,a);
+assert.equal(proof.j.image,savedPayout.qr_image);assert.equal(proof.r.headers.get('cache-control'),'private, no-store');
+assert.equal((await req('invoices/'+bobInvoice.id+'/proof',null,admin)).j,null);
 assert.equal(aliceInvoice.total_cents,24345);assert.equal(bobInvoice.total_cents,3000);
 const repeat=(await req('payroll/pay',payload,admin)).j;assert.equal(repeat.already_recorded,true);assert.equal((await db.prepare('SELECT COUNT(*) count FROM payment_invoices').first()).count,2);
 await req('payroll/pay',{...payload,request_id:randomUUID()},admin,409);

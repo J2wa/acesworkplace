@@ -60,3 +60,17 @@ export const contractTemplates = sqliteTable('contract_templates', { id:text('id
 export const contractAssignments = sqliteTable('contract_assignments', { id:text('id').primaryKey(), template_id:text('template_id').notNull().references(()=>contractTemplates.id), user_id:text('user_id').notNull().references(()=>users.id), assigned_at:integer('assigned_at').notNull() }, t=>[uniqueIndex('contract_assignment_unique').on(t.template_id,t.user_id)]);
 export const contractSignatures = sqliteTable('contract_signatures', { assignment_id:text('assignment_id').primaryKey().references(()=>contractAssignments.id), signer_name:text('signer_name').notNull(), signer_email:text('signer_email').notNull(), address:text('address').notNull(), method:text('method',{enum:['typed','drawn','uploaded']}).notNull(), consent:text('consent').notNull(), signed_at:integer('signed_at').notNull(), document_sha256:text('document_sha256').notNull(), pdf_base64:text('pdf_base64').notNull() });
 export const userOnboarding = sqliteTable('user_onboarding', { user_id:text('user_id').primaryKey().references(()=>users.id,{onDelete:'cascade'}), require_password_change:integer('require_password_change').notNull().default(1) });
+
+export const payoutProfiles = sqliteTable('payout_profiles', {
+  user_id: text('user_id').primaryKey().references(() => users.id, {onDelete:'cascade'}),
+  bank_name: text('bank_name').notNull(),
+  account_name: text('account_name').notNull(),
+  qr_image: text('qr_image').notNull(),
+});
+
+export const paymentProofs = sqliteTable('payment_proofs', {
+  invoice_id: text('invoice_id').primaryKey().references(() => paymentInvoices.id),
+  image: text('image').notNull(),
+  uploaded_by: text('uploaded_by').notNull().references(() => users.id),
+  uploaded_at: integer('uploaded_at').notNull(),
+});

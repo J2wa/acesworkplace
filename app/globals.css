@@ -974,3 +974,12 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
  .bento-history .search-box input{width:100%}
  .queue-list{max-height:380px}
 }
+
+.payment-qr, .payment-receipt { display: block; max-width: 100%; height: auto; object-fit: contain; margin: .75rem 0; }
+.payment-qr { width: 18rem; }
+.payment-receipt { width: min(100%, 36rem); }
+.invoice-proof { margin: 1rem 0; }
+.payout-details dl { margin: .5rem 0; }
+.payout-details dd { margin: 0 0 .5rem; font-weight: 600; }
+.pay-dialog .payout-review { padding: .75rem 0; }
+.pay-dialog .payout-review summary { cursor: pointer; }

@@ -1,4 +1,5 @@
 'use client';
+import { PayoutProfile } from './payment-details';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Download,Eye,FileText,PenLine,Upload,CheckCircle2} from 'lucide-react';
 import type { OnboardingRequirements } from '@/lib/contracts';
@@ -140,6 +141,7 @@ export default function ProfileContracts({user,onPasswordChange,onReload,onboard
  async function importUsers(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');setNotice('');try{const users=employees.trim().split(/\r?\n/).filter(Boolean).map((line,i)=>{const parts=line.split(/\t|,/).map(v=>v.trim());if(parts.length!==2||!parts[0]||!parts[1])throw new Error(`Line ${i+1}: use Full name, email address.`);return{name:parts[0],email:parts[1]};});const result=await(await request('users/bulk',{users,initial_password:initialPassword})).json();setNotice(result.message+(result.existing.length?' Existing: '+result.existing.join(', '):''));setInitialPassword('');setEmployees('');await onReload();await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function publish(e:React.FormEvent){e.preventDefault();if(!template)return;setBusy(true);setError('');try{if(template.size>1_100_000)throw new Error('Upload the prepared agreement PDF under 1.1 MB.');await request('contracts/templates',{pdf_base64:await b64(template),confirm_all_employees:allConfirmed});setNotice('The agreement is now assigned to every employee account, including future employees.');setTemplate(null);setAllConfirmed(false);await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <div className="profile-contracts">{!onboarding&&<section className="card contract-card"><span className="eyebrow">YOUR PROFILE</span><h2>{user.name}</h2><p>{user.email}</p><button className="button" onClick={onPasswordChange}>Change password</button>{required&&<p className="notice">Choose a personal password before signing your contract. Your other sessions will be signed out.</p>}</section>}
+ {!onboarding && <PayoutProfile key={user.id}/>}
  {error&&<div className="error-inline" role="alert">{error}</div>}{notice&&<div className="notice" role="status">{notice}</div>}
  <section className="card contract-card">
   <div className="contract-heading"><FileText/><div><h2>{isAdmin?'Employee contracts':'Your contracts'}</h2><p>{isAdmin?'Track pending and signed agreements across the team.':'Review your agreement, sign electronically, and keep a copy.'}</p></div></div>
