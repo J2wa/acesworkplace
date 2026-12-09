@@ -1,3 +1,4 @@
+import { payoutProfile, paymentProof } from './payment-details';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
 import {returnTask} from './return-task';
@@ -187,6 +188,7 @@ export async function handle(req: Request) {
                 fail('Complete your employee onboarding before opening the workspace.', 403);
             }
         }
+        if (path === 'profile/payout') return await payoutProfile(req, u);
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
         if (path === 'workspace' && method === 'GET')
             return json(await snapshot(u, new URL(req.url).searchParams));
@@ -204,6 +206,8 @@ export async function handle(req: Request) {
 
             return json(result);
         }
+        const proofRoute = /^invoices\/([^/]+)\/proof$/.exec(path);
+        if (proofRoute) return await paymentProof(req, u, proofRoute[1]);
         if (path.startsWith('invoices/') && method === 'GET') {
             const invoice = await invoiceDetail(u, path.slice('invoices/'.length));
             if (new URL(req.url).searchParams.get('format') === 'pdf') {
