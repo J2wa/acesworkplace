@@ -676,7 +676,7 @@ main>.card,main>section{animation-delay:.07s}
 
 /* Top-nav shell (replaces desktop sidebar, keeps mobile drawer <= 1024px) */
 .topnav-shell{display:block}
-.topnav-shell .sidebar.mobile-drawer{display:none}
+@media(min-width:1025px){.topnav-shell .sidebar.mobile-drawer{display:none}}
 .topnav-shell .main-shell{margin-left:0}
 .topnav-shell main{max-width:1440px;margin:0 auto;padding:28px 32px 104px}
 
