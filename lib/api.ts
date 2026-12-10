@@ -2,13 +2,13 @@ import { payoutProfile, paymentProof } from './payment-details';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
 import {returnTask} from './return-task';
-import {snapshot, taskPage} from './workspace';
+import {snapshot, taskPage, employeeTaskArchive} from './workspace';
 import {passwordHashInfo, needsPasswordUpgrade} from './passwords.mjs';
 import {throttleLogin} from './login-security';
 import {accountCredentials} from './account-credentials';
 import {claimsTransaction,claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
-import { deleteTasks, editTask } from './task-mutations';
+import { deleteTasks, editTask, failTask } from './task-mutations';
 import {recordPresence,presenceList} from './presence';
 import { ensureWorkAccountDeletion, changeWorkAccountDeletion } from './work-account-deletion';
 import { ensureProjectLinks, projectLinkFields, resolveProjectLinks } from './project-links';
@@ -18,6 +18,7 @@ import { projectArchive } from './project-archive';
 import { ensureDeletionSchema, changeDeletion } from './admin-deletion';
 import { invoicePdf } from './invoice-pdf';
 import { getClient } from './database';
+import { databaseHealth } from './database-health';
 import { z } from 'zod';
 import { DB, stmt, one, all, id, sha, token, hashPassword, checkPassword, cookie, setCookie, session, loginResponse, fail, originCheck, audit, config, constantEqual } from './auth';
 import { parseDuration, taskHours, hoursSignature, payrollRows, PAY_BASES, allocateTaskTime, duration, day, midnight, weekStart, addDays, splitDays, STATUSES, csv, xlsx } from './core.mjs';
@@ -143,6 +144,10 @@ export async function handle(req: Request) {
         const u = await session(req, !['sync','presence','admin/presence'].includes(path) && !((path === 'workspace' || (path === 'tasks' && method === 'GET')) && new URL(req.url).searchParams.get('background') === '1'));
         if (!u)
             fail('Your session has expired. Please sign in.', 401);
+        if (path === 'admin/database-health' && method === 'GET') {
+            admin(u);
+            return json(await databaseHealth());
+        }
         await ensurePayrollSchema();
         await ensureLogSchema(); await ensureTimerSchema(getClient()); await ensureEmployeeApproval(); await ensureDeletionSchema(); await ensureProfitSchema(getClient()); await ensureProjectLinks(); await ensureWorkAccountDeletion(); await ensureClaimsSchema(getClient());
         if (path === 'admin/project-archive/export' && method === 'POST') {
@@ -193,6 +198,10 @@ export async function handle(req: Request) {
         if (path === 'workspace' && method === 'GET')
             return json(await snapshot(u, new URL(req.url).searchParams));
         if (path === 'tasks' && method === 'GET') return json(await taskPage(u, new URL(req.url).searchParams));
+        if (path === 'tasks/archive' && method === 'GET') {
+            const page = z.coerce.number().int().min(0).max(1000000).parse(new URL(req.url).searchParams.get('page') ?? 0);
+            return json(await employeeTaskArchive(u,page));
+        }
         if (['payroll/preview', 'payroll/pay'].includes(path) && method === 'POST') {
             admin(u);
             const filtersInput = z.object({ from: date.optional(), to: date.optional(), employee: z.string().max(100).optional(), project: z.string().max(100).optional(), account: z.string().max(100).optional(), status: z.string().max(50).optional() }).strict();
@@ -231,6 +240,11 @@ export async function handle(req: Request) {
             if(path==='claims/admin')return json(await changeClaim(u,body,'admin'));
         }
         if (path === 'tasks/return' && method === 'POST') return json(await returnTask(u,await req.json()));
+        if (path === 'tasks/fail' && method === 'POST') {
+            admin(u);
+            const input = z.object({id:uid,version:z.number().int().positive(),reason:z.string().trim().max(2000).default('')}).strict().parse(await req.json());
+            return json(await failTask(u,input));
+        }
         if (path === 'tasks' && method === 'POST') {
             const b = taskInput.parse(await req.json());
             if (b.id) { await editTask(u,b);  return json({saved:true,id:b.id,sync:'queued'}); }
@@ -351,6 +365,7 @@ export async function handle(req: Request) {
             for (const selected of b.tasks) {
                 const task = tasks.find(task => task.id === selected.task_id);
                 if (!task) fail('A selected task no longer exists. Refresh before approving hours.', 404);
+                if (task.status === 'FAILED') fail('Failed tasks are archived.',409);
                 const linked = times.filter(time => time.task_id === task.id);
                 if (!linked.length || linked.some(time => time.end_ms === null) || linked.reduce((sum, time) => sum + time.end_ms - time.start_ms, 0) <= 0) fail(`Task ${task.video_id}: Log hours and stop linked timers before reviewing.`);
                 const signature = hoursSignature(task, linked);
@@ -369,6 +384,7 @@ export async function handle(req: Request) {
             const b = z.object({ task_id: uid, signature: z.string().max(100000), action: z.enum(['approve', 'return']) }).parse(await req.json());
             const task = await one('SELECT * FROM task_entries WHERE id=?', b.task_id);
             if (!task) fail('Task not found.', 404);
+            if (task.status === 'FAILED') fail('Failed tasks are archived.',409);
             const times = await all('SELECT * FROM time_entries WHERE task_id=? ORDER BY id', b.task_id);
             if (!times.length || times.some(t => !t.end_ms)) fail('Log hours and stop linked timers before reviewing.');
             const signature = hoursSignature(task, times);
@@ -486,7 +502,7 @@ export async function handle(req: Request) {
         }
         if (path === 'projects' && method === 'POST') {
             admin(u);
-            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: z.array(uid) }).parse(await req.json());
+            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: z.array(uid) }).parse(await req.json());
             const eid = b.id ?? id(), old = await one('SELECT p.*,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=?', eid);
             if (b.id && await one("SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?", b.id)) fail('Restore this deleted record before editing it.',409);
             if (b.id && !old)
@@ -502,6 +518,11 @@ export async function handle(req: Request) {
             ss.push(audit(u,'project_task_claiming',eid,'updated',priorClaim,claiming));
             ss.push(stmt('INSERT INTO project_links(project_id,work_enabled,work_url,assistant_enabled,assistant_url) VALUES(?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET work_enabled=excluded.work_enabled,work_url=excluded.work_url,assistant_enabled=excluded.assistant_enabled,assistant_url=excluded.assistant_url',eid,links.work_enabled,links.work_url,links.assistant_enabled,links.assistant_url));
             if (b.client_rate_cents !== undefined) ss.push(stmt('INSERT INTO project_client_rates(project_id,rate_cents) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET rate_cents=excluded.rate_cents',eid,b.client_rate_cents));
+            if (b.pay_basis === 'TASK' && b.task_target !== undefined) {
+                ss.push(b.task_target === null
+                    ? stmt('DELETE FROM project_task_targets WHERE project_id=?',eid)
+                    : stmt('INSERT INTO project_task_targets(project_id,target) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET target=excluded.target',eid,b.task_target));
+            }
             ss.push(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) SELECT id,'pending',? FROM task_entries WHERE project_id=? ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", now, eid));
             await DB().batch(ss);
 
@@ -610,6 +631,8 @@ export async function handle(req: Request) {
             return json({ error: 'Time tracking is disabled for this project. Ask an administrator to enable it in project settings.' }, 403);
         if (message.includes('running_timer'))
             return json({ error: 'Stop your timer before submitting this week.' }, 409);
+        if (message.includes('failed_task'))
+            return json({ error: 'Failed tasks are archived.' }, 409);
         if (message.includes('overlapping_time'))
             return json({ error: 'This time overlaps another entry or running timer.' }, 409);
         if (message.includes('week_locked'))

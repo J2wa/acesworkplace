@@ -24,7 +24,7 @@ export function taskQuery(q: URLSearchParams, actor: {id:string;role:string}) {
     reverse:z.enum(['true','false']).default('true'),
   }).parse(Object.fromEntries([...q].filter(([,v])=>v!=='')));
   if (input.from && input.to && input.from > input.to) fail('Choose a valid date range.');
-  const where:string[] = [], args:unknown[] = [];
+  const where:string[] = ["t.status!='FAILED'"], args:unknown[] = [];
   const condition = (sql:string,value:unknown) => {where.push(sql);args.push(value);};
   if(actor.role !== 'ADMIN') condition('t.user_id=?',actor.id);
   if(input.from) condition('t.date>=?',input.from);

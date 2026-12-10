@@ -113,6 +113,10 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const todayManila = day(now);
   const currentWeek = weekStart(todayManila);
   const currentWeekEnd = addDays(currentWeek, 6);
+  const projectScope = filters.project ? projects.filter(p => p.id === filters.project) : allowedProjects;
+  const taskProgressView = projectScope.length > 0 && projectScope.every(p => p.pay_basis === 'TASK');
+  const approvedPerTask = useMemo(() => tasks.filter(t => t.pay_basis === 'TASK' && t.status === 'APPROVED'), [tasks]);
+  const chartWeek = taskProgressView ? weekStart(filters.to || todayManila) : currentWeek;
 
   // --- Task status distribution (from filtered tasks) ---
   const distribution = useMemo(() => {
@@ -137,29 +141,37 @@ export default function OverviewBento(props: OverviewBentoProps) {
     };
   }, [tasks]);
 
-  // --- Mon-Sun Manila daily hours for the 7-day bar chart ---
+  // --- Mon-Sun Manila project activity ---
   const dailyBars = useMemo(() => {
     const days = Array.from({ length: 7 }, (_, i) => {
-      const date = addDays(currentWeek, i);
+      const date = addDays(chartWeek, i);
       return {
         date,
         label: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i],
-        seconds: 0,
+        value: 0,
         isToday: date === todayManila,
       };
     });
     const byDate = new Map(days.map(d => [d.date, d]));
-    for (const t of times) {
-      const slices = splitDays(t.start_ms, t.end_ms ?? now);
-      for (const s of slices) {
-        const slot = byDate.get(s.date);
-        if (slot) slot.seconds += s.seconds;
+    if (taskProgressView) {
+      for (const task of approvedPerTask) {
+        const slot = byDate.get(task.date);
+        if (slot) slot.value++;
+      }
+    } else {
+      for (const time of times) {
+        for (const slice of splitDays(time.start_ms, time.end_ms ?? now)) {
+          const slot = byDate.get(slice.date);
+          if (slot) slot.value += slice.seconds;
+        }
       }
     }
-    const maxSec = Math.max(3600, ...days.map(d => d.seconds));
-    const weekTotal = days.reduce((sum, d) => sum + d.seconds, 0);
-    return { days, maxSec, weekTotal };
-  }, [times, currentWeek, todayManila, now]);
+    const maxValue = Math.max(taskProgressView ? 1 : 3600, ...days.map(d => d.value));
+    const weekTotal = days.reduce((sum, d) => sum + d.value, 0);
+    return { days, maxValue, weekTotal };
+  }, [times, approvedPerTask, chartWeek, todayManila, now, taskProgressView]);
+  const chartUnits = taskProgressView ? 'approved tasks' : 'hrs';
+  const chartValue = (value: number) => taskProgressView ? value.toLocaleString() : hours(value);
 
   // --- Scoped earnings (Employee) / Payable team payroll (Admin) ---
   const employeeApprovedCents = useMemo(
@@ -589,28 +601,28 @@ export default function OverviewBento(props: OverviewBentoProps) {
           </div>
         </article>
 
-        {/* Column 2, Top — Hours (7-day Manila bar chart) */}
+        {/* Column 2, Top — Project activity */}
         <article className="bento-card bento-hours">
           <div className="bento-card__head">
             <div>
-              <span className="bento-eyebrow">{isAdmin ? 'TEAM WORKING HOURS' : 'LOGGED HOURS'}</span>
+              <span className="bento-eyebrow">{taskProgressView ? 'APPROVED TASKS' : isAdmin ? 'TEAM WORKING HOURS' : 'LOGGED HOURS'}</span>
               <div className="bento-kpi-value tabular">
-                {hours(totalSeconds)}
-                <span>hrs</span>
+                {taskProgressView ? approvedPerTask.length.toLocaleString() : hours(totalSeconds)}
+                <span>{taskProgressView ? 'tasks' : 'hrs'}</span>
               </div>
             </div>
             <button
               type="button"
               className="icon-button bento-corner-link"
-              title="Open Timesheets"
-              aria-label="Open Timesheets"
-              onClick={() => go('Timesheets')}
+              title={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
+              aria-label={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
+              onClick={() => go(taskProgressView ? 'Task log' : 'Timesheets')}
             >
               <ArrowUpRight size={17} />
             </button>
           </div>
 
-          <div className="hours-chart" aria-label="Monday to Sunday daily hours in Asia/Manila">
+          <div className="hours-chart" aria-label={'Monday to Sunday · '+chartUnits+' · Asia/Manila'}>
             <div className="hours-guides" aria-hidden="true">
               <span />
               <span />
@@ -618,12 +630,12 @@ export default function OverviewBento(props: OverviewBentoProps) {
             </div>
             <div className="hours-bars">
               {dailyBars.days.map(d => {
-                const pct = d.seconds > 0 ? Math.max(8, Math.round((d.seconds / dailyBars.maxSec) * 100)) : 4;
+                const pct = d.value > 0 ? Math.max(8, Math.round((d.value / dailyBars.maxValue) * 100)) : 4;
                 return (
                   <div key={d.date} className={'hours-col' + (d.isToday ? ' is-today' : '')}>
-                    <div className="hours-col__track" title={`${d.label} (${shortDate(d.date)}): ${hours(d.seconds)} hrs`}>
+                    <div className="hours-col__track" title={`${d.label} (${shortDate(d.date)}): ${chartValue(d.value)} ${chartUnits}`}>
                       <span
-                        className={'hours-col__bar' + (d.seconds === 0 ? ' is-zero' : '')}
+                        className={'hours-col__bar' + (d.value === 0 ? ' is-zero' : '')}
                         style={{ height: `${pct}%` }}
                       />
                     </div>
@@ -636,7 +648,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
           <div className="bento-card__foot">
             <span className="tabular">
-              This week: <b>{hours(dailyBars.weekTotal)}h</b>
+              {chartWeek === currentWeek ? 'This week' : 'Week of '+shortDate(chartWeek)} · <b>{chartValue(dailyBars.weekTotal)} {chartUnits}</b>
             </span>
             <span>
               {isAdmin
@@ -772,6 +784,11 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             <button type="button" className="button row-action" disabled={busy} onClick={() => open('task', t)}>
                               Review
                             </button>
+                            {t.pay_basis === 'TASK' && (
+                              <button type="button" className="button row-action task-delete-action" disabled={busy || !!mutationReason(t,false)} title={mutationReason(t,false)} onClick={() => open('fail-task',t)}>
+                                Fail
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="button primary row-action"
@@ -1408,7 +1425,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             <td className="overview-annotator-cell">{person(t.user_id)}</td>
                           )}
                           <td className="tabular">
-                            <strong>{duration(t.spent_seconds)}</strong>
+                            <strong>{t.pay_basis === 'TASK' ? 'Per task' : duration(t.spent_seconds)}</strong>
                             {t.pay_basis === 'VIDEO_HOUR' && (
                               <small className="cell-sub">Vid {duration(t.duration_seconds)}</small>
                             )}
