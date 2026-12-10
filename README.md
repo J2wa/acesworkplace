@@ -37,6 +37,8 @@ Passwords are salted and hashed. Sessions expire after 30 minutes idle or 12 hou
 
 The existing Vercel project is `aces-intelligence-workhub` in the `aces-intelligence` team. Use the repository root, `main`, the Next.js preset, and Node.js 24. See the [deployment instructions](docs/VERCEL_MIGRATION.md) for database migrations, OAuth setup, Google Sheets, and smoke checks. Required production variables are APP_URL, TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, ADMIN_EMAIL, ADMIN_NAME and ADMIN_PASSWORD_HASH. Google login additionally requires GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET. These are server secrets: never prefix them with NEXT_PUBLIC_.
 
+The admin **Database health** page checks the Workspace database connection and size. To show organization-wide Turso usage and plan capacity, set `TURSO_ORGANIZATION_SLUG` and a server-side `TURSO_PLATFORM_API_TOKEN`. For team-wide Vercel invocation totals, set `VERCEL_USAGE_TEAM_ID` and a `VERCEL_USAGE_TOKEN` with access to that team's billing data. Set `VERCEL_FUNCTION_INVOCATION_BUDGET` to the number of invocations budgeted per calendar month to display remaining invocations. The page flags known usage at 80% of an allowance and shows unknown status when it cannot assess all configured resources.
+
 ## Seed and checks
 
 For an empty local migrated database, set SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD and SEED_EMPLOYEE_PASSWORD in .env.local, then run pnpm seed. It creates an admin, three employees, two projects, work accounts and synthetic entries. No default passwords are included; remote production seeding is refused.

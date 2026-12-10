@@ -1,4 +1,4 @@
-import {all,stmt,config} from './auth';
+import {all,stmt,config,fail} from './auth';
 import {claimsReadTransaction,claimsSnapshot} from './claims';
 import {companyProfitRows} from './profit-core.mjs';
 import {workspaceRange,taskQuery} from './workspace-query';
@@ -16,7 +16,7 @@ export async function snapshot(u: {id:string;role:string}, q?: URLSearchParams) 
     const timeArgs = !lightTasks && range ? [range.end,range.start,range.weekEnd,range.weekStart] : [];
     const taskRange = lightTasks ? 't.id IN (SELECT task_id FROM time_entries WHERE end_ms IS NULL)' : range ? '(t.date BETWEEN ? AND ? OR t.id IN (SELECT task_id FROM time_entries t WHERE '+timeRange+'))' : '1=1';
     const taskArgs = !lightTasks && range ? [range.from,range.to,...timeArgs] : [];
-    const taskWhere = where + (where ? ' AND ' : ' WHERE ') + taskRange;
+    const taskWhere = where + (where ? ' AND ' : ' WHERE ') + "t.status!='FAILED' AND " + taskRange;
     const selectedTasks = 'SELECT t.id FROM task_entries t' + taskWhere;
     const timesWhere = where + (where ? ' AND ' : ' WHERE ') + '('+timeRange+' OR t.task_id IN ('+selectedTasks+'))';
     const result = {
@@ -32,7 +32,8 @@ export async function snapshot(u: {id:string;role:string}, q?: URLSearchParams) 
     };
     const claimSettings = await all('SELECT * FROM project_task_claiming');
     const claimSettingsMap = new Map(claimSettings.map(c=>[c.project_id,c]));
-    result.projects = result.projects.map(p=>{const c=claimSettingsMap.get(p.id);return {...p,claiming_enabled:c?.enabled??0,claim_deadline_hours:c?.deadline_hours??24,claim_max_active:c?.max_active??1};});
+    const taskTargets = new Map((await all('SELECT project_id,target FROM project_task_targets')).map(row=>[row.project_id,row.target]));
+    result.projects = result.projects.map(p=>{const c=claimSettingsMap.get(p.id);return {...p,task_target:taskTargets.get(p.id)??null,claiming_enabled:c?.enabled??0,claim_deadline_hours:c?.deadline_hours??24,claim_max_active:c?.max_active??1};});
     const claimMap = new Map(task_pool.map(c=>[c.task_entry_id,c]));
     result.tasks = result.tasks.map(t=>{const c=claimMap.get(t.id);return {...t,claim_id:c?.id??null,claim_status:c?.status??null,claim_deadline_at:c?.deadline_at??null,claim_overdue:c?.overdue??0};});
     const reviews = await all('SELECT r.* FROM task_hour_reviews r WHERE r.task_id IN ('+selectedTasks+')',...args,...taskArgs);
@@ -47,6 +48,20 @@ export async function snapshot(u: {id:string;role:string}, q?: URLSearchParams) 
 }
 
 const TASK_SELECT = 'SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,EXISTS(SELECT 1 FROM deleted_task_sync d WHERE d.task_id=t.id) AS removal_pending,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t';
+
+export async function employeeTaskArchive(u: {id:string;role:string}, page: number) {
+ if (u.role !== 'EMPLOYEE') fail('Employee access required.',403);
+ const limit = 25;
+ return claimsReadTransaction(async tx => {
+    const [count, entries] = await tx.batch([
+        stmt("SELECT COUNT(*) AS total FROM task_entries WHERE user_id=? AND status='FAILED'",u.id),
+        stmt(`SELECT t.id,t.video_id,t.date,t.updated_at,t.notes,p.name AS project,a.name AS account
+              FROM task_entries t JOIN projects p ON p.id=t.project_id JOIN accounts a ON a.id=t.account_id
+              WHERE t.user_id=? AND t.status='FAILED' ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?`,u.id,limit,page*limit)
+    ]);
+    return {tasks:entries.rows,total:Number(count.rows[0].total),limit};
+ });
+}
 
 export async function taskPage(u: {id:string;role:string}, params: URLSearchParams) {
  const query = taskQuery(params,u);

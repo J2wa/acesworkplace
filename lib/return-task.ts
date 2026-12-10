@@ -9,6 +9,7 @@ export async function returnTask(u:{id:string;role:string},input:unknown){
   const one=async(sql:string,...args:any[])=>(await tx.execute(stmt(sql,...args))).rows[0];
   const task=await one('SELECT * FROM task_entries WHERE id=?',b.id);
   if(!task)fail('Task not found.',404);
+  if(task!.status==='FAILED')fail('Failed tasks are archived.',409);
   if(task!.version!==b.version)fail('Task changed. Refresh and retry.',409);
   if(await one('SELECT 1 FROM payment_tasks WHERE task_id=? UNION ALL SELECT 1 FROM payment_invoice_items WHERE task_id=? OR time_entry_id IN (SELECT id FROM time_entries WHERE task_id=?) UNION ALL SELECT 1 FROM payment_times WHERE time_entry_id IN (SELECT id FROM time_entries WHERE task_id=?)',b.id,b.id,b.id,b.id))fail('Paid or invoiced tasks cannot be returned.',409);
   const times=(await tx.execute(stmt('SELECT * FROM time_entries WHERE task_id=? ORDER BY id',b.id))).rows;

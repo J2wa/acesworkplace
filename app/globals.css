@@ -476,6 +476,11 @@ th .cell-sub{text-transform:none;letter-spacing:0;font-weight:500;color:var(--su
 .badge.approved,.badge.active{color:var(--success);background:var(--success-soft)}
 .badge.pending,.badge.submitted{color:var(--warning);background:var(--warning-soft)}
 .badge.returned,.badge.deleted{color:var(--danger);background:var(--danger-soft)}
+.archived-task-notes{min-width:12rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.database-health-summary{margin-bottom:1rem}
+.capacity-metric{display:grid;gap:.35rem}
+.capacity-metric progress{display:block;width:100%;height:.5rem;accent-color:var(--green)}
+.capacity-metric progress.capacity-risk{accent-color:var(--danger)}
 .badge.paid,.badge.running{color:var(--accent-strong);background:var(--green-soft)}
 .badge.skipped,.badge.draft,.badge.inactive,.badge.archived,.badge.not{color:var(--muted);background:var(--neutral-soft)}
 

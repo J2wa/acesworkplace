@@ -367,6 +367,70 @@ for (const target of [eligible,skipped,returned]) {
 }
 checks+=15;
 
+// Failure archives a per-task entry for its owner and keeps it out of active work and pay.
+const failTarget=await createMutation('FAIL-ARCHIVE');
+await req('tasks/fail',{id:failTarget,version:1},employee,403);
+await req('tasks/fail',{id:failTarget,version:2},admin,409);
+await req('tasks/fail',{id:failTarget,version:1,reason:'Review did not pass'},admin);
+await req('tasks/fail',{id:foreign,version:1},admin);
+await req('tasks/return',{id:failTarget,version:2,reason:'Reopen'},admin,409);
+await req('tasks/delete',{id:failTarget,version:2},admin,409);
+await req('tasks/archive',null,admin,403);
+const archivedTasks=(await req('tasks/archive',null,employee)).j;
+assert.equal(archivedTasks.total,1);
+assert.equal(archivedTasks.tasks[0].id,failTarget);
+assert.match(archivedTasks.tasks[0].notes,/Review did not pass/);
+assert.equal(archivedTasks.tasks[0].project,'Task mutation QA');
+assert.equal((await req('tasks?search=FAIL-ARCHIVE',null,admin)).j.total,0);
+assert.equal((await req('tasks?search=FAIL-ARCHIVE',null,employee)).j.total,0);
+assert(!(await req('workspace',null,admin)).j.tasks.some(t=>t.id===failTarget));
+assert(!(await req('export?kind=tasks&format=csv',null,admin)).j.includes('FAIL-ARCHIVE'));
+assert(!(await req('export?kind=payroll&format=csv',null,admin)).j.includes('FAIL-ARCHIVE'));
+assert(await db.prepare("SELECT 1 FROM audit_log WHERE entity_id=? AND action='failed'").bind(failTarget).first());
+
+const targetProject={id:mutationProject,name:'Task mutation QA',status:'active',hourly_target:null,task_target:75,rate_cents:1000,pay_basis:'TASK',color:'#2563eb',employee_ids:[employeeId]};
+await req('projects',targetProject,admin);
+assert.equal((await req('workspace',null,employee)).j.projects.find(p=>p.id===mutationProject).task_target,75);
+
+// Health is admin-only and incomplete metrics cannot report a healthy system.
+await req('admin/database-health',null,employee,403);
+await req('admin/database-health',null,'',401);
+const health=(await req('admin/database-health',null,admin)).j;
+assert.equal(health.database.connected,true);
+assert(health.database.bytes>0);
+assert.equal(health.status,'Unknown');
+const initialFetch = globalThis.fetch;
+const healthEnv = {
+  TURSO_PLATFORM_API_TOKEN:'test-turso-token',TURSO_ORGANIZATION_SLUG:'test-org',
+  VERCEL_USAGE_TOKEN:'test-vercel-token',VERCEL_USAGE_TEAM_ID:'team_test',VERCEL_FUNCTION_INVOCATION_BUDGET:'1000',
+};
+const initialHealthEnv = Object.fromEntries(Object.keys(healthEnv).map(key=>[key,process.env[key]]));
+Object.assign(process.env,healthEnv);
+try {
+  let blocked=false;
+  globalThis.fetch=async input=>{
+    const url=new URL(input);
+    if(url.host==='api.vercel.com'){
+      assert.equal(url.searchParams.get('teamId'),'team_test');
+      return new Response(JSON.stringify({ChargeCategory:'Usage',ServiceName:'Function Invocations',ConsumedQuantity:'825',ConsumedUnit:'Invocations'}));
+    }
+    assert.equal(url.host,'api.turso.tech');
+    if(url.pathname.endsWith('/usage'))return Response.json({organization:{usage:{storage_bytes:250,rows_read:200,rows_written:100}}});
+    if(url.pathname.endsWith('/plans'))return Response.json({plans:[{name:'starter',quotas:{storage:1000,rowsRead:1000,rowsWritten:1000}}]});
+    return Response.json({organization:{plan_id:'starter',blocked_reads:false,blocked_writes:blocked}});
+  };
+  const risk=(await req('admin/database-health',null,admin)).j;
+  assert.equal(risk.status,'At risk');
+  assert.equal(risk.turso.storage.remaining,750);
+  assert.equal(risk.vercel.invocations.remaining,175);
+  assert(!JSON.stringify(risk).includes('test-vercel-token'));
+  blocked=true;
+  assert.equal((await req('admin/database-health',null,admin)).j.status,'Critical');
+} finally {
+  globalThis.fetch=initialFetch;
+  for(const [key,value] of Object.entries(initialHealthEnv)) if(value===undefined)delete process.env[key];else process.env[key]=value;
+}
+
 // Project archive: role checks, explicit confirmation, stale selection and atomic deletion.
 const archiveSettings={name:'Archive QA',description:'',status:'active',hourly_target:null,rate_cents:1000,pay_basis:'TASK',color:'#2563eb',employee_ids:[employeeId]};
 const archiveId=(await req('projects',archiveSettings,admin)).j.id;
