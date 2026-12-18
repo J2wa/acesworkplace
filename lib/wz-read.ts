@@ -171,18 +171,24 @@ export async function readZone(c: Context, url: URL) {
       );
     if (view === 'quality' || view === 'tasks') {
       result.queue = await rows(
-        `SELECT t.id,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,u.name,a.name account,
- r.score,r.category,r.feedback,r.decision FROM task_entries t JOIN users u ON u.id=t.user_id JOIN accounts a ON a.id=t.account_id LEFT JOIN wz_reviews r ON r.id=(SELECT id FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1)
- WHERE t.project_id=? AND (? OR t.user_id=?) ORDER BY t.status='PENDING' DESC,t.updated_at DESC LIMIT 101 OFFSET ?`,
+        `SELECT t.id,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,u.name,a.name account,route.reviewer assigned_qa,fields.details,
+ r.score,r.category,r.feedback,r.decision FROM task_entries t JOIN users u ON u.id=t.user_id JOIN accounts a ON a.id=t.account_id LEFT JOIN wz_routing route ON route.task_id=t.id LEFT JOIN wz_task_fields fields ON fields.task_id=t.id LEFT JOIN wz_reviews r ON r.id=(SELECT id FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1)
+ WHERE t.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY t.status='PENDING' DESC,t.updated_at DESC LIMIT 101 OFFSET ?`,
         p,
         +(review || lead),
+        u.id,
+        +lead,
+        u.id,
         u.id,
         page * 100,
       );
       result.reviews = await rows(
-        `SELECT t.video_id,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer WHERE r.project_id=? AND (? OR t.user_id=?) ORDER BY r.created DESC LIMIT 100`,
+        `SELECT t.video_id,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer LEFT JOIN wz_routing route ON route.task_id=t.id WHERE r.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY r.created DESC LIMIT 100`,
         p,
         +(review || lead),
+        u.id,
+        +lead,
+        u.id,
         u.id,
       );
     }
@@ -258,4 +264,33 @@ export async function publication(c: Context, key: string) {
   );
   guard(row);
   return row;
+}
+export async function searchZone(c: Context, term: string) {
+  const q = z.string().trim().min(2).max(100).parse(term).toLowerCase();
+  const { admin, u, tx } = c,
+    now = Date.now();
+  const results = await tx.batch([
+    stmt(
+      `SELECT title AS name,scope AS id,CASE WHEN scope<>'' THEN 'Projects' WHEN kind='Announcement' THEN 'Home' WHEN event IS NOT NULL THEN 'Calendar' ELSE 'Resources' END page,
+  CASE WHEN kind='Announcement' THEN 'announcements' ELSE 'resources' END tab FROM wz_posts n WHERE ${visible} AND ${active} AND instr(lower(n.title||' '||coalesce(n.body,'')),?)>0 ORDER BY publish DESC LIMIT 10`,
+      +admin,
+      u.id,
+      now,
+      now,
+      now,
+      q,
+    ),
+    stmt(
+      `SELECT 'Task · '||t.video_id name,t.project_id id,'Projects' page,'tasks' tab FROM task_entries t WHERE instr(lower(t.video_id),?)>0 AND (? OR (t.user_id=? AND EXISTS(SELECT 1 FROM project_assignments a WHERE a.project_id=t.project_id AND a.user_id=?))) AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=t.project_id) ORDER BY t.updated_at DESC LIMIT 10`,
+      q,
+      +admin,
+      u.id,
+      u.id,
+    ),
+    stmt(
+      `SELECT 'Directory · '||u.name name,'' id,'Directory' page FROM users u LEFT JOIN wz_staff s ON u.id=s.user_id WHERE u.active=1 AND instr(lower(u.name||' '||coalesce(s.department,'')),?)>0 AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id) LIMIT 10`,
+      q,
+    ),
+  ]);
+  return results.flatMap((x) => x.rows);
 }

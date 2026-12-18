@@ -94,3 +94,17 @@ AND EXISTS(
  AND NOT EXISTS(SELECT 1 FROM wz_receipts r WHERE r.post_id=n.id AND r.user_id=NEW.user_id AND r.ack IS NOT NULL)
 )
 BEGIN SELECT RAISE(ABORT,'guideline_required'); END;
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS wz_routing(
+ task_id TEXT PRIMARY KEY REFERENCES task_entries ON DELETE CASCADE,
+ reviewer TEXT NOT NULL REFERENCES users, assigned_by TEXT NOT NULL REFERENCES users, assigned INTEGER NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS wz_reviewer_queue ON wz_routing(reviewer,assigned);
+--> statement-breakpoint
+CREATE TRIGGER IF NOT EXISTS wz_unassign_review AFTER DELETE ON project_assignments
+BEGIN
+ DELETE FROM wz_routing WHERE reviewer=OLD.user_id AND task_id IN (SELECT id FROM task_entries WHERE project_id=OLD.project_id);
+END;
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS wz_task_fields(task_id TEXT PRIMARY KEY REFERENCES task_entries ON DELETE CASCADE, details TEXT NOT NULL);

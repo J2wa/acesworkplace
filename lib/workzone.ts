@@ -16,7 +16,7 @@ import {
 } from './wz-access';
 import { roles, statuses, kinds, isEvent, topics, modules, widgets } from './wz-common';
 import { processRows, reverse, invite } from './wz-import';
-import { readZone, publication } from './wz-read';
+import { readZone, publication, searchZone } from './wz-read';
 
 const number = z.number().int().min(0).max(1000000000),
   percent = number.max(100);
@@ -378,6 +378,35 @@ async function mutate(c: Context, action: string, input: unknown) {
       ),
     );
     await record(action, p, b);
+  } else if (action === 'route') {
+    guard(p && manage);
+    const b = z.object({ task: uid, reviewer: short, version: number }).parse(input);
+    const t = await first(
+      "SELECT id,user_id FROM task_entries WHERE id=? AND project_id=? AND version=? AND status='PENDING'",
+      b.task,
+      p,
+      b.version,
+    );
+    guard(t, 'Refresh the review queue.', 409);
+    if (!b.reviewer) await run('DELETE FROM wz_routing WHERE task_id=?', b.task);
+    else {
+      guard(
+        t.user_id !== b.reviewer &&
+          (await first(
+            "SELECT 1 FROM wz_roles r JOIN users u ON u.id=r.user_id JOIN project_assignments a ON a.user_id=r.user_id AND a.project_id=r.project_id WHERE r.project_id=? AND r.user_id=? AND r.role='QA' AND u.active=1",
+            p,
+            b.reviewer,
+          )),
+      );
+      await run('INSERT OR REPLACE INTO wz_routing VALUES(?,?,?,?)', b.task, b.reviewer, u.id, now);
+      await run(
+        "INSERT INTO wz_alerts(recipient,scope,kind,title,destination,created) VALUES(?,?,'QA','New review assignment','quality',?)",
+        b.reviewer,
+        p,
+        now,
+      );
+    }
+    await record('route_review', b.task, { p, reviewer: b.reviewer });
   } else if (action === 'review') {
     guard(p && (lead || review));
     const b = z
@@ -400,6 +429,8 @@ async function mutate(c: Context, action: string, input: unknown) {
       'Only current pending submissions by other team members may be reviewed.',
       409,
     );
+    if (!manage && review)
+      guard(!(await first('SELECT 1 FROM wz_routing WHERE task_id=? AND reviewer<>?', b.task, u.id)));
     if (b.decision === 'Revision' || b.decision === 'Approve') {
       guard(review);
       guard(
@@ -481,6 +512,10 @@ export async function workzone(req: Request, u: Actor) {
   const owner = await superAdmin(u);
   return transaction(write && action !== 'validate', async (tx) => {
     const c = await context(tx, u, p);
+    if (!write && action === 'search')
+      return Response.json(await searchZone(c, url.searchParams.get('q') || ''), {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
     if (!write && action === 'file') {
       const key = uid.parse(url.searchParams.get('id'));
       await publication(c, key);

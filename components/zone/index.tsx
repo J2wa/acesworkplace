@@ -29,7 +29,27 @@ export function locationPage() {
 type Nav = { data: Row; go: (page: string, p?: string, tab?: string) => void };
 export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unread: number }) {
   const dialog = useRef<HTMLDialogElement>(null),
-    [q, setQ] = useState('');
+    [q, setQ] = useState(''),
+    [hits, setHits] = useState<{ term: string; items: Row[] }>({ term: '', items: [] });
+  useEffect(() => {
+    if (q.trim().length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          '/api/zone?action=search&q=' + encodeURIComponent(q.trim().slice(0, 100)),
+          { signal: controller.signal, cache: 'no-store' },
+        );
+        if (res.ok) setHits({ term: q, items: await res.json() });
+      } catch {
+        /* Local navigation stays available offline. */
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [q]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -40,16 +60,17 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, []);
-  const list = [
+  const local = [
     ...pages.map((page) => ({ name: page, page, id: '' })),
     ...data.projects
       .filter((x: Row) => !x.deleted_at)
       .map((x: Row) => ({ name: x.name, page: 'Projects', id: x.id })),
   ].filter((x) => x.name.toLowerCase().includes(q.toLowerCase()));
+  const list: Row[] = [...local, ...(hits.term === q ? hits.items : [])];
   function select(x: Row) {
     dialog.current?.close();
     setQ('');
-    go(x.page, x.id);
+    go(x.page, x.id, x.tab);
   }
   return (
     <div className="z-finder">
@@ -64,15 +85,15 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
       <dialog ref={dialog} className="zone">
         <input
           autoFocus
-          placeholder="Find a page or project"
+          placeholder="Search pages, projects, people, posts and task IDs"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && list.length) select(list[0]);
           }}
         />
-        {list.map((x) => (
-          <button key={x.id || x.name} onClick={() => select(x)}>
+        {list.map((x, i) => (
+          <button key={x.name + i} onClick={() => select(x)}>
             {x.name}
             <ArrowUpRight size={14} />
           </button>

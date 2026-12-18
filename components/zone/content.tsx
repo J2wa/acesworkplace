@@ -123,7 +123,7 @@ export function Settings(props: Props & { project?: Row }) {
           />
           <p>
             {p
-              ? 'Target counts approved tasks. Threshold and QA sample use percentages. Client and calibration notes are restricted to managers.'
+              ? 'Target counts approved tasks. Threshold and sample use percentages. Separate optional task fields and report metrics with commas. Order board stages with arrows. Client and calibration notes are restricted to managers.'
               : 'Arrange the homepage. Use the arrows or drag each row.'}
           </p>
           {order.map((k, i) => (
@@ -595,13 +595,11 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
           <summary>Versions, schedule and receipts</summary>
           <Table
             rows={
-              d.history
-                ?.filter(match)
-                .map((h: Row) => ({
-                  ...h,
-                  publish: format(h.publish),
-                  edit: <button onClick={() => setEdit(h)}>New version</button>,
-                })) || []
+              d.history?.filter(match).map((h: Row) => ({
+                ...h,
+                publish: format(h.publish),
+                edit: <button onClick={() => setEdit(h)}>New version</button>,
+              })) || []
             }
             columns={['title', 'revision', 'publish', 'change_note', 'edit']}
           />

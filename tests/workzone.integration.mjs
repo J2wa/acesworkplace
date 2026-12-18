@@ -116,7 +116,7 @@ try {
   await request(manager, 'payroll/preview', { filters: {} }, 403);
   await post(manager, a, 'settings', {
     version: 0,
-    data: { objectives: 'Check audio', client: 'restricted', threshold: 90 },
+    data: { objectives: 'Check audio', fields: 'Language, Tone', client: 'restricted', threshold: 90 },
   });
   assert.equal((await get(employee, a)).config.client, undefined);
   assert.equal((await get(employee, a)).config.objectives, 'Check audio');
@@ -247,6 +247,7 @@ try {
   );
   await post(employee, a, 'read', { id: doc.id, ack: true });
   const task = await request(employee, 'tasks', {
+    details: [{ name: 'Language', value: 'Tagalog' }],
     project_id: a,
     account_id: imported[1],
     video_id: 'A1',
@@ -254,6 +255,24 @@ try {
     date: day(),
     minutes: 0,
   });
+  const [qaId, qa] = await add('qa@example.test'),
+    [qaTwoId, qaTwo] = await add('qa2@example.test');
+  await post(admin, a, 'team', {
+    ids: [qaId, qaTwoId],
+    role: 'QA',
+    target: 0,
+    training: 'Ready',
+    lead: '',
+    approve: false,
+    remove: false,
+  });
+  await post(manager, a, 'route', { task: task.id, version: 1, reviewer: qaId });
+  const assigned = (await get(qa, a, 'quality')).queue;
+  assert.equal(assigned.length, 1);
+  assert.equal(JSON.parse(assigned[0].details)[0].value, 'Tagalog');
+  assert.equal((await get(qaTwo, a, 'quality')).queue.length, 0);
+  assert((await request(employee, 'zone?action=search&q=guideline')).every((x) => x.id === a));
+  assert.equal((await request(qaTwo, 'zone?action=search&q=A1')).length, 0);
   const review = {
     task: task.id,
     score: 99,
@@ -262,6 +281,9 @@ try {
     version: 1,
     category: 'Accuracy',
   };
+  await post(qaTwo, a, 'review', { ...review, decision: 'Feedback' }, 403);
+  await post(qa, a, 'review', review, 403);
+  await post(qa, a, 'review', { ...review, decision: 'Feedback' });
   await post(manager, b, 'review', review, 409);
   await post(manager, a, 'review', review);
   assert.equal((await get(employee, a, 'tasks')).jobs[0].current, 'Approved');

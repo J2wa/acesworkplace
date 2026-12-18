@@ -97,3 +97,13 @@ export const headings = [
 ];
 export const workHeadings = ['Account Name', 'Employee ID', 'Sheets Tab', 'Account Status'];
 export const isEvent = (kind: string) => ['Meeting', 'Training', 'Event', 'Holiday'].includes(kind);
+export function fieldNames(specification: string | null | undefined): string[] {
+  return Array.from(
+    new Set(
+      (specification || '')
+        .split(/[,\n]/)
+        .map((v) => v.trim())
+        .filter((v) => v && v.length <= 100),
+    ),
+  ).slice(0, 15);
+}

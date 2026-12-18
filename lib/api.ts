@@ -1,3 +1,4 @@
+import {fieldNames} from './wz-common';
 import type {Row} from '@/lib/workspace-row';
 import {preparePreview} from './wz-preview';
 import {workzone} from './workzone';
@@ -262,7 +263,8 @@ export async function handle(req: Request) {
             return json(await failTask(u,input));
         }
         if (path === 'tasks' && method === 'POST') {
-            const b = taskInput.parse(await req.json());
+            const body=await req.json();
+            const b = taskInput.parse(body);
             if (b.id) { await editTask(u,b);  return json({saved:true,id:b.id,sync:'queued'}); }
             if (u.role !== 'ADMIN' && !['PENDING', 'SKIPPED (NO CHANGES)'].includes(b.status))
                 fail('Only coordinators can approve or return tasks.', 403);
@@ -276,6 +278,12 @@ export async function handle(req: Request) {
             const taskId = b.id ?? id(), after = { ...b, id: taskId, duration_seconds: seconds, user_id: who };
             const statements: ReturnType<typeof stmt>[] = [];
                 statements.push(stmt('INSERT INTO task_entries(id,date,project_id,account_id,user_id,video_id,duration_seconds,status,notes,created_at,updated_at,pay_basis,rate_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', taskId, b.date, b.project_id, b.account_id, who, b.video_id, seconds, b.status, b.notes, now, now, p.pay_basis, p.rate_cents));
+            if(body.details!==undefined){
+                const details=z.array(z.object({name:uid,value:z.string().trim().max(500)}).strict()).max(15).parse(body.details);
+                const fields=fieldNames((await one("SELECT json_extract(data,'$.fields') AS names FROM wz_spaces WHERE scope=?",b.project_id))?.names);
+                if(details.some(d=>!fields.includes(d.name)))fail('Project fields changed. Refresh before submitting.',409);
+                if(details.length)statements.push(stmt('INSERT INTO wz_task_fields VALUES(?,?)',taskId,JSON.stringify(details)));
+            }
             if (minutes > 0) {
                 const dateStart = midnight(b.date);
                 const existing = await all('SELECT start_ms,end_ms FROM time_entries WHERE user_id=? AND start_ms<? AND COALESCE(end_ms,?)>?', who, dateStart + 86400000, now, dateStart);

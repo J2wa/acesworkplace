@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { day, weekStart, midnight, addDays } from '@/lib/core.mjs';
-import { stages } from '@/lib/wz-common';
+import { stages, fieldNames } from '@/lib/wz-common';
 import {
   Table,
   Select,
@@ -61,6 +61,17 @@ export function Production({
     />
   );
   const queue: Row[] = d.queue || [];
+  const configured = String(d.config.workflow || '')
+    .split(/[,→\n]/)
+    .map((v) => v.trim().toLowerCase());
+  const sequence = [...stages, 'Failed'].sort(
+    (a, b) =>
+      (configured.indexOf(a.toLowerCase()) < 0 ? 99 : configured.indexOf(a.toLowerCase())) -
+      (configured.indexOf(b.toLowerCase()) < 0 ? 99 : configured.indexOf(b.toLowerCase())),
+  );
+  const reviewers: Row[] = d.team.filter((x: Row) => x.role === 'QA');
+  const details = (t: Row) =>
+    (JSON.parse(t.details || '[]') as Row[]).map((v) => v.name + ' · ' + v.value).join(' / ');
   return (
     <>
       {!quality && (
@@ -120,7 +131,7 @@ export function Production({
             <p>No allocated batches. Existing submissions appear below.</p>
           ) : board ? (
             <div className="z-board">
-              {[...stages, 'Failed'].map((stage) => {
+              {sequence.map((stage) => {
                 const list = jobs.filter((j) => j.current === stage);
                 return (
                   <section key={stage}>
@@ -194,6 +205,7 @@ export function Production({
               {item.video_id} · {item.name}
             </h3>
             <p>{item.notes}</p>
+            <p>{details(item)}</p>
             <Fields keys={['category', 'feedback']} areas={['feedback']} />
             <div className="z-line">
               <label>
@@ -222,6 +234,28 @@ export function Production({
             .filter((t) => !sample || parseInt(t.id.slice(0, 6), 16) % 100 < (d.config.sample ?? 100))
             .map((t) => ({
               ...t,
+              fields: details(t),
+              reviewer:
+                d.manage && t.status === 'PENDING' ? (
+                  <select
+                    aria-label={'QA reviewer for ' + t.video_id}
+                    value={t.assigned_qa || ''}
+                    onChange={(e) =>
+                      save('route', { task: t.id, reviewer: e.target.value, version: t.version })
+                    }
+                  >
+                    <option value="">Project queue</option>
+                    {reviewers
+                      .filter((r) => r.id !== t.user_id)
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  reviewers.find((x) => x.id === t.assigned_qa)?.name
+                ),
               review:
                 (d.review || d.lead) && user !== t.user_id && t.status === 'PENDING' ? (
                   <button onClick={() => setItem(t)}>Review</button>
@@ -231,6 +265,8 @@ export function Production({
             'video_id',
             'name',
             'account',
+            'fields',
+            'reviewer',
             'date',
             'status',
             'score',
@@ -322,6 +358,25 @@ export function Reports({
     revision: ratio(r.revised, r.submitted),
     quality: ratio(r.points, r.scored * 100),
   }));
+  const allMetrics = [
+    'assigned',
+    'submitted',
+    'approved',
+    'pending',
+    'paid',
+    'failed',
+    'revised',
+    'hours',
+    'approval',
+    'rejection',
+    'revision',
+    'quality',
+    'overdue',
+  ];
+  const chosen = fieldNames(d.config.metrics)
+    .map((x) => x.toLowerCase().replace(/^revisions$/, 'revised'))
+    .filter((k) => allMetrics.includes(k));
+  const [full, setFull] = useState(false);
   const approved: Row[] = (data.profit_rows || []).filter(
     (r: Row) => r.approved && matches(r) && r.date >= from && r.date <= to,
   );
@@ -446,25 +501,19 @@ export function Reports({
           />
         ))}
       </div>
+      {chosen.length > 0 && (
+        <label>
+          <input type="checkbox" checked={full} onChange={() => setFull(!full)} />
+          Show all reporting metrics
+        </label>
+      )}
       <Table
         rows={output}
         columns={[
           'date',
           'project',
           'employee',
-          'assigned',
-          'submitted',
-          'approved',
-          'pending',
-          'paid',
-          'failed',
-          'revised',
-          'hours',
-          'approval',
-          'rejection',
-          'revision',
-          'quality',
-          'overdue',
+          ...new Set(chosen.length && !full ? [...chosen, 'submitted', 'approved', 'paid'] : allMetrics),
         ]}
         exportName="production"
       />

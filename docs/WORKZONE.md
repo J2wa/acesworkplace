@@ -19,9 +19,9 @@ Preview disables outgoing invitations, OAuth, credentials, infrastructure usage,
 3. Bulk accounts accepts 1–1,000 rows in batches of 25. Use the CSV or Excel template, tab-separated clipboard data or manual rows. Separate multiple project names or IDs and corresponding roles with a vertical bar. Use Contributor, Lead, QA or Manager. Match existing employees by email. Use project Settings for work accounts, mapping names to Sheets tabs and existing member IDs. Credential changes stay in the protected account editor.
 4. Validate first. Review errors and correct them in the grid. A retry uses the same run and row identity. History can deactivate eligible new records. It never deletes work or reverts edits to previously existing records. Directory can resend invitations for active accounts that have no password.
 5. Publish a required Guideline on Resources. Employees can open required reading on Home. A new version requires a new receipt. Unacknowledged current mandatory guidelines block new employee task entries. Existing work and paid records remain intact. Schedule and expiration checks use Manila wall time converted to UTC milliseconds. Open dashboards refresh on focus and every 30 seconds.
-6. Allocate unique task IDs in Tasks. Submit with the exact task ID and assigned project. Operational jobs match the latest submission for that project, owner and ID. Avoid reusing a job ID across work accounts in the same project. QA decisions act on the specific submission and version. Task approvals do not approve time or issue pay. Review payment decisions in the existing payroll workflow.
+6. Allocate unique task IDs in Tasks. Submit with the exact task ID and assigned project. Operational jobs match the latest submission for that project, owner and ID. Avoid reusing a job ID across work accounts in the same project. Managers can assign a pending submission to a specific QA reviewer. Unassigned submissions use the shared project queue. QA decisions act on the specific submission and version. Task approvals do not approve time or issue pay. Review payment decisions in the existing payroll workflow.
 7. Check project Reports and the company Executive dashboard. Reports use production dates, Manila start dates for worked hours and creation dates for assignments. A paid task has an associated payment. Quality is the mean latest review score. Forecasts use recorded production per calendar day. Revenue and gross profit require captured client rates. Estimated payable uses approved unpaid work.
-8. Use Ctrl+K or Command+K for pages and projects. Test mobile navigation and the light/dark theme. Verify contract signing, timer stop, paid locks and invoice download with test identities.
+8. Use Ctrl+K or Command+K to search pages, projects, visible publications, directory names, departments and authorized task IDs. Test mobile navigation and the light/dark theme. Verify contract signing, timer stop, paid locks and invoice download with test identities.
 
 ## Deployment after approval
 
@@ -71,13 +71,17 @@ After approval deploy the reviewed commit through the normal production pipeline
 | --- | --- |
 | Unit tests | 50 passed |
 | Existing integration and claims | 363 API checks and 118 claim checks passed |
-| Payroll | 233 checks passed, including rollback, paid locks and immutable history |
+| Payroll | 235 checks passed, including rollback, paid locks and immutable history |
 | Contracts | 56 API checks plus document and signature checks passed |
 | Sheets and Phase 1 | Passed with simulated Sheets responses, retry checks, session checks and cron authorization |
-| Workzone | 138 API responses checked, including 500 employee imports, 100 work accounts, replay, distinct roles, denied access, versioning, mandatory reading, file authorization, review, reversal and activation |
+| Workzone | 151 API responses checked, including 500 employee imports, 100 work accounts, replay, distinct roles, denied access, versioning, mandatory reading, file authorization, reviewer routing, restricted search, review, reversal and activation |
 | Browser smoke test | Home, Projects, Settings, Tasks, Executive, Directory and Bulk at 1440 and 390 pixels. Checked page overflow, sign-in and pasted-row validation |
-| Preview isolation | Local preview-mode server accepted test sign-in, served Home, refused external service actions and did not open the inherited database |
+| Schema | Fresh local migration, repeated migration and two runs of the additive upgrade passed |
+| Build | TypeScript and production build passed. ESLint reported 50 warnings and no errors |
+| Preview isolation | Local preview-mode server recognized the designated super administrator, accepted test sign-in, served Home, refused external service actions and did not open the inherited database |
 
 Reproduce with pnpm test, pnpm test:integration, pnpm test:phase1, pnpm test:payroll, pnpm test:contracts, pnpm test:sheets, pnpm test:workzone, pnpm lint, pnpm typecheck and pnpm build.
 
-The preview uses role-based project queues. Named per-submission reviewer routing, bespoke workflow automation, user-defined database fields and a full company-content search index are outside this build. Template workflow, field and metric definitions are displayed as operational guidance. The existing approval and pay rules remain authoritative. The editor supports formatted headings, emphasis and text with a link and one protected attachment up to 2 MB per version. No real invitation, OAuth callback, Sheets mutation, production migration, live load test or production release was performed during development.
+Templates order the built-in Kanban stages and prioritize selected report metrics. They preserve the existing approval and pay rules. Individual submissions can capture up to 15 optional project fields. Bulk task uploads retain their existing columns. The editor supports formatted headings, emphasis and text with a link and one protected attachment up to 2 MB per version.
+
+The preview deploys from the draft pull request through the repository’s Vercel integration. The hosted login requires team access. Authenticated browser tests ran locally. No real invitation, OAuth callback, Sheets mutation, production migration, live load test or production release was performed during development.
