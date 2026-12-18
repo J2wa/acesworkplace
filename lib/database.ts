@@ -3,6 +3,10 @@ import { createClient, type Client, type InValue } from '@libsql/client';
 let client: Client | undefined;
 export function getClient() {
   if (!client) {
+    if (process.env.VERCEL_ENV === 'preview') {
+      client = createClient({url:'file:/tmp/workzone-'+crypto.randomUUID()+'.db'});
+      return client;
+    }
     const url = process.env.TURSO_DATABASE_URL;
     if (!url) throw new Error('Set TURSO_DATABASE_URL before starting Workhub.');
     if (process.env.VERCEL && !url.startsWith('libsql://') && !url.startsWith('https://'))

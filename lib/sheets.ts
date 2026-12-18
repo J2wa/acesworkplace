@@ -14,7 +14,7 @@ async function accessToken(fetch: typeof globalThis.fetch) {
     const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: header + '.' + claim + '.' + sign }), signal: AbortSignal.timeout(10000) });
     if (!r.ok)
         throw new Error('Google service account authorization failed.');
-    return (await r.json() as any).access_token;
+    return (await r.json() as {access_token:string}).access_token;
 }
 export async function syncTasks(limit = 1, taskId?: string) {
     await ensureLogSchema();
@@ -82,15 +82,15 @@ export async function syncTasks(limit = 1, taskId?: string) {
                 const range = "'" + tabName.replaceAll("'", "''") + "'", root = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheet)}`, base = root + '/values/', headers = { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' };
                 const meta = await fetch(root + '?fields=sheets.properties', {headers, signal:AbortSignal.timeout(10000)});
                 if (!meta.ok) throw new Error('Cannot access the spreadsheet. Share it with the configured service account as Editor.');
-                const tabs = (await meta.json() as any).sheets ?? [];
-                if (!tabs.some((s:any)=>s.properties.title===tabName)) {
+                const tabs = (await meta.json() as {sheets:{properties:{title:string}}[]}).sheets ?? [];
+                if (!tabs.some(s=>s.properties.title===tabName)) {
                     const add = await fetch(root + ':batchUpdate', {method:'POST',headers,body:JSON.stringify({requests:[{addSheet:{properties:{title:tabName,gridProperties:{frozenRowCount:1}}}}]}),signal:AbortSignal.timeout(10000)});
                     if (!add.ok) throw new Error('Could not create the tracker tab.');
                 }
                 const r = await fetch(base + encodeURIComponent(range + '!A:P'), { headers, signal: AbortSignal.timeout(10000) });
                 if (!r.ok)
                     throw new Error('Unable to read tracker tab. Check sharing and tab name.');
-                const values = (await r.json() as any).values ?? [], index = values.findIndex((v: any[]) => v[9] === j.task_id);
+                const values = (await r.json() as {values:string[][]}).values ?? [], index = values.findIndex(v => v[9] === j.task_id);
                 if (!values.length) {
                     const init = await fetch(base + encodeURIComponent(range+'!A1:P1')+'?valueInputOption=RAW',{method:'PUT',headers,body:JSON.stringify({values:[TRACKER_HEADERS]}),signal:AbortSignal.timeout(10000)});
                     if (!init.ok) throw new Error('Could not initialize tracker headers.');
@@ -100,7 +100,7 @@ export async function syncTasks(limit = 1, taskId?: string) {
                 const times = await all('SELECT * FROM time_entries WHERE task_id=?',j.task_id);
                 const task = taskHours({...j,id:j.task_id,status:j.task_status},times,await one('SELECT * FROM task_hour_reviews WHERE task_id=?',j.task_id), await all('SELECT * FROM timesheets WHERE user_id=?',j.user_id));
                 const pay = payrollRows({tasks:[task],times,sheets:[]});
-                const row = [j.date, j.video_id, duration(j.duration_seconds), j.task_status, j.annotator, j.project, j.account, duration(task.spent_seconds), j.notes, j.task_id, task.hours_status, j.pay_basis, j.rate_cents/100, Math.round(pay.reduce((s:number,r:any)=>s+r.cents,0))/100, Math.round(pay.reduce((s:number,r:any)=>s+r.approved_cents,0))/100, new Date(j.task_updated_at).toISOString()];
+                const row = [j.date, j.video_id, duration(j.duration_seconds), j.task_status, j.annotator, j.project, j.account, duration(task.spent_seconds), j.notes, j.task_id, task.hours_status, j.pay_basis, j.rate_cents/100, Math.round(pay.reduce((s:number,r:{cents:number;approved_cents:number})=>s+r.cents,0))/100, Math.round(pay.reduce((s:number,r:{cents:number;approved_cents:number})=>s+r.approved_cents,0))/100, new Date(j.task_updated_at).toISOString()];
                 const target = index >= 0 ? base + encodeURIComponent(range + `!A${index + 1}:P${index + 1}`) + '?valueInputOption=RAW' : base + encodeURIComponent(range + '!A:P') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS';
                 const w = await fetch(target, { method: index >= 0 ? 'PUT' : 'POST', headers, body: JSON.stringify({ values: [row] }), signal: AbortSignal.timeout(10000) });
                 if (!w.ok)

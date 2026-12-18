@@ -10,7 +10,7 @@ import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES, STATUSE
 import { payableWork } from '@/lib/payroll-core.mjs';
 import { ClaimBadge } from './task-claims';
 
-type Row = Record<string, any>;
+import type {Row} from '@/lib/workspace-row';
 
 const money = (n: number) =>
   new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 2 }).format(n);
@@ -80,7 +80,7 @@ export interface OverviewBentoProps {
   open: (type: string, row?: Row) => void;
   setForm: React.Dispatch<React.SetStateAction<Row>>;
   act: (path: string, body: Row, close?: boolean) => Promise<void>;
-  mutate: (path: string, body: Row) => Promise<any>;
+  mutate: (path: string, body: Row) => Promise<Row>;
   reload: () => Promise<void>;
   approveTasks: (rows: Row[]) => Promise<void>;
   approveSelectedHours: () => Promise<void>;
@@ -305,7 +305,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
       await mutate('claims/claim', { id: item.id, version: item.version });
       setToast('Task claimed. Find its entry in your work queue or Task log.');
       setQueueTab('claimed');
-    } catch (e: any) {
+    } catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};
       setError(e?.message ?? 'Unable to claim task.');
       await reload().catch(() => {});
     } finally {
@@ -321,7 +321,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
     try {
       await mutate('claims/complete', { id: item.id, version: item.version });
       setToast(`Task ${item.video_id} submitted to Task log for review.`);
-    } catch (e: any) {
+    } catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};
       setError(e?.message ?? 'Unable to submit claimed task.');
       await reload().catch(() => {});
     } finally {
