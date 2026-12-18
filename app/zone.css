@@ -1,0 +1,580 @@
+.zone,
+.zone * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.zone {
+  --ink: var(--text);
+  --quiet: #586d89;
+  --blue: #2158ca;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+  animation: zone-in 0.22s ease-out;
+}
+[data-theme='dark'] .zone {
+  --quiet: #adc0dc;
+  --blue: #96bbff;
+}
+.zone fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+.zone h1,
+.zone h2,
+.zone h3 {
+  letter-spacing: -0.035em;
+  font-weight: 680;
+  line-height: 1.25;
+  color: inherit;
+}
+.zone h1 {
+  font-size: clamp(24px, 3vw, 35px);
+}
+.zone h2 {
+  font-size: 19px;
+}
+.zone h3 {
+  font-size: 16px;
+  margin: 14px 0 6px;
+}
+.zone h3:first-letter,
+.zone label:first-letter,
+.zone th button:first-letter {
+  text-transform: uppercase;
+}
+.zone p,
+.zone small,
+.zone time {
+  color: var(--quiet);
+  font-size: 13px;
+  margin: 7px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.zone label {
+  display: block;
+  font-size: 12px;
+  color: var(--quiet);
+  font-weight: 600;
+}
+.zone label:has(input[type='checkbox']) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.zone button,
+.zone input,
+.zone textarea,
+.zone select,
+.z-finder > button {
+  font: inherit;
+  font-size: 13px;
+  border-radius: 9px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 9px 12px;
+  max-width: 100%;
+  min-height: 39px;
+}
+.zone input:not([type='checkbox']),
+.zone textarea,
+.zone select {
+  background: var(--input);
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font-weight: 400;
+}
+.zone input[type='checkbox'] {
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: #2158ca;
+}
+.zone select[multiple] {
+  height: auto;
+}
+.zone button,
+.z-finder > button {
+  font-weight: 570;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s;
+}
+.zone button:hover,
+.z-finder > button:hover {
+  background: var(--hover);
+  border-color: #8db0ff;
+}
+.zone button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.zone button.z-primary {
+  background: #235fd7;
+  border-color: #235fd7;
+  color: white;
+}
+.zone a {
+  color: var(--blue);
+  text-decoration: none;
+  font-weight: 600;
+}
+.zone a:hover {
+  text-decoration: underline;
+}
+.zone summary {
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  padding: 12px 0;
+}
+.zone details {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.zone form {
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg);
+}
+.z-card,
+.z-stats > div {
+  padding: 21px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 3px 10px #16337105;
+  overflow-wrap: anywhere;
+}
+.z-card,
+.z-block,
+.z-stats {
+  margin: 18px 0;
+}
+.z-grid,
+.z-stats,
+.z-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 16px;
+}
+.z-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 12px 0;
+}
+.z-stats {
+  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+}
+.z-stats span {
+  font-size: 12px;
+  color: var(--quiet);
+  font-weight: 550;
+}
+.z-stats strong {
+  display: block;
+  font-size: 24px;
+  font-weight: 680;
+  margin-top: 7px;
+  letter-spacing: -0.05em;
+}
+.z-grid > .z-card,
+.z-cards > .z-card {
+  margin: 0;
+}
+.z-line,
+.z-finder,
+.z-tabs,
+.z-event {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.z-line {
+  margin: 13px 0;
+}
+.z-line > h2,
+.z-line > h1,
+.z-reorder > label {
+  margin-right: auto;
+}
+.zone .z-line > input,
+.zone .z-line > select {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+}
+.z-crumb {
+  font-size: 12px;
+  color: var(--quiet);
+  margin: 0 0 20px;
+  text-transform: capitalize;
+}
+.zone .z-crumb select {
+  margin-left: auto;
+  max-width: min(260px, 100%);
+}
+.z-hero {
+  border-radius: 20px;
+  padding: clamp(20px, 3vw, 38px);
+  background:
+    radial-gradient(ellipse at 85% 10%, #428cff66, transparent 45%),
+    repeating-radial-gradient(ellipse at 105% 200%, transparent 0 27px, #c2ddff16 28px 29px),
+    linear-gradient(105deg, #081e4d, #164baf);
+  color: white;
+  background-size: cover;
+  background-position: center;
+  overflow-wrap: anywhere;
+}
+.z-hero p {
+  color: #e1efff;
+  margin: 9px 0 16px;
+}
+.z-hero p:first-child {
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  font-weight: 600;
+  margin-top: 0;
+}
+.z-hero .z-line {
+  margin: 22px 0 0;
+}
+.zone .z-hero button {
+  background: #ffffff13;
+  border-color: #ffffff55;
+  color: white;
+}
+.zone .z-hero button:hover {
+  background: #ffffff30;
+}
+.zone .z-hero button.z-primary {
+  color: #133c8d;
+  background: white;
+}
+.z-scroll,
+.z-board,
+.z-tabs,
+.z-chart {
+  overflow: auto;
+  max-width: 100%;
+  margin: 16px 0;
+}
+.zone td,
+.zone th {
+  font-size: 12px;
+  padding: 11px 13px;
+  border-color: var(--line);
+  color: inherit;
+}
+.zone th {
+  background: var(--bg);
+}
+.zone th button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 11px;
+  color: var(--quiet);
+  min-height: 24px;
+}
+.zone td input:not([type='checkbox']) {
+  min-width: 150px;
+}
+.zone td {
+  max-width: 340px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 90px;
+}
+.zone .z-project {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  transition:
+    transform 0.22s,
+    box-shadow 0.22s;
+}
+.zone .z-project:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px #17399011;
+  text-decoration: none;
+}
+.z-cover {
+  display: flex;
+  align-items: center;
+  padding: 16px 20px;
+  gap: 12px;
+  color: white;
+  background-size: cover;
+  background-position: center;
+  border-radius: 15px 15px 0 0;
+  margin: -21px -21px 16px;
+  font-size: 12px;
+}
+.z-cover span,
+.z-photo {
+  display: grid;
+  place-items: center;
+  background: #ffffff2b;
+  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  font-size: 18px;
+}
+.z-photo {
+  background: var(--green-soft) center/cover;
+  color: var(--blue);
+  border-radius: 50%;
+}
+.z-cover > svg {
+  margin-left: auto;
+}
+.zone progress {
+  width: 100%;
+  height: 8px;
+  display: block;
+  accent-color: #2863db;
+}
+.z-board {
+  display: flex;
+  gap: 14px;
+}
+.z-board section {
+  background: var(--bg);
+  flex: none;
+  width: 226px;
+  padding: 14px;
+  border-radius: 14px;
+  font-size: 13px;
+}
+.z-board section > div {
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--surface);
+  margin-top: 10px;
+  border: 1px solid var(--line);
+}
+.z-board .z-line {
+  margin-bottom: 0;
+}
+.z-rich {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.z-tabs {
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.zone .z-tabs a {
+  flex: none;
+  padding: 12px;
+  color: var(--quiet);
+  text-transform: capitalize;
+}
+.zone .z-tabs a[aria-current] {
+  border-bottom: 3px solid var(--blue);
+  color: var(--blue);
+}
+.z-event {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.z-event time {
+  min-width: 110px;
+}
+.z-chart {
+  display: flex;
+  gap: 5px;
+  height: 120px;
+  align-items: flex-end;
+  border-bottom: 1px solid var(--line);
+}
+.zone .z-chart button {
+  flex: 1;
+  max-width: 60px;
+  min-width: 8px;
+  min-height: 3px;
+  border: 0;
+  background: #3570e4;
+  border-radius: 5px 5px 0 0;
+  padding: 0;
+}
+.zone .z-chart button:hover {
+  background: #26b9ac;
+}
+.z-notice {
+  position: sticky;
+  top: 82px;
+  padding: 12px 16px;
+  background: var(--green-soft);
+  border: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  z-index: 4;
+  border-radius: 12px;
+}
+.z-skeleton {
+  padding: 28px;
+  border-radius: 20px;
+  background: var(--surface);
+  height: 300px;
+  animation: zone-in 1s infinite alternate;
+}
+.z-finder > button {
+  position: relative;
+  min-height: 34px;
+  font-size: 12px;
+  padding: 8px;
+}
+.z-finder b {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  background: #235fd7;
+  color: white;
+  border-radius: 18px;
+  font-size: 10px;
+  padding: 2px 5px;
+}
+.z-finder dialog {
+  margin: 12vh auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 18px;
+  width: min(480px, 92vw);
+  max-height: 70vh;
+}
+.z-finder dialog::backdrop {
+  background: #081d4380;
+}
+.z-finder dialog button {
+  width: 100%;
+  justify-content: space-between;
+  margin-top: 5px;
+}
+.app-header .header-nav-pill {
+  display: none;
+}
+.app-header__left .navigation-toggle {
+  display: inline-flex;
+}
+.topnav-shell .sidebar.mobile-drawer {
+  overflow-y: auto;
+  max-height: 100dvh;
+}
+.topnav-shell .sidebar nav {
+  flex: none;
+}
+.topnav-shell .sidebar nav button {
+  min-height: 36px;
+  font-size: 13px;
+  padding: 8px 12px;
+}
+.topnav-shell .sidebar-bottom {
+  margin-top: auto;
+  padding-top: 14px;
+}
+@media (min-width: 1025px) {
+  .topnav-shell.z-open .sidebar.mobile-drawer {
+    display: flex;
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    transform: none;
+    width: 228px;
+    visibility: visible;
+    flex-direction: column;
+  }
+  .topnav-shell.z-open .main-shell {
+    margin-left: 228px;
+  }
+  .topnav-shell.z-open .brand-header {
+    display: none;
+  }
+  .topnav-shell .sidebar-close {
+    display: none;
+  }
+  .topnav-shell.z-open .sidebar .brand {
+    margin: 10px auto 15px;
+  }
+  .z-open .main-shell {
+    width: calc(100% - 228px);
+  }
+}
+@media (max-width: 720px) {
+  .z-grid {
+    grid-template-columns: 1fr;
+  }
+  .z-card {
+    padding: 16px;
+  }
+  .z-cover {
+    margin: -16px -16px 12px;
+  }
+  .z-finder > button span,
+  .app-header .header-role-chip,
+  .app-header .menu-label {
+    display: none;
+  }
+  .z-finder {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .app-header__inner,
+  .app-header__right {
+    gap: 8px;
+  }
+  .z-stats {
+    gap: 9px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .z-stats > div {
+    padding: 13px;
+  }
+  .z-stats strong {
+    font-size: 20px;
+  }
+  .zone .z-crumb select {
+    margin: 0;
+    width: 100%;
+    max-width: none;
+  }
+  .zone .z-line > label {
+    width: 100%;
+  }
+  .zone form {
+    padding: 10px;
+  }
+  .zone h2 {
+    font-size: 17px;
+  }
+}
+@keyframes zone-in {
+  from {
+    opacity: 0.45;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zone,
+  .z-skeleton {
+    animation: none;
+  }
+}

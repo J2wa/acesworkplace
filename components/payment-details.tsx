@@ -15,21 +15,21 @@ async function request<T>(path: string, body?: FormData, signal?: AbortSignal): 
 }
 
 function useDetails<T>(path: string) {
-  const [value, setValue] = useState<T | null>();
+  const [detail, setDetail] = useState<{path:string;value:T|null}>();
+  const value=detail?.path===path?detail.value:undefined;
+  const setValue=(next:T|null)=>setDetail({path,value:next});
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setValue(undefined);
-    setError('');
-    request<T | null>(path, undefined, controller.signal).then(setValue).catch(failure => {
+    request<T | null>(path, undefined, controller.signal).then(next=>{if(!controller.signal.aborted){setDetail({path,value:next});setError('')}}).catch(failure => {
       if (!controller.signal.aborted) setError(failure.message);
     });
     return () => controller.abort();
   }, [path, version]);
   const status = error ? <p role="alert">{error} <button className="text-button" onClick={() => setVersion(v => v + 1)}>Retry</button></p>
     : value === undefined ? <p role="status">Loading…</p> : null;
-  return {value, setValue, refresh: () => setVersion(v => v + 1), status};
+  return {value, setValue, refresh: () => {setDetail(undefined);setError('');setVersion(v => v + 1)}, status};
 }
 
 export function PaymentFile({label, required, disabled, onChange}: {

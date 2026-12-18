@@ -6,7 +6,7 @@ import { taskHours, day } from './core.mjs';
 import { payableWork } from './payroll-core.mjs';
 import { sha, id, fail } from './auth';
 
-type Row = Record<string, any>;
+import type {Row} from '@/lib/workspace-row';
 type Reader = Pick<Client, 'execute'>;
 let schemaReady: Promise<void> | undefined;
 export function ensurePayrollSchema() {
@@ -17,7 +17,7 @@ export function ensurePayrollSchema() {
     })().catch(error => { schemaReady = undefined; throw error; });
     return schemaReady;
 }
-const rows = async (reader: Reader, sql: string, args: any[] = []) => (await reader.execute({ sql, args })).rows as Row[];
+const rows = async (reader: Reader, sql: string, args: import('@libsql/client').InValue[] = []) => (await reader.execute({ sql, args })).rows as Row[];
 export async function payrollData(user: Row, reader: Reader = getClient()) {
     const suffix = user.role === 'ADMIN' ? '' : ' WHERE t.user_id=?', args = user.role === 'ADMIN' ? [] : [user.id];
     const tasks = await rows(reader, 'SELECT t.*,p.invoice_id AS paid_invoice_id FROM task_entries t LEFT JOIN payment_tasks p ON p.task_id=t.id' + suffix, args);

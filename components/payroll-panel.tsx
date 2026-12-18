@@ -7,7 +7,7 @@ import RecordDeletion from './record-deletion';
 import { Wallet, ShieldCheck, Receipt, CheckCheck, X, Download, LockKeyhole, CalendarDays } from 'lucide-react';
 import { day, payrollRows, PAY_BASES } from '@/lib/core.mjs';
 import { payableWork, earningsTotals } from '@/lib/payroll-core.mjs';
-type Row = Record<string, any>;
+import type {Row} from '@/lib/workspace-row';
 const money = (cents: number) => new Intl.NumberFormat('en-PH', { style:'currency', currency:'PHP' }).format(cents/100);
 const dateTime = (value: number) => new Date(value).toLocaleString('en-PH', {timeZone:'Asia/Manila', dateStyle:'medium', timeStyle:'short'});
 export default function PayrollPanel({ data, filters, isAdmin, isLive, onReload, onNotice }: {data:Row; filters:Row; isAdmin:boolean; isLive:boolean; onReload:()=>Promise<void>; onNotice:(message:string)=>void}) {

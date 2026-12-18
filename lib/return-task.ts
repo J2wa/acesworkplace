@@ -5,8 +5,10 @@ import {hoursSignature,midnight} from './core.mjs';
 export async function returnTask(u:{id:string;role:string},input:unknown){
  if(u.role!=='ADMIN')fail('Administrator access required.',403);
  const b=z.object({id:z.string().min(1),version:z.number().int(),reason:z.string().trim().min(1).max(2000)}).strict().parse(input);
- return claimsTransaction(async(tx,now)=>{
-  const one=async(sql:string,...args:any[])=>(await tx.execute(stmt(sql,...args))).rows[0];
+ return claimsTransaction((tx,now)=>returnInTransaction(tx,now,u,b));
+}
+export async function returnInTransaction(tx:import('@libsql/client').Transaction,now:number,u:{id:string},b:{id:string;version:number;reason:string}){
+  const one=async(sql:string,...args:unknown[])=>(await tx.execute(stmt(sql,...args))).rows[0];
   const task=await one('SELECT * FROM task_entries WHERE id=?',b.id);
   if(!task)fail('Task not found.',404);
   if(task!.status==='FAILED')fail('Failed tasks are archived.',409);
@@ -27,5 +29,4 @@ export async function returnTask(u:{id:string;role:string},input:unknown){
   await tx.execute(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",b.id,now));
   await tx.execute(audit(u,'task_entries',b.id,'returned_with_hours',task,{reason:b.reason,status:'RETURNED'}));
   return {saved:true};
- });
 }

@@ -1,4 +1,5 @@
 'use client';
+import type {Row} from '@/lib/workspace-row';
 import LoadingStatus from './loading-status';
 import { useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { Upload, Plus, Trash2, X, AlertCircle, FileSpreadsheet } from 'lucide-react';
@@ -27,7 +28,7 @@ export default function BulkTaskEntry({ projects, accounts, isAdmin, annotator, 
     const [accountId, setAccountId] = useState('');
     const [errors, setErrors] = useState<Errors>({});
     const [error, setError] = useState('');
-    const [duplicates,setDuplicates]=useState<any[]>([]);
+    const [duplicates,setDuplicates]=useState<Row[]>([]);
     const [busy, setBusy] = useState(false);
     const choices = accounts.filter(account => account.project_id === projectId);
     const entered = rows.filter(hasBulkContent);
@@ -85,7 +86,7 @@ export default function BulkTaskEntry({ projects, accounts, isAdmin, annotator, 
         } catch { setError('Could not confirm the upload. Check your connection and refresh the task list before retrying.'); }
         finally { submitting.current = false; setBusy(false); }
     }
-    async function updateDuplicate(match:any){
+    async function updateDuplicate(match:Row){
         const existing=match.existing,row=entered[match.row-1];if(!existing||!row||busy)return;
         if(!window.confirm(`Update existing task ${existing.video_id} dated ${existing.date} using row ${rows.findIndex(r=>r.key===row.key)+1}? Date, video duration, status and notes will be updated. The existing employee and working-time logs will be preserved; entered minutes will not be added. The row will be removed from this upload after saving.`))return;
         setBusy(true);setError('');
