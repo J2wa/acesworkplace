@@ -178,7 +178,8 @@ async function mutate(c: Context, action: string, input: unknown) {
     if (b.file) {
       const bytes = Buffer.from(b.file.data, 'base64');
       guard(
-        bytes.length <= 2000000 &&
+        bytes.length >= 5 &&
+          bytes.length <= 2000000 &&
           ((/\.pdf$/i.test(b.file.name) && bytes.subarray(0, 5).toString() === '%PDF-') ||
             (/\.(docx|xlsx|pptx)$/i.test(b.file.name) && bytes.readUInt16LE(0) === 0x4b50)),
         'Use a PDF or Office file up to 2 MB.',

@@ -1,3 +1,4 @@
+import { getClient } from './database';
 import { z } from 'zod';
 import { id, stmt, audit, token, sha, hashPassword, config } from './auth';
 import { guard, transaction, uid, short, type Actor, type Context } from './wz-access';
@@ -224,51 +225,49 @@ export async function processRows(c: Context, body: unknown, write: boolean) {
   return { results };
 }
 export async function reverse(c: Context, run: string) {
-  const { tx, p, u, manage, rows, record } = c;
+  const { tx, p, u, manage, rows } = c;
   guard(manage);
+  const eligible = p
+    ? `EXISTS(SELECT 1 FROM accounts WHERE id=i.entity AND project_id=i.scope)
+       AND NOT EXISTS(SELECT 1 FROM task_entries WHERE account_id=i.entity)
+       AND NOT EXISTS(SELECT 1 FROM task_pool WHERE account_id=i.entity)
+       AND NOT EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=i.entity)`
+    : `EXISTS(SELECT 1 FROM users WHERE id=i.entity AND role='EMPLOYEE' AND password_hash IS NULL AND google_sub IS NULL)
+       AND NOT EXISTS(SELECT 1 FROM task_entries WHERE user_id=i.entity)
+       AND NOT EXISTS(SELECT 1 FROM time_entries WHERE user_id=i.entity)
+       AND NOT EXISTS(SELECT 1 FROM contract_assignments a JOIN contract_signatures s ON s.assignment_id=a.id WHERE a.user_id=i.entity)`;
   const records = await rows(
-    "SELECT entity FROM wz_imports WHERE run=? AND actor=? AND scope=? AND outcome='created' AND reversed IS NULL LIMIT 25",
+    `SELECT entity FROM wz_imports i WHERE run=? AND actor=? AND scope=? AND outcome='created' AND reversed IS NULL AND ${eligible} LIMIT 25`,
     uid.parse(run),
     u.id,
     p,
   );
-  let count = 0;
-  for (const { entity } of records) {
-    const r = await tx.execute(
-      p
-        ? stmt(
-            `UPDATE accounts SET active=0 WHERE project_id=? AND id=? AND NOT EXISTS(SELECT 1 FROM task_entries WHERE account_id=?) AND NOT EXISTS(SELECT 1 FROM task_pool WHERE account_id=?) AND NOT EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=?)`,
-            p,
-            entity,
-            entity,
-            entity,
-            entity,
-          )
-        : stmt(
-            `UPDATE users SET active=0 WHERE id=? AND role='EMPLOYEE' AND password_hash IS NULL AND google_sub IS NULL AND NOT EXISTS(SELECT 1 FROM task_entries WHERE user_id=?) AND NOT EXISTS(SELECT 1 FROM time_entries WHERE user_id=?) AND NOT EXISTS(SELECT 1 FROM contract_assignments a JOIN contract_signatures s ON s.assignment_id=a.id WHERE a.user_id=?)`,
-            entity,
-            entity,
-            entity,
-            entity,
-          ),
-    );
-    if (r.rowsAffected) {
-      await tx.execute(
-        stmt(
-          'UPDATE wz_imports SET reversed=? WHERE run=? AND actor=? AND scope=? AND entity=?',
-          Date.now(),
-          run,
-          u.id,
+  if (!records.length) return { count: 0 };
+  const entities = JSON.stringify(records.map((x) => x.entity));
+  await tx.batch([
+    p
+      ? stmt(
+          'UPDATE accounts SET active=0 WHERE id IN (SELECT value FROM json_each(?)) AND project_id=?',
+          entities,
           p,
-          entity,
-        ),
-      );
-      if (!p) await tx.execute(stmt('DELETE FROM wz_invites WHERE user_id=?', entity));
-      await record('import_deactivated', String(entity), { run, p });
-      count++;
-    }
-  }
-  return { count };
+        )
+      : stmt('UPDATE users SET active=0 WHERE id IN (SELECT value FROM json_each(?))', entities),
+    ...(!p
+      ? [stmt('DELETE FROM wz_invites WHERE user_id IN (SELECT value FROM json_each(?))', entities)]
+      : []),
+    stmt(
+      'UPDATE wz_imports SET reversed=? WHERE run=? AND actor=? AND scope=? AND entity IN (SELECT value FROM json_each(?))',
+      Date.now(),
+      run,
+      u.id,
+      p,
+      entities,
+    ),
+    ...records.map((r) =>
+      audit(u, 'wz_import', String(r.entity), 'import_deactivated', null, { run, p }),
+    ),
+  ]);
+  return { count: records.length };
 }
 export async function invite(u: Actor, target: string) {
   guard(u.role === 'ADMIN');
@@ -328,7 +327,14 @@ export async function activate(body: unknown) {
     .strict()
     .parse(body);
   const hash = await sha(b.key),
-    password = await hashPassword(b.password);
+    client = getClient();
+  guard(
+    (await client.execute(stmt('SELECT 1 FROM wz_invites WHERE hash=? AND expires>?', hash, Date.now())))
+      .rows.length,
+    'Invalid or expired invitation.',
+    400,
+  );
+  const password = await hashPassword(b.password);
   return transaction(true, async (tx) => {
     const row = (
       await tx.execute(

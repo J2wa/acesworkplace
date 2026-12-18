@@ -7,7 +7,7 @@ import { stmt } from './auth';
 const visible = `NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=scope) AND (scope='' OR ? OR scope IN (SELECT project_id FROM project_assignments WHERE user_id=?))`;
 const active = `publish<=? AND (expires IS NULL OR expires>?) AND NOT EXISTS(SELECT 1 FROM wz_posts newer WHERE newer.family=n.family AND newer.revision>n.revision AND newer.publish<=?)`;
 export async function readZone(c: Context, url: URL) {
-  const { tx, p, u, admin, manage, lead, review, approve, rows } = c;
+  const { tx, p, u, admin, manage, lead, review, approve, rows, first } = c;
   const { view, page, from, to } = z
     .object({
       view: z.string().max(50).default('Home'),
@@ -42,7 +42,7 @@ export async function readZone(c: Context, url: URL) {
       stmt(
         `SELECT n.*,r.seen,r.ack,f.filename,(SELECT count(*) FROM wz_receipts WHERE post_id=n.id AND ack IS NOT NULL) acknowledged,
  (SELECT count(*) FROM wz_receipts WHERE post_id=n.id) readers FROM wz_posts n LEFT JOIN wz_receipts r ON r.post_id=n.id AND r.user_id=? LEFT JOIN wz_files f ON f.post_id=n.id
- WHERE ${p ? 'n.scope=?' : visible} AND ${active} ORDER BY pinned DESC,publish DESC LIMIT 300`,
+ WHERE ${p ? 'n.scope=?' : visible} AND ${active} ORDER BY (required=1 AND r.ack IS NULL) DESC,pinned DESC,publish DESC LIMIT 300`,
         u.id,
         ...branch,
         now,
@@ -82,6 +82,18 @@ export async function readZone(c: Context, url: URL) {
   const muted: string[] = JSON.parse(String(settings[0]?.muted || '[]'));
   const notices = [
     ...inbox,
+    ...projects
+      .filter(
+        (x) =>
+          x.due && String(x.due) >= day() && String(x.due) <= addDays(day(), 3) && x.status === 'active',
+      )
+      .map((x) => ({
+        title: x.name + ' due ' + x.due,
+        scope: x.id,
+        kind: 'Deadlines',
+        destination: 'overview',
+        created: midnight(String(x.due)) - 3 * 86400000,
+      })),
     ...posts.map((n) => ({
       title: n.title,
       created: n.publish,
@@ -127,6 +139,12 @@ export async function readZone(c: Context, url: URL) {
     approve,
     admin,
   };
+  if (view === 'Home') {
+    result.personal = await first(
+      "SELECT count(*) submitted,coalesce(sum(status='PENDING'),0) pending,coalesce(sum(status='RETURNED'),0) revised,coalesce(sum(status='APPROVED'),0) approved FROM task_entries WHERE user_id=?",
+      u.id,
+    );
+  }
   if (manage && ['resources', 'announcements', 'Resources', 'Calendar', 'Home'].includes(view)) {
     result.history = await rows(
       'SELECT id,family,title,kind,revision,publish,expires,change_note,body,link FROM wz_posts WHERE scope=? ORDER BY publish DESC LIMIT 200',

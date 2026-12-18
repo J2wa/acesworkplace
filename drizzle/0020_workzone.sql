@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS wz_jobs(id TEXT PRIMARY KEY, project_id TEXT REFERENC
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS wz_work ON wz_jobs(owner,stage,due);
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS wz_reviews(id TEXT PRIMARY KEY,task_id TEXT NOT NULL, project_id TEXT NOT NULL, reviewer TEXT REFERENCES users,score INTEGER,category TEXT,feedback TEXT,decision TEXT,created INTEGER,version INTEGER, UNIQUE(task_id,version,reviewer));
+CREATE TABLE IF NOT EXISTS wz_reviews(id TEXT PRIMARY KEY,task_id TEXT NOT NULL, project_id TEXT NOT NULL, reviewer TEXT REFERENCES users,score INTEGER,category TEXT,feedback TEXT,decision TEXT,created INTEGER,version INTEGER, UNIQUE(task_id,version,reviewer,decision));
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS wz_scores ON wz_reviews(project_id,created);
 --> statement-breakpoint
@@ -79,3 +79,18 @@ CREATE TABLE IF NOT EXISTS wz_owner(singleton INTEGER PRIMARY KEY CHECK(singleto
 CREATE TRIGGER IF NOT EXISTS wz_owner_protect BEFORE UPDATE ON users WHEN OLD.id=(SELECT user_id FROM wz_owner)
 AND (NEW.email<>OLD.email OR NEW.role<>'ADMIN' OR NEW.active<>1)
 BEGIN SELECT RAISE(ABORT,'protected_owner'); END;
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS wz_reviews_work ON wz_reviews(task_id, created DESC);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS wz_project_hours ON time_entries(project_id,start_ms,end_ms);
+--> statement-breakpoint
+CREATE TRIGGER IF NOT EXISTS wz_required_guidelines BEFORE INSERT ON task_entries
+WHEN EXISTS(SELECT 1 FROM users WHERE id=NEW.user_id AND role='EMPLOYEE')
+AND EXISTS(
+ SELECT 1 FROM wz_posts n
+ WHERE n.kind='Guideline' AND n.required=1 AND n.scope IN ('',NEW.project_id)
+ AND n.publish<=unixepoch('subsec')*1000 AND (n.expires IS NULL OR n.expires>unixepoch('subsec')*1000)
+ AND NOT EXISTS(SELECT 1 FROM wz_posts v WHERE v.family=n.family AND v.revision>n.revision AND v.publish<=unixepoch('subsec')*1000)
+ AND NOT EXISTS(SELECT 1 FROM wz_receipts r WHERE r.post_id=n.id AND r.user_id=NEW.user_id AND r.ack IS NOT NULL)
+)
+BEGIN SELECT RAISE(ABORT,'guideline_required'); END;

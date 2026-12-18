@@ -232,6 +232,20 @@ try {
     stage: 'In Progress',
     owner: '',
   });
+  await request(
+    employee,
+    'tasks',
+    {
+      project_id: a,
+      account_id: imported[1],
+      video_id: 'A1',
+      status: 'PENDING',
+      date: day(),
+      minutes: 0,
+    },
+    409,
+  );
+  await post(employee, a, 'read', { id: doc.id, ack: true });
   const task = await request(employee, 'tasks', {
     project_id: a,
     account_id: imported[1],

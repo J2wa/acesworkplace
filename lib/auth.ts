@@ -1,7 +1,7 @@
 import type {Row} from '@/lib/workspace-row';
 import { database } from './database';
 export const DB = () => database;
-export const config = (key: string) => process.env.VERCEL_ENV==='preview' && !['ADMIN_EMAIL','ADMIN_NAME','ADMIN_PASSWORD_HASH','VERCEL_ENV'].includes(key) ? '' : process.env[key] ?? '';
+export const config = (key: string) => process.env.VERCEL_ENV==='preview' && !['ADMIN_EMAIL','ADMIN_NAME','ADMIN_PASSWORD_HASH','VERCEL_ENV','CRON_SECRET'].includes(key) ? '' : process.env[key] ?? '';
 export const stmt = (sql: string, ...args: unknown[]) => DB().prepare(sql).bind(...args);
 export const one = async (sql: string, ...args: unknown[]) => await stmt(sql, ...args).first<Row>();
 export const all = async (sql: string, ...args: unknown[]) => (await stmt(sql, ...args).all<Row>()).results;

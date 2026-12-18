@@ -84,6 +84,9 @@ export async function handle(req: Request) {
             if (!passwordHashInfo(hash)) fail('Administrator password hash configuration is invalid.',503);
             await stmt("INSERT INTO users(id,name,email,password_hash,role,active,created_at) VALUES(?,?,?,?,'ADMIN',1,?) ON CONFLICT(email) DO NOTHING",id(),config('ADMIN_NAME')||'Administrator',adminEmail,hash,now).run();
         }
+        if(process.env.VERCEL_ENV==='preview' && path==='auth/me' && reserved(config('ADMIN_EMAIL')) && config('ADMIN_PASSWORD_HASH')) {
+            await stmt("INSERT OR IGNORE INTO wz_owner SELECT 1,id FROM users WHERE lower(email)=? AND role='ADMIN' AND active=1",config('ADMIN_EMAIL').trim().toLowerCase()).run();
+        }
         const googleEnabled=!!(config('GOOGLE_CLIENT_ID')&&config('GOOGLE_CLIENT_SECRET')&&config('APP_URL')&&config('GOOGLE_LOGIN_ENABLED')==='true');
         if(path==='auth/activate' && method==='POST')return json(await activate(await req.json()));
         if(process.env.VERCEL_ENV==='preview' && ['admin/database-health','sync','auth/setup','accounts/credentials'].includes(path))fail('Unavailable in isolated previews.',403);
@@ -644,6 +647,7 @@ export async function handle(req: Request) {
             return json({ error: 'This work has been paid and is locked. Payment records cannot be edited.' }, 409);
         if (message.includes('time_tracking_disabled'))
             return json({ error: 'Time tracking is disabled for this project. Ask an administrator to enable it in project settings.' }, 403);
+        if(message.includes('guideline_required'))return json({error:'Open Home and acknowledge required guidelines before adding new work.'},409);
         if (message.includes('running_timer'))
             return json({ error: 'Stop your timer before submitting this week.' }, 409);
         if (message.includes('failed_task'))

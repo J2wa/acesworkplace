@@ -106,7 +106,8 @@ export default function Importer({ p, runs, refresh }: { p: string; runs: Row[];
   }
   function process(write: boolean) {
     return attempt(async () => {
-      const seen = new Set<string>();
+      const seen = new Set<string>(),
+        codes = new Set<string>();
       const output: Row[] = [];
       setDone(0);
       for (let start = 0; start < grid.length; start += 25) {
@@ -120,7 +121,15 @@ export default function Importer({ p, runs, refresh }: { p: string; runs: Row[];
         });
         reply.results.forEach((v: Row, i: number) => {
           const k = key(rows[i]);
-          output.push(k && seen.has(k) ? { error: p ? 'Duplicate account' : 'Duplicate email' } : v);
+          const code = !p ? rows[i][2]?.trim().toLowerCase() : '';
+          output.push(
+            k && seen.has(k)
+              ? { error: p ? 'Duplicate account' : 'Duplicate email' }
+              : code && codes.has(code)
+                ? { error: 'Duplicate employee ID' }
+                : v,
+          );
+          if (code) codes.add(code);
           seen.add(k);
         });
         setDone(output.length);

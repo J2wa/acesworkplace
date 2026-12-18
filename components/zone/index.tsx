@@ -406,6 +406,41 @@ export default function Zone({
               <p>{c.welcome || 'Review your assignments, team updates and upcoming deadlines.'}</p>
               {quick}
             </div>
+            {d.posts.some((item: Row) => item.required && !item.ack) && (
+              <article className="z-card">
+                <h2>Required reading</h2>
+                {d.posts
+                  .filter((item: Row) => item.required && !item.ack)
+                  .map((item: Row) => (
+                    <details key={item.id}>
+                      <summary>
+                        {item.title} · {item.kind}
+                      </summary>
+                      <Rich text={item.body} />
+                      <div className="z-line">
+                        {item.link && (
+                          <a href={item.link} target="_blank" rel="noreferrer">
+                            Open reference
+                          </a>
+                        )}
+                        {item.filename && (
+                          <a
+                            href={
+                              '/api/zone?' +
+                              new URLSearchParams({ action: 'file', id: item.id, project: item.scope })
+                            }
+                          >
+                            {item.filename}
+                          </a>
+                        )}
+                        <button onClick={() => save('read', { id: item.id, ack: true }, item.scope)}>
+                          Acknowledge version {item.revision}
+                        </button>
+                      </div>
+                    </details>
+                  ))}
+              </article>
+            )}
             {d.manage && (
               <details>
                 <summary>Customize Home</summary>
@@ -419,12 +454,9 @@ export default function Zone({
                     <Stats
                       values={{
                         'My assignments': production.length,
-                        'Pending approval': data.tasks.filter(
-                          (t: Row) => t.status === 'PENDING' && t.user_id === data.user.id,
-                        ).length,
-                        'Needs revision': data.tasks.filter(
-                          (t: Row) => t.status === 'RETURNED' && t.user_id === data.user.id,
-                        ).length,
+                        'Pending approval': d.personal?.pending ?? 0,
+                        'Needs revision': d.personal?.revised ?? 0,
+                        'Approved tasks': d.personal?.approved ?? 0,
                         'Unread updates': alerts.length,
                       }}
                     />
