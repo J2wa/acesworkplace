@@ -622,6 +622,58 @@ td {
   }
 }
 
+/* Native <dialog> centering & unified backdrop (overrides Tailwind v4 Preflight * { margin: 0 }) */
+dialog.modal,
+dialog.task-bulk-dialog,
+dialog.task-delete-dialog,
+dialog.onboarding-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  width: min(535px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+dialog.modal.onboarding-dialog {
+  width: min(760px, calc(100vw - 24px));
+}
+
+.z-finder dialog {
+  position: fixed;
+  inset: 0;
+  margin: 12vh auto auto;
+  color: var(--text);
+  max-width: calc(100vw - 24px);
+}
+
+dialog.modal::backdrop,
+dialog.task-bulk-dialog::backdrop,
+dialog.task-delete-dialog::backdrop,
+dialog.pay-dialog::backdrop,
+dialog.onboarding-dialog::backdrop,
+.z-finder dialog::backdrop {
+  background: rgb(15 23 42 / 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+[data-theme='dark'] dialog.modal::backdrop,
+[data-theme='dark'] dialog.task-bulk-dialog::backdrop,
+[data-theme='dark'] dialog.task-delete-dialog::backdrop,
+[data-theme='dark'] dialog.pay-dialog::backdrop,
+[data-theme='dark'] dialog.onboarding-dialog::backdrop,
+[data-theme='dark'] .z-finder dialog::backdrop {
+  background: rgb(2 6 15 / 0.65);
+}
+
 /* Bulk fail / return confirmation dialog */
 .task-bulk-list {
   list-style: none;
@@ -640,7 +692,7 @@ td {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   padding: 6px 10px;
   border-radius: 7px;
   background: var(--surface);
@@ -648,12 +700,16 @@ td {
 }
 
 .task-bulk-list li b {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12.5px;
   color: var(--text);
 }
 
 .task-bulk-list li span {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--muted);
 }

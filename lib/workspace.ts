@@ -18,7 +18,7 @@ export async function snapshot(u: {id:string;role:string}, q?: URLSearchParams) 
     const taskArgs = !lightTasks && range ? [range.from,range.to,...timeArgs] : [];
     const taskWhere = where + (where ? ' AND ' : ' WHERE ') + "t.status!='FAILED' AND " + taskRange;
     const selectedTasks = 'SELECT t.id FROM task_entries t' + taskWhere;
-    const timesWhere = where + (where ? ' AND ' : ' WHERE ') + '('+timeRange+' OR t.task_id IN ('+selectedTasks+'))';
+    const timesWhere = where + (where ? ' AND ' : ' WHERE ') + "(t.task_id IS NULL OR NOT EXISTS(SELECT 1 FROM task_entries f WHERE f.id=t.task_id AND f.status='FAILED')) AND (" + timeRange + ' OR t.task_id IN (' + selectedTasks + '))';
     const result = {
         task_pool, claim_counts: u.role === 'ADMIN' ? {overdue:task_pool.filter(p=>p.overdue===1).length,expired:task_pool.reduce((n,p)=>n+Number(p.expiry_count??0),0)} : undefined,
         user: u, users: await all('SELECT id,name,email,role,active,(SELECT deleted_at FROM deleted_records WHERE entity=\'users\' AND entity_id=users.id) AS deleted_at FROM users' + (u.role === 'ADMIN' ? '' : ' WHERE id=?'), ...args),

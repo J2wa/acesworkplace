@@ -790,11 +790,15 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             <button type="button" className="button row-action" disabled={busy} onClick={() => open('task', t)}>
                               Review
                             </button>
-                            {t.pay_basis === 'TASK' && (
-                              <button type="button" className="button row-action task-delete-action" disabled={busy || !!mutationReason(t,false)} title={mutationReason(t,false)} onClick={() => open('fail-task',t)}>
-                                Fail
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="button row-action task-delete-action"
+                              disabled={busy || !canFailTask(t)}
+                              title={mutationReason(t, false)}
+                              onClick={() => confirmTaskBulkAction('fail', [t])}
+                            >
+                              Fail
+                            </button>
                             <button
                               type="button"
                               className="button primary row-action"

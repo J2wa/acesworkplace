@@ -37,11 +37,25 @@ export default function TaskBulkActionDialog({
     onConfirm(reason.trim());
   }
 
+  function handleBackdropMouseDown(e: React.MouseEvent<HTMLDialogElement>) {
+    if (busy) return;
+    const el = dialog.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const inside =
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (!inside) onCancel();
+  }
+
   return (
     <dialog
       ref={dialog}
       className="modal task-bulk-dialog"
       aria-labelledby="bulk-action-title"
+      onMouseDown={handleBackdropMouseDown}
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) onCancel();
@@ -72,7 +86,7 @@ export default function TaskBulkActionDialog({
         <div className="modal-body">
           <p>
             {isFail
-              ? 'Selected per-task entries will move to each employee’s Task archive, cancel any linked claim, and be excluded from payroll.'
+              ? 'Selected tasks will move to each employee’s Task archive, cancel any linked claim, and be excluded from active work and payroll.'
               : 'Selected tasks and their linked working hours will be marked as Returned, and any completed claims will reopen for revision.'}
           </p>
           <ul className="task-bulk-list" aria-label="Selected tasks">
