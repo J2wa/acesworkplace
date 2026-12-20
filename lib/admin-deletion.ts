@@ -44,9 +44,9 @@ export async function changeDeletion(actor: {id:string; role:string}, entity:'pr
             if (entity === 'users') await tx.execute({sql:'UPDATE users SET active=? WHERE id=?',args:[previous.active,entityId]});
             if (entity === 'projects') await tx.execute({sql:'UPDATE projects SET status=? WHERE id=?',args:[previous.status,entityId]});
         }
-        await tx.execute({sql:'INSERT INTO audit_log(id,actor_id,entity,entity_id,action,before_json,after_json,created_at) VALUES(?,?,?,?,?,?,?,?)',args:[id(),actor.id,entity,entityId,action === 'delete' ? 'deleted' : 'restored',JSON.stringify(record),JSON.stringify({deleted:action==='delete',payment_preserved:entity==='invoices'}),Date.now()]});
+        await tx.execute({sql:'INSERT INTO audit_log(id,actor_id,entity,entity_id,action,before_json,after_json,created_at) VALUES(?,?,?,?,?,?,?,?)',args:[id(),actor.id,entity,entityId,action === 'delete' ? 'deleted' : 'restored',JSON.stringify(record),JSON.stringify(entity==='invoices'?{deleted:action==='delete',excluded_from_totals:action==='delete'}:{deleted:action==='delete',payment_preserved:false}),Date.now()]});
         await tx.commit();
-        return {saved:true,message:action === 'delete' ? 'Deleted. History is preserved; you can restore it from Show deleted.' : 'Restored.'};
+        return {saved:true,message:action === 'delete' ? (entity === 'invoices' ? 'Deleted and excluded from overall totals. You can restore it from Show deleted.' : 'Deleted. History is preserved; you can restore it from Show deleted.') : 'Restored.'};
     } catch(error) { await tx.rollback(); throw error; }
     finally { tx.close(); }
 }

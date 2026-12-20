@@ -718,3 +718,153 @@ dialog.onboarding-dialog::backdrop,
   margin: -6px 0 10px !important;
   font-size: 12.5px !important;
 }
+
+.project-task-manager {
+  margin-top: 16px;
+}
+
+.project-task-manager .card-title {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.project-task-manager .card-title .heading-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-task-manager .filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px 14px !important;
+  margin: 0 !important;
+}
+
+.project-task-manager .filter-row > select,
+.project-task-manager .filter-row > .date-range {
+  width: auto !important;
+  min-height: 38px;
+  flex: 0 0 auto;
+}
+
+.project-task-manager .filter-row > .date-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.project-task-manager .filter-row > .date-range input {
+  width: auto !important;
+  min-width: 128px;
+  min-height: 36px;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 4px 2px !important;
+}
+
+.project-task-manager .filter-row > .search-box {
+  width: 240px !important;
+  max-width: 100%;
+  min-height: 38px;
+  margin-left: auto;
+  padding: 0 12px;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input);
+}
+
+.project-task-manager .filter-row > .search-box svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.project-task-manager .filter-row > .search-box input {
+  width: 100% !important;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0 !important;
+  border: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.project-task-manager .status-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 20px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-task-manager .status-tabs button {
+  width: auto;
+  flex-shrink: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 11px 2px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.project-task-manager .status-tabs button.selected {
+  border-bottom-color: var(--green);
+  color: var(--green);
+}
+
+.project-task-manager .task-bulk-actions {
+  border-bottom: 1px solid var(--line);
+}
+
+.project-task-manager .task-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.project-task-manager .task-list-toolbar label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  margin: 0;
+}
+
+.project-task-manager .task-list-toolbar select {
+  width: auto !important;
+  min-height: 36px;
+}
+
+.project-task-manager .notice {
+  margin: 12px 20px 0;
+}
+
+@media (max-width: 760px) {
+  .project-task-manager .filter-row > select,
+  .project-task-manager .filter-row > .date-range,
+  .project-task-manager .filter-row > .search-box {
+    width: 100% !important;
+    margin-left: 0 !important;
+  }
+
+  .project-task-manager .filter-row > .date-range input {
+    min-width: 0;
+    flex: 1;
+  }
+}

@@ -68,17 +68,21 @@ try {
 
  // Normal task reads neither acquire the writer lock nor make one request per
  // summary/detail query. Workspace reads must also leave concurrent writers free.
- const transaction=client.transaction.bind(client), modes=[];let batches=0;
+ const transaction=client.transaction.bind(client), batchClient=client.batch.bind(client), modes=[], clientBatchModes=[];let batches=0;
  client.transaction=async mode=>{
   modes.push(mode);const tx=await transaction(mode),batch=tx.batch.bind(tx);
   tx.batch=async statements=>{batches++;return batch(statements);};return tx;
+ };
+ client.batch=async(statements,mode)=>{
+  clientBatchModes.push(mode);return batchClient(statements,mode);
  };
  try {
   await req('tasks?limit=25&background=1',admin);
   assert.deepEqual(modes,['read']);assert.equal(batches,2);
   await req('workspace?scope=1&view=tasks&background=1',admin);
-  assert.deepEqual(modes,['read','read']);
- } finally {client.transaction=transaction;}
+  assert.equal(modes.includes('write'),false);
+  assert.deepEqual(clientBatchModes,['read']);
+ } finally {client.transaction=transaction;client.batch=batchClient;}
 
  // Scheduling never grants session access and preview workers cannot run.
  delete process.env.CRON_SECRET;assert.equal((await worker(new Request(origin))).status,401);

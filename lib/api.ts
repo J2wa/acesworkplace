@@ -15,6 +15,7 @@ import {throttleLogin} from './login-security';
 import {accountCredentials} from './account-credentials';
 import {claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
+import {ensureClaimDetailsSchema} from './claim-details-schema.mjs';
 import { deleteTasks, editTask, failTask, failTasks } from './task-mutations';
 import {recordPresence,presenceList} from './presence';
 import { ensureWorkAccountDeletion, changeWorkAccountDeletion } from './work-account-deletion';
@@ -46,6 +47,25 @@ const admin = (u: {role:string}) => { if (u.role !== 'ADMIN')
     fail('Administrator access required.', 403); };
 const safeSync = async (limit = 3, taskId?: string) => { try { return await syncTasks(limit, taskId); } catch { return { synced: 0, pending: true, message: 'Saved in Workhub. Spreadsheet sync is queued for retry.' }; } };
 const queue = (task: string) => stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", task, Date.now());
+let schemasReady: Promise<unknown> | undefined;
+function ensureAllSchemas() {
+    if (!schemasReady) {
+        const client = getClient();
+        schemasReady = Promise.all([
+            ensurePayrollSchema(),
+            ensureLogSchema(),
+            ensureTimerSchema(client),
+            ensureEmployeeApproval(),
+            ensureDeletionSchema(),
+            ensureProfitSchema(client),
+            ensureProjectLinks(),
+            ensureWorkAccountDeletion(),
+            ensureClaimsSchema(client),
+            ensureClaimDetailsSchema(client),
+        ]).catch(error => { schemasReady = undefined; throw error; });
+    }
+    return schemasReady;
+}
 async function assignment(u: {id:string;role:string}, project: string, account?: string) { const p = await one("SELECT p.*,(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=? AND p.status='active'", project); if (!p)
     fail('Choose an active project.'); if (u.role !== 'ADMIN' && !await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', project, u.id))
     fail('You are not assigned to this project.', 403); if (account) {
@@ -163,8 +183,7 @@ export async function handle(req: Request) {
             admin(u);
             return json(await databaseHealth());
         }
-        await ensurePayrollSchema();
-        await ensureLogSchema(); await ensureTimerSchema(getClient()); await ensureEmployeeApproval(); await ensureDeletionSchema(); await ensureProfitSchema(getClient()); await ensureProjectLinks(); await ensureWorkAccountDeletion(); await ensureClaimsSchema(getClient());
+        await ensureAllSchemas();
         if (path === 'admin/project-archive/export' && method === 'POST') {
             admin(u);
             const b=z.object({ids:z.array(uid).min(1).max(1000)}).parse(await req.json());
@@ -213,7 +232,7 @@ export async function handle(req: Request) {
         if (path === 'profile/payout') return await payoutProfile(req, u);
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
         if (path === 'workspace' && method === 'GET')
-            return json({...await snapshot(u, new URL(req.url).searchParams),super_admin:await superAdmin(u)});
+            return json(await snapshot(u, new URL(req.url).searchParams));
         if (path === 'tasks' && method === 'GET') return json(await taskPage(u, new URL(req.url).searchParams));
         if (path === 'tasks/archive' && method === 'GET') {
             const page = z.coerce.number().int().min(0).max(1000000).parse(new URL(req.url).searchParams.get('page') ?? 0);
