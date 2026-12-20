@@ -2,7 +2,23 @@
 import Link from 'next/link';
 import { PayoutProfile } from './payment-details';
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {Download,Eye,FileText,PenLine,Upload,CheckCircle2} from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileText,
+  LogOut,
+  PenLine,
+  Upload,
+} from 'lucide-react';
+import {
+  AuthOnboardingSteps,
+  AuthShell,
+  PasswordInput,
+  PasswordStrength,
+} from './auth-shell';
 import type { OnboardingRequirements } from '@/lib/contracts';
 type Contract={id:string;user_id:string;name:string;email:string;title:string;sha256:string;signed_at:number|null;method:string|null;document_sha256:string|null};
 type ContractUser = { id: string; name: string; email: string; role: string };
@@ -25,31 +41,37 @@ type OnboardingProps = {
 };
 
 export function EmployeeOnboarding({ user, requirements, onReload, onSignOut, signOutError }: OnboardingProps) {
- const dialog = useRef<HTMLDialogElement>(null);
  const [saving, setSaving] = useState(false);
  const [passwordSaved, setPasswordSaved] = useState(false);
+ const [currentPassword, setCurrentPassword] = useState('');
+ const [newPassword, setNewPassword] = useState('');
+ const [confirmPassword, setConfirmPassword] = useState('');
  const [error, setError] = useState('');
  const { requires_password_change: needsPassword, requires_contract_signature: needsSignature } = requirements;
 
- useEffect(() => {
-  const popup = dialog.current;
-  popup?.showModal();
-  return () => popup?.close();
- }, []);
-
  async function updatePassword(event: React.FormEvent<HTMLFormElement>) {
   event.preventDefault();
-  const form = event.currentTarget;
-  const fields = new FormData(form);
+  if (!passwordSaved) {
+   if (newPassword.length < 12) {
+    setError('Use at least 12 characters for your new password.');
+    return;
+   }
+   if (newPassword !== confirmPassword) {
+    setError('Passwords do not match. Please re-enter them.');
+    return;
+   }
+  }
   setSaving(true);
   setError('');
   try {
    if (!passwordSaved) {
     await request('auth/password', {
-     current_password: fields.get('current_password'),
-     password: fields.get('password'),
+     current_password: currentPassword,
+     password: newPassword,
     });
-    form.reset();
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
     setPasswordSaved(true);
    }
    await onReload();
@@ -60,38 +82,112 @@ export function EmployeeOnboarding({ user, requirements, onReload, onSignOut, si
   }
  }
 
- return <main className="signin-page">
-  <dialog ref={dialog} className="modal wide onboarding-dialog" aria-labelledby="onboarding-title" onCancel={event => event.preventDefault()}>
-   <header className="modal-heading">
-    <div>
-     <h1 id="onboarding-title">Complete your employee onboarding</h1>
-     <p>{needsPassword && needsSignature
-      ? 'Update your password, then review and sign your agreement to open Workplace.'
-      : needsPassword ? 'Choose a personal password to open Workplace.'
-       : 'Review and sign your agreement to open Workplace.'}</p>
+ const subtitle = needsPassword && needsSignature
+  ? 'Update your password, then review and sign your agreement to open Workplace.'
+  : needsPassword
+   ? 'Choose a personal password to open Workplace.'
+   : 'Review and sign your agreement to open Workplace.';
+
+ return (
+  <AuthShell
+   wide
+   brandTitle="Welcome to ACES Workzone"
+   brandSubtitle="Finish these quick steps to unlock your workspace."
+   brandBody={
+    <AuthOnboardingSteps
+     needsPassword={needsPassword}
+     passwordSaved={passwordSaved}
+     needsSignature={needsSignature}
+    />
+   }
+   eyebrow="EMPLOYEE ONBOARDING"
+   title="Complete your employee onboarding"
+   subtitle={subtitle}
+   footer={
+    <div className="auth-onboarding-footer">
+     {signOutError ? (
+      <div className="auth-alert is-error" role="alert">
+       <AlertCircle size={16} aria-hidden="true" />
+       <span>{signOutError}</span>
+      </div>
+     ) : (
+      <span className="auth-footer-note">Signed in as <b>{user.email}</b></span>
+     )}
+     <button className="button" type="button" onClick={() => void onSignOut()} disabled={saving}>
+      <LogOut size={15} aria-hidden="true" />
+      Sign out
+     </button>
     </div>
-   </header>
-   <div className="modal-body onboarding-body">
-    {needsPassword && <section className="card contract-card">
-     <h2>Update your password</h2>
-     <form onSubmit={updatePassword}>
-      {!passwordSaved && <>
-       <label className="field">Current password<input name="current_password" type="password" autoComplete="current-password" required/></label>
-       <label className="field">New password<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required/></label>
-       <small>Use at least 12 characters. Changing your password signs out your other sessions.</small>
-      </>}
-      {error && <p className="error-inline" role="alert">{error}</p>}
-      <button className="button primary" disabled={saving}>{saving ? 'Saving…' : passwordSaved ? 'Refresh onboarding status' : 'Update password'}</button>
-     </form>
-    </section>}
+   }
+  >
+   <div className="auth-onboarding-stack">
+    {needsPassword && (
+     <section className="auth-onboarding-section">
+      <h2>Update your password</h2>
+      <form className="auth-form" onSubmit={updatePassword}>
+       {passwordSaved ? (
+        <div className="auth-alert is-success" role="status">
+         <CheckCircle2 size={16} aria-hidden="true" />
+         <span>Password updated. Refreshing your onboarding status…</span>
+        </div>
+       ) : (
+        <>
+         <PasswordInput
+          label="Current password"
+          name="current_password"
+          autoComplete="current-password"
+          placeholder="Enter your temporary password"
+          value={currentPassword}
+          onChange={setCurrentPassword}
+          required
+          disabled={saving}
+         />
+         <PasswordInput
+          label="New password"
+          name="password"
+          autoComplete="new-password"
+          minLength={12}
+          maxLength={128}
+          placeholder="At least 12 characters"
+          value={newPassword}
+          onChange={setNewPassword}
+          required
+          disabled={saving}
+         />
+         <PasswordStrength password={newPassword} confirmPassword={confirmPassword} />
+         <PasswordInput
+          label="Confirm new password"
+          name="confirm_password"
+          autoComplete="new-password"
+          minLength={12}
+          maxLength={128}
+          placeholder="Re-enter your new password"
+          value={confirmPassword}
+          onChange={setConfirmPassword}
+          required
+          disabled={saving}
+         />
+         <p className="auth-footer-note" style={{ textAlign: 'left', marginBottom: 10 }}>
+          Use at least 12 characters. Changing your password signs out your other sessions.
+         </p>
+        </>
+       )}
+       {error && (
+        <div className="auth-alert is-error" role="alert">
+         <AlertCircle size={16} aria-hidden="true" />
+         <span>{error}</span>
+        </div>
+       )}
+       <button className="button primary auth-submit" disabled={saving}>
+        {saving ? 'Saving…' : passwordSaved ? 'Refresh onboarding status' : <>Update password<ArrowRight size={16} aria-hidden="true" /></>}
+       </button>
+      </form>
+     </section>
+    )}
     {needsSignature && <ProfileContracts key={String(needsPassword)} user={user} onReload={onReload} onboarding/>}
    </div>
-   <footer className="modal-footer">
-    {signOutError && <p className="error-inline" role="alert">{signOutError}</p>}
-    <button className="button" type="button" onClick={() => void onSignOut()} disabled={saving}>Sign out</button>
-   </footer>
-  </dialog>
- </main>;
+  </AuthShell>
+ );
 }
 
 export default function ProfileContracts({user,onPasswordChange,onReload,onboarding=false}:Props){
@@ -164,6 +260,7 @@ export default function ProfileContracts({user,onPasswordChange,onReload,onboard
  {selected&&<section className="card contract-card" aria-label="Sign your contract"><h2>Review & sign</h2><p>Only sign for yourself. The agency representative, witness, and notary sections are not signed by this process.</p><label className="field">Contractor name<input readOnly value={user.name}/></label><label className="field">Residential address<textarea rows={2} maxLength={180} disabled={busy} autoFocus value={address} onChange={e=>{resetReview();setAddress(e.target.value)}} placeholder="Enter your complete residential address"/></label><button className="button" disabled={busy||address.trim().length<8} onClick={()=>void previewContract()}>Prepare contract for review</button>{preview&&<><ContractPdf src={preview} title="Your personalized agreement preview"/><p>Review all 23 pages, including the annexes. The effective date will be the date you sign in Asia/Manila.</p></>}
  <form onSubmit={sign}><fieldset className="signature-methods"><legend>Choose your electronic signature</legend>{[['typed','Type my name'],['drawn','Draw signature'],['uploaded','Upload signature']].map(([value,label])=><label key={value}><input type="radio" name="signature-method" checked={method===value} onChange={()=>{setMethod(value);setSignature('');ink.current=false;}}/>{label}</label>)}</fieldset>
  {method==='typed'?<div className="typed-signature" aria-label="Typed signature preview">{user.name}</div>:method==='drawn'?<><canvas ref={canvas} width={600} height={160} className="signature-canvas" aria-label="Draw your signature using a mouse, pen, or touch" onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);drawing.current=true;const ctx=e.currentTarget.getContext('2d')!;const [x,y]=point(e);ctx.beginPath();ctx.moveTo(x,y);ctx.lineWidth=2;ctx.strokeStyle='#152747';ctx.lineCap='round';}} onPointerMove={e=>{if(!drawing.current)return;const [x,y]=point(e);const ctx=e.currentTarget.getContext('2d')!;ctx.lineTo(x,y);ctx.stroke();ink.current=true;}} onPointerUp={e=>{drawing.current=false;if(ink.current)setSignature(e.currentTarget.toDataURL('image/png').split(',')[1]);}} onPointerCancel={()=>{drawing.current=false;}}/><button className="button" type="button" onClick={clear}>Clear signature</button><small>Keyboard users can use Type my name or Upload signature.</small></>:<label className="field">Signature image · PNG or JPEG<input type="file" accept="image/png,image/jpeg" onChange={e=>void uploadSignature(e.target.files?.[0])}/></label>}
+ {/* eslint-disable-next-line @next/next/no-img-element */}
  {method==='uploaded'&&signature&&<img className="signature-image" src={'data:image/png;base64,'+signature} alt="Uploaded signature preview"/>}
  <label className="contract-consent"><input type="checkbox" checked={agreed} required disabled={!reviewed} onChange={e=>setAgreed(e.target.checked)}/><span>{consentText}</span></label><label className="field">Confirm your personal password<input type="password" value={password} required autoComplete="current-password" onChange={e=>setPassword(e.target.value)}/></label><p>Signing records your name, account, address, signature, document version, and signing time. Your signed copy cannot be edited.</p><div className="contract-actions"><button className="button primary" disabled={busy||!reviewed||!agreed||!password||(method!=='typed'&&!signature)} type="submit">{busy?'Saving…':'Sign agreement'}</button><button className="button" type="button" disabled={busy} onClick={()=>{resetReview();setSelected(null);setPassword('');setPreview('');}}>Cancel</button></div></form></section>}
  {isAdmin&&<><section className="card contract-card"><h2>Employee invitations</h2><Link className="button" href="/work/Bulk">Open Bulk Accounts</Link></section>

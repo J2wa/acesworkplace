@@ -1,6 +1,4 @@
 import {pbkdf2Sync,randomBytes} from 'node:crypto';
-import {writeFileSync,mkdtempSync,rmSync,existsSync} from 'node:fs';
-import {join} from 'node:path';import {tmpdir} from 'node:os';import {execFileSync} from 'node:child_process';
 import {demoData} from '../lib/demo.mjs';
 const adminEmail=process.env.SEED_ADMIN_EMAIL,adminPassword=process.env.SEED_ADMIN_PASSWORD,employeePassword=process.env.SEED_EMPLOYEE_PASSWORD;
 if(!adminEmail||!adminPassword||!employeePassword||adminPassword.length<12||employeePassword.length<12)throw new Error('Set SEED_ADMIN_EMAIL, SEED_ADMIN_PASSWORD and SEED_EMPLOYEE_PASSWORD (passwords: minimum 12 characters). No default credentials are supplied.');

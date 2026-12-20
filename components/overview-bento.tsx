@@ -2,11 +2,11 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, CalendarDays, Check, CheckCheck, ChevronDown,
-  Clock3, Download, FileSpreadsheet, FolderKanban, Hand, History,
+  Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
   ListChecks, Play, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal,
-  Square, Trash2, Users, Wallet, AlertCircle, ExternalLink, FileText, Timer
+  Square, Trash2, Users, Wallet, ExternalLink, FileText
 } from 'lucide-react';
-import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES, STATUSES } from '@/lib/core.mjs';
+import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES } from '@/lib/core.mjs';
 import { payableWork } from '@/lib/payroll-core.mjs';
 import { ClaimBadge } from './task-claims';
 
@@ -102,7 +102,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
     accounts, users, active, selectedTaskIds, setSelectedTaskIds, hoursApprovalProgress,
     search, setSearch, person, project, account, canApproveTask, canApproveHours,
     canSelectTask, mutationReason, go, open, setForm, act, mutate, reload,
-    approveTasks, approveSelectedHours, deleteLog, confirmTaskDeletion,
+    approveTasks, approveSelectedHours, confirmTaskDeletion,
     delegateTask, setTimeUser, setWeek, setToast, setError, syncNow, syncMessage
   } = props;
 
@@ -196,7 +196,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
   }, [period, filters.from, filters.to]);
 
   // --- Role-aware Work Queue datasets ---
-  const pool: Row[] = data.task_pool ?? [];
+  const pool: Row[] = useMemo(() => data.task_pool ?? [], [data.task_pool]);
   const myClaims = useMemo(
     () => pool.filter(p => p.claimed_by === user.id && p.status === 'CLAIMED'),
     [pool, user.id]

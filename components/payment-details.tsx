@@ -64,6 +64,7 @@ export function PayoutProfile({userId}: {userId?: string}) {
   }
   if (userId) return status ?? (value ? <div className="payout-details">
     <dl><dt>Bank</dt><dd>{value.bank_name}</dd><dt>Account name</dt><dd>{value.account_name}</dd></dl>
+    {/* eslint-disable-next-line @next/next/no-img-element */}
     <img className="payment-qr" src={value.qr_image} alt={'Payment QR code for ' + value.account_name}/>
   </div> : <p>No payment details on file.</p>);
   return <section className="card contract-card"><h2>Payment details</h2>
@@ -73,6 +74,7 @@ export function PayoutProfile({userId}: {userId?: string}) {
         <label className="field">Bank name<input name="bank_name" required maxLength={150} defaultValue={value?.bank_name} disabled={busy}/></label>
         <label className="field">Account name<input name="account_name" required maxLength={150} defaultValue={value?.account_name} disabled={busy}/></label>
       </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
       {value && <img className="payment-qr" src={value.qr_image} alt="Saved payment QR code"/>}
       <PaymentFile label={value ? 'Replace QR code' : 'Upload payment QR code'} required={!value} disabled={busy}/>
       {error && <p className="error-inline" role="alert">{error}</p>}
@@ -101,6 +103,7 @@ export function InvoiceProof({invoiceId, isAdmin}: {invoiceId: string; isAdmin: 
     finally { setBusy(false); }
   }
   return <section className="invoice-proof"><h3>Proof of payment</h3>
+    {/* eslint-disable-next-line @next/next/no-img-element */}
     {status ?? <>{value ? <img className="payment-receipt" src={value.image} alt="Transfer receipt for this invoice"/> : <p>No receipt attached.</p>}
       {isAdmin && <form onSubmit={save}><PaymentFile label={value ? 'Replace receipt' : 'Upload transfer receipt'} required disabled={busy}/>
         <button className="button" disabled={busy}>{busy ? 'Uploading…' : 'Save receipt'}</button></form>}</>}

@@ -730,6 +730,83 @@ main.auth-loading {
   }
 }
 
+/* Wide AuthShell variant (EmployeeOnboarding) */
+main.auth-shell.is-wide {
+  grid-template-columns: minmax(310px, 34%) minmax(0, 1fr);
+}
+
+.auth-shell.is-wide .auth-card {
+  max-width: 780px;
+  padding: 36px;
+}
+
+.auth-shell.is-wide .auth-card-head {
+  text-align: left;
+  margin-bottom: 22px;
+}
+
+.auth-shell.is-wide .auth-subtitle {
+  margin: 8px 0 0;
+  max-width: 60ch;
+}
+
+.auth-onboarding-stack {
+  display: grid;
+  gap: 20px;
+}
+
+.auth-onboarding-section {
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 14px;
+}
+
+.auth-onboarding-section h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 750;
+  color: var(--text);
+}
+
+.auth-onboarding-section .profile-contracts {
+  max-width: none;
+  margin: 0;
+}
+
+.auth-onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.auth-onboarding-footer .auth-alert {
+  margin: 0;
+  flex: 1 1 240px;
+  text-align: left;
+}
+
+@media (max-width: 959px) {
+  main.auth-shell.is-wide {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .auth-shell.is-wide .auth-card {
+    max-width: 720px;
+    padding: 24px 18px;
+  }
+
+  .auth-onboarding-section {
+    padding: 16px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .auth-card,
   .auth-strength-bar {

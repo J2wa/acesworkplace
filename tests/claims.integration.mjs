@@ -39,9 +39,9 @@ try{
  await sql("INSERT INTO account_assignments VALUES('a','v')");
  const p=await pool('000001');
 
- const numberedSecond=await pool('NUMBER-TWO');
- const separateAccount=await pool('NUMBER-ONE-B','b');
- const numberedView=await req('workspace');
+ await pool('NUMBER-TWO');
+ await pool('NUMBER-ONE-B','b');
+ await req('workspace');
 
 
  await req('claims/claim','u',{id:p.id,version:1},403); // off by default
