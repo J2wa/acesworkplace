@@ -1,3 +1,5 @@
+import type {Row} from '@/lib/workspace-row';
+import {reserved} from './wz-owner.mjs';
 import {createHash} from 'node:crypto';
 import {PDFDocument, rgb} from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
@@ -42,6 +44,7 @@ export async function employeeOnboarding(user: { id: string; role: string }): Pr
   ) ELSE 0 END) AS needs_password
   FROM requirements
  `, user.id, user.id, user.id, user.id);
+ if(!status)fail('Unable to confirm onboarding.',503);
  return {
   requires_password_change: !!status.needs_password,
   requires_contract_signature: !!status.unsigned_contract,
@@ -52,9 +55,9 @@ const json=(value:unknown)=>Response.json(value,{headers:{'Cache-Control':'priva
 const pdf=(bytes:Uint8Array,name:string,download=false)=>new Response(Buffer.from(bytes),{headers:{'Content-Type':'application/pdf','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Disposition':`${download?'attachment':'inline'}; filename="${name}"`}});
 async function input(req:Request){if(Number(req.headers.get('content-length')??0)>2_000_000)fail('File is too large.',413);const raw=await req.text();if(raw.length>2_000_000)fail('File is too large.',413);return JSON.parse(raw);}
 const details=z.object({assignment_id:z.string().min(1).max(100),address:z.string().trim().min(8).max(180)});
-async function assignment(user:any,assignmentId:string){const a=await one('SELECT a.*,t.title,t.pdf_base64,t.sha256,u.name,u.email FROM contract_assignments a JOIN contract_templates t ON t.id=a.template_id JOIN users u ON u.id=a.user_id WHERE a.id=?',assignmentId);if(!a||(user.role!=='ADMIN'&&a.user_id!==user.id))fail('Contract not found.',404);return a;}
+async function assignment(user:Row,assignmentId:string){const a=await one('SELECT a.*,t.title,t.pdf_base64,t.sha256,u.name,u.email FROM contract_assignments a JOIN contract_templates t ON t.id=a.template_id JOIN users u ON u.id=a.user_id WHERE a.id=?',assignmentId);if(!a||(user.role!=='ADMIN'&&a.user_id!==user.id))fail('Contract not found.',404);return a;}
 async function assignAll(){await stmt(`INSERT OR IGNORE INTO contract_assignments(id,template_id,user_id,assigned_at) SELECT lower(hex(randomblob(16))),t.id,u.id,? FROM contract_templates t CROSS JOIN users u WHERE u.role='EMPLOYEE' AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id)`,Date.now()).run();}
-export async function renderContract(a:any,address:string,signature?:{method:string;image?:string;time:number}){
+export async function renderContract(a:Row,address:string,signature?:{method:string;image?:string;time:number}){
  const doc=await PDFDocument.load(Buffer.from(a.pdf_base64,'base64'));
  doc.registerFontkit(fontkit);
  const font=await doc.embedFont(await readFile(join(process.cwd(),'node_modules/@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff')),{subset:true}),italic=await doc.embedFont(await readFile(join(process.cwd(),'node_modules/@fontsource/noto-sans/files/noto-sans-latin-400-italic.woff')),{subset:true});
@@ -77,14 +80,16 @@ export async function renderContract(a:any,address:string,signature?:{method:str
  }
  return doc.save();
 }
-export async function contractRoute(req:Request,u:any,path:string):Promise<Response>{
+export async function contractRoute(req:Request,u:Row & {id:string;role:string},path:string):Promise<Response>{
  await ensureContracts();const method=req.method;
  if(path==='users/bulk'&&method==='POST'){
   if(u.role!=='ADMIN')fail('Administrator access required.',403);
   const b=z.object({users:z.array(z.object({name:z.string().trim().min(1).max(150),email:z.string().trim().email().max(254).transform(s=>s.toLowerCase())}).strict()).min(1).max(50),initial_password:z.string().min(12).max(128)}).strict().parse(await input(req));
+  if(b.users.some(r=>reserved(r.email)))fail('Reserved super administrator identity.',403);
   if(new Set(b.users.map(x=>x.email)).size!==b.users.length)fail('Each email must appear only once.');
   const existing=await all('SELECT email FROM users WHERE email IN ('+b.users.map(()=>'?').join(',')+')',...b.users.map(x=>x.email));const present=new Set(existing.map(x=>x.email));
   const created=b.users.filter(x=>!present.has(x.email)),statements=[];
+  if(created.length>1)fail('Use Bulk Accounts to invite multiple employees without a shared password.');
   for(const row of created){const uid=id();statements.push(stmt("INSERT INTO users(id,name,email,password_hash,role,active,created_at) VALUES(?,?,?,?,'EMPLOYEE',1,?)",uid,row.name,row.email,await hashPassword(b.initial_password),Date.now()),stmt('INSERT INTO user_onboarding(user_id) VALUES(?)',uid),audit(u,'users',uid,'created',null,{name:row.name,email:row.email,role:'EMPLOYEE',active:1}));}
   if(statements.length)await getClient().batch(statements,'write');await assignAll();
   return json({created:created.map(x=>x.email),existing:existing.map(x=>x.email),message:`Created ${created.length} employee accounts; ${existing.length} existing accounts kept unchanged.`});
@@ -111,7 +116,7 @@ export async function contractRoute(req:Request,u:any,path:string):Promise<Respo
   if(a.sha256!==b.template_sha256)fail('The contract version changed. Review it again.',409);
   if(await one('SELECT 1 FROM contract_signatures WHERE assignment_id=?',a.id))fail('This contract is already signed.',409);
   await throttleLogin(req,'contract-sign:'+u.email);
-  const account=await one('SELECT password_hash FROM users WHERE id=?',u.id);if(!await checkPassword(b.password,account.password_hash))fail('Password is incorrect.',403);
+  const account=await one('SELECT password_hash FROM users WHERE id=?',u.id);if(!account||!await checkPassword(b.password,account.password_hash))fail('Password is incorrect.',403);
   if(b.method!=='typed'){
    const image=Buffer.from(b.signature_png??'','base64');if(image.length<100||image.length>350000||image.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')fail('Provide a PNG signature.');
    const w=image.readUInt32BE(16),h=image.readUInt32BE(20);if(w<20||h<10||w>1800||h>800)fail('Signature image dimensions are not supported.');

@@ -1,3 +1,10 @@
+import {fieldNames} from './wz-common';
+import type {Row} from '@/lib/workspace-row';
+import {preparePreview} from './wz-preview';
+import {workzone} from './workzone';
+import {superAdmin} from './wz-access';
+import {activate} from './wz-import';
+import {reserved} from './wz-owner.mjs';
 import { payoutProfile, paymentProof } from './payment-details';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
@@ -35,11 +42,11 @@ catch {
     return false;
 } }, 'Invalid date'), email = z.string().trim().email().max(254).transform(v => v.toLowerCase());
 const taskInput = z.object({ id: uid.optional(), version: z.number().int().optional(), date, project_id: uid, account_id: uid, video_id: z.string().min(1).max(250).refine(v => v.trim().length > 0, 'Task ID is required.'), user_id: uid.optional(), duration: z.string().optional(), status: z.enum(['PENDING', 'APPROVED', 'RETURNED', 'SKIPPED (NO CHANGES)']), notes: z.string().max(5000).default(''), start_ms: z.number().int().optional(), minutes: z.number().int().min(0).max(1440).default(0) });
-const admin = (u: any) => { if (u.role !== 'ADMIN')
+const admin = (u: {role:string}) => { if (u.role !== 'ADMIN')
     fail('Administrator access required.', 403); };
 const safeSync = async (limit = 3, taskId?: string) => { try { return await syncTasks(limit, taskId); } catch { return { synced: 0, pending: true, message: 'Saved in Workhub. Spreadsheet sync is queued for retry.' }; } };
 const queue = (task: string) => stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", task, Date.now());
-async function assignment(u: any, project: string, account?: string) { const p = await one("SELECT p.*,(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=? AND p.status='active'", project); if (!p)
+async function assignment(u: {id:string;role:string}, project: string, account?: string) { const p = await one("SELECT p.*,(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=? AND p.status='active'", project); if (!p)
     fail('Choose an active project.'); if (u.role !== 'ADMIN' && !await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', project, u.id))
     fail('You are not assigned to this project.', 403); if (account) {
     if (!await one('SELECT 1 FROM accounts WHERE id=? AND project_id=? AND active=1', account, project))
@@ -68,6 +75,7 @@ async function dailyWarning(user: string, start: number, end: number) { for (con
 } return null; }
 export async function handle(req: Request) {
     try {
+        await preparePreview();
         const path = new URL(req.url).pathname.replace(/^\/api\//, ''), method = req.method, now = Date.now();
         if (!['GET', 'HEAD'].includes(method))
             originCheck(req);
@@ -77,12 +85,18 @@ export async function handle(req: Request) {
             if (!passwordHashInfo(hash)) fail('Administrator password hash configuration is invalid.',503);
             await stmt("INSERT INTO users(id,name,email,password_hash,role,active,created_at) VALUES(?,?,?,?,'ADMIN',1,?) ON CONFLICT(email) DO NOTHING",id(),config('ADMIN_NAME')||'Administrator',adminEmail,hash,now).run();
         }
+        if(process.env.VERCEL_ENV==='preview' && path==='auth/me' && reserved(config('ADMIN_EMAIL')) && config('ADMIN_PASSWORD_HASH')) {
+            await stmt("INSERT OR IGNORE INTO wz_owner SELECT 1,id FROM users WHERE lower(email)=? AND role='ADMIN' AND active=1",config('ADMIN_EMAIL').trim().toLowerCase()).run();
+        }
+        const googleEnabled=!!(config('GOOGLE_CLIENT_ID')&&config('GOOGLE_CLIENT_SECRET')&&config('APP_URL')&&config('GOOGLE_LOGIN_ENABLED')==='true');
+        if(path==='auth/activate' && method==='POST')return json(await activate(await req.json()));
+        if(process.env.VERCEL_ENV==='preview' && ['admin/database-health','sync','auth/setup','accounts/credentials'].includes(path))fail('Unavailable in isolated previews.',403);
         if (path === 'auth/me') {
             const u = await session(req);
             if (u) { await ensurePayrollSchema(); await ensureLogSchema(); await ensureTimerSchema(getClient()); await ensureEmployeeApproval(); await ensureDeletionSchema(); await ensureProfitSchema(getClient()); await ensureProjectLinks(); await ensureWorkAccountDeletion(); await ensureClaimsSchema(getClient()); }
-            return json({ user: u, setup: !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: false, google_only: false });
+            return json({ preview:process.env.VERCEL_ENV==='preview',user: u, setup: !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: googleEnabled, google_only: false });
         }
-        if (path === 'auth/google' || path === 'auth/google/callback') fail('Sign in using your email and password.',404);
+        if (!googleEnabled && (path === 'auth/google' || path === 'auth/google/callback')) fail('Sign in using your email and password.',404);
         if (path === 'auth/setup' && method === 'POST') {
             if (await one('SELECT id FROM users LIMIT 1'))
                 fail('Workspace is already initialized.', 409);
@@ -127,21 +141,22 @@ export async function handle(req: Request) {
             const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({ code: params.get('code')!, client_id: config('GOOGLE_CLIENT_ID'), client_secret: config('GOOGLE_CLIENT_SECRET'), redirect_uri: config('APP_URL') + '/api/auth/google/callback', grant_type: 'authorization_code', code_verifier: saved.verifier }), signal: AbortSignal.timeout(10000) });
             if (!r.ok)
                 fail('Google sign-in could not be verified.', 401);
-            const tok = await r.json() as any, info = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` }, signal: AbortSignal.timeout(10000) });
+            const tok = await r.json() as {access_token:string}, info = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` }, signal: AbortSignal.timeout(10000) });
             if (!info.ok)
                 fail('Google identity could not be verified.', 401);
-            const g = await info.json() as any;
-            if (!g.email_verified || !g.email || !g.sub)
+            const g = await info.json() as {email_verified:boolean;email:string;sub:string};
+            if (g.email_verified!==true || !g.email || !g.sub)
                 fail('Use a verified Google email.', 403);
             const u = await one('SELECT * FROM users WHERE email=? AND active=1', g.email.toLowerCase());
-            if (!u || (u.google_sub && u.google_sub !== g.sub))
+            if (!u || (!u.password_hash && !u.google_sub) || (u.google_sub && u.google_sub !== g.sub))
                 fail('Ask your coordinator to create an account for this email.', 403);
-            await stmt('UPDATE users SET google_sub=? WHERE id=?', g.sub, u.id).run();
+            const linked=await stmt('UPDATE users SET google_sub=? WHERE id=? AND email=? AND active=1 AND (google_sub IS NULL OR google_sub=?)',g.sub,u.id,g.email.toLowerCase(),g.sub).run();
+            if(!linked.rowsAffected)fail('Google account changed. Please sign in again.',403);
             const response = await loginResponse(req, u);
             response.headers.set('Location', '/');
             return new Response(null, { status: 302, headers: response.headers });
         }
-        const u = await session(req, !['sync','presence','admin/presence'].includes(path) && !((path === 'workspace' || (path === 'tasks' && method === 'GET')) && new URL(req.url).searchParams.get('background') === '1'));
+        const u = await session(req, !(path==='zone'&&method==='GET') && !['sync','presence','admin/presence'].includes(path) && !((path === 'workspace' || (path === 'tasks' && method === 'GET')) && new URL(req.url).searchParams.get('background') === '1'));
         if (!u)
             fail('Your session has expired. Please sign in.', 401);
         if (path === 'admin/database-health' && method === 'GET') {
@@ -180,6 +195,7 @@ export async function handle(req: Request) {
         if (path === 'auth/password' && method === 'POST') {
             await ensureContracts();
             const b = z.object({ current_password: z.string(), password }).parse(await req.json()), record = await one('SELECT password_hash FROM users WHERE id=?', u.id);
+            if (!record) fail('Account unavailable.',401);
             if (record.password_hash && !await checkPassword(b.current_password, record.password_hash))
                 fail('Current password is incorrect.', 403);
             if (await checkPassword(b.password, record.password_hash)) fail('Choose a password different from your current password.');
@@ -193,10 +209,11 @@ export async function handle(req: Request) {
                 fail('Complete your employee onboarding before opening the workspace.', 403);
             }
         }
+        if(path==='zone')return await workzone(req,u);
         if (path === 'profile/payout') return await payoutProfile(req, u);
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
         if (path === 'workspace' && method === 'GET')
-            return json(await snapshot(u, new URL(req.url).searchParams));
+            return json({...await snapshot(u, new URL(req.url).searchParams),super_admin:await superAdmin(u)});
         if (path === 'tasks' && method === 'GET') return json(await taskPage(u, new URL(req.url).searchParams));
         if (path === 'tasks/archive' && method === 'GET') {
             const page = z.coerce.number().int().min(0).max(1000000).parse(new URL(req.url).searchParams.get('page') ?? 0);
@@ -224,7 +241,7 @@ export async function handle(req: Request) {
                 return new Response(new Uint8Array(body), { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${invoice.number}.pdf"`, 'Cache-Control': 'private, no-store' } });
             }
             if (new URL(req.url).searchParams.get('format') === 'csv') {
-                const body = csv([['INVOICE',invoice.number],['EMPLOYEE',invoice.employee_name],['PAID ON',new Date(invoice.paid_at).toISOString()],['TOTAL PAID (PHP)',invoice.total_cents/100],['REFERENCE',invoice.reference],['NOTES',invoice.notes],[],['WORK DATE','TASK ID','PROJECT','ACCOUNT','PAY BASIS','UNITS','RATE (PHP)','PAID (PHP)'],...invoice.items.map((line:any)=>[line.work_date,line.task_label,line.project_name,line.account_name,PAY_BASES[line.pay_basis as keyof typeof PAY_BASES],line.units,line.rate_cents/100,line.amount_cents/100])]);
+                const body = csv([['INVOICE',invoice.number],['EMPLOYEE',invoice.employee_name],['PAID ON',new Date(invoice.paid_at).toISOString()],['TOTAL PAID (PHP)',invoice.total_cents/100],['REFERENCE',invoice.reference],['NOTES',invoice.notes],[],['WORK DATE','TASK ID','PROJECT','ACCOUNT','PAY BASIS','UNITS','RATE (PHP)','PAID (PHP)'],...invoice.items.map((line:Row)=>[line.work_date,line.task_label,line.project_name,line.account_name,PAY_BASES[line.pay_basis as keyof typeof PAY_BASES],line.units,line.rate_cents/100,line.amount_cents/100])]);
                 return new Response(body,{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':`attachment; filename="${invoice.number}.csv"`,'Cache-Control':'no-store'}});
             }
             return json(invoice);
@@ -246,7 +263,8 @@ export async function handle(req: Request) {
             return json(await failTask(u,input));
         }
         if (path === 'tasks' && method === 'POST') {
-            const b = taskInput.parse(await req.json());
+            const body=await req.json();
+            const b = taskInput.parse(body);
             if (b.id) { await editTask(u,b);  return json({saved:true,id:b.id,sync:'queued'}); }
             if (u.role !== 'ADMIN' && !['PENDING', 'SKIPPED (NO CHANGES)'].includes(b.status))
                 fail('Only coordinators can approve or return tasks.', 403);
@@ -258,8 +276,14 @@ export async function handle(req: Request) {
             if (duplicate)
                 fail('This task ID already exists in this project and account.', 409, { existing_id: u.role === 'ADMIN' || duplicate.user_id === u.id ? duplicate.id : null, existing: u.role === 'ADMIN' || duplicate.user_id === u.id ? duplicate : null, duplicate: true });
             const taskId = b.id ?? id(), after = { ...b, id: taskId, duration_seconds: seconds, user_id: who };
-            const statements: any[] = [];
+            const statements: ReturnType<typeof stmt>[] = [];
                 statements.push(stmt('INSERT INTO task_entries(id,date,project_id,account_id,user_id,video_id,duration_seconds,status,notes,created_at,updated_at,pay_basis,rate_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', taskId, b.date, b.project_id, b.account_id, who, b.video_id, seconds, b.status, b.notes, now, now, p.pay_basis, p.rate_cents));
+            if(body.details!==undefined){
+                const details=z.array(z.object({name:uid,value:z.string().trim().max(500)}).strict()).max(15).parse(body.details);
+                const fields=fieldNames((await one("SELECT json_extract(data,'$.fields') AS names FROM wz_spaces WHERE scope=?",b.project_id))?.names);
+                if(details.some(d=>!fields.includes(d.name)))fail('Project fields changed. Refresh before submitting.',409);
+                if(details.length)statements.push(stmt('INSERT INTO wz_task_fields VALUES(?,?)',taskId,JSON.stringify(details)));
+            }
             if (minutes > 0) {
                 const dateStart = midnight(b.date);
                 const existing = await all('SELECT start_ms,end_ms FROM time_entries WHERE user_id=? AND start_ms<? AND COALESCE(end_ms,?)>?', who, dateStart + 86400000, now, dateStart);
@@ -286,14 +310,14 @@ export async function handle(req: Request) {
                 if (seen.has(key)) fail(`Row ${index + 1}: This task ID appears more than once in the upload.`, 409);
                 seen.add(key);
             }
-            const statements: any[] = [], projectCache = new Map<string, any>(), unlocked = new Set<string>(), dayTimes = new Map<string, any[]>();
+            const statements: ReturnType<typeof stmt>[] = [], projectCache = new Map<string, Row>(), unlocked = new Set<string>(), dayTimes = new Map<string, Row[]>();
             for (let index = 0; index < rows.length; index++) {
                 const row = rows[index];
                 try {
                     if (u.role !== 'ADMIN' && !['PENDING', 'SKIPPED (NO CHANGES)'].includes(row.status)) fail('Only coordinators can approve or return tasks.', 403);
                     const projectKey = JSON.stringify([row.project_id, row.account_id]);
                     if (!projectCache.has(projectKey)) projectCache.set(projectKey, await assignment(u, row.project_id, row.account_id));
-                    const project = projectCache.get(projectKey), dateStart = midnight(row.date), taskId = id();
+                    const project = projectCache.get(projectKey)!, dateStart = midnight(row.date), taskId = id();
                     const who = await taskOwner(u, row.user_id), dayKey = JSON.stringify([who, row.date]);
                     const { seconds, minutes } = taskMeasures(row, project.pay_basis);
                     if (!unlocked.has(dayKey)) { await editableWeek(who, dateStart); unlocked.add(dayKey); }
@@ -309,7 +333,7 @@ export async function handle(req: Request) {
                         }
                     }
                     statements.push(audit(u, 'task_entries', taskId, 'created', null, { ...row, id: taskId, user_id: who, duration_seconds: seconds! }), queue(taskId));
-                } catch (error: any) {
+                } catch (cause) { const error=cause as Error & {status?:number;existing_id?:string;existing?:unknown;duplicates?:unknown;duplicate?:boolean};
                     if (error.status || error.message.startsWith('Use h:mm:ss')) fail(`Row ${index + 1}: ${error.message}`, error.status ?? 400);
                     throw error;
                 }
@@ -328,7 +352,7 @@ export async function handle(req: Request) {
         if (path === 'task-status' && method === 'POST') {
             const b = z.object({ tasks: z.array(z.object({ id: uid, version: z.number().int().positive() })).min(1).max(100) }).parse(await req.json());
             if (new Set(b.tasks.map(t => t.id)).size !== b.tasks.length) fail('Select each task only once.');
-            const statements: any[] = [];
+            const statements: ReturnType<typeof stmt>[] = [];
             for (const selected of b.tasks) {
                 const task = await one('SELECT * FROM task_entries WHERE id=?', selected.id);
                 if (!task) fail('A selected task no longer exists. Refresh before approving.', 404);
@@ -360,7 +384,7 @@ export async function handle(req: Request) {
                 all(`SELECT * FROM time_entries WHERE task_id IN (${placeholders}) ORDER BY id`, ...ids),
                 all(`SELECT * FROM task_hour_reviews WHERE task_id IN (${placeholders})`, ...ids),
             ]);
-            const statements: any[] = [];
+            const statements: ReturnType<typeof stmt>[] = [];
             let approved = 0, alreadyApproved = 0;
             for (const selected of b.tasks) {
                 const task = tasks.find(task => task.id === selected.task_id);
@@ -512,7 +536,7 @@ export async function handle(req: Request) {
             const links=resolveProjectLinks(b,old);
             const employeeApproval = b.employee_approval_enabled ?? old?.employee_approval_enabled ?? 0;
             const timeTracking = b.time_tracking_enabled ?? old?.time_tracking_enabled ?? 0;
-            const ss = [stmt('INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,status=excluded.status,hourly_target=excluded.hourly_target,rate_cents=excluded.rate_cents,color=excluded.color,pay_basis=excluded.pay_basis,spreadsheet_id=excluded.spreadsheet_id', eid, b.name, b.description, b.status, b.hourly_target, b.rate_cents, b.color, b.pay_basis, b.spreadsheet_id), stmt('DELETE FROM project_assignments WHERE project_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO project_assignments(project_id,user_id) VALUES(?,?)', eid, w)), stmt('INSERT INTO project_time_tracking(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, timeTracking), audit(u, 'projects', eid, old ? 'updated' : 'created', old, { ...b, employee_approval_enabled: employeeApproval, time_tracking_enabled: timeTracking })];
+            const ss = [stmt('INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,status=excluded.status,hourly_target=excluded.hourly_target,rate_cents=excluded.rate_cents,color=excluded.color,pay_basis=excluded.pay_basis,spreadsheet_id=excluded.spreadsheet_id', eid, b.name, b.description, b.status, b.hourly_target, b.rate_cents, b.color, b.pay_basis, b.spreadsheet_id), stmt('DELETE FROM project_assignments WHERE project_id=? AND user_id NOT IN (SELECT value FROM json_each(?))',eid,JSON.stringify(b.employee_ids)), ...b.employee_ids.map(w => stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', eid, w)), stmt('INSERT INTO project_time_tracking(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, timeTracking), audit(u, 'projects', eid, old ? 'updated' : 'created', old, { ...b, employee_approval_enabled: employeeApproval, time_tracking_enabled: timeTracking })];
             ss.push(stmt('INSERT INTO project_employee_approval(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, employeeApproval));
             ss.push(stmt('INSERT INTO project_task_claiming(project_id,enabled,deadline_hours,max_active) VALUES(?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled,deadline_hours=excluded.deadline_hours,max_active=excluded.max_active',eid,claiming.enabled,claiming.deadline_hours,claiming.max_active));
             ss.push(audit(u,'project_task_claiming',eid,'updated',priorClaim,claiming));
@@ -551,6 +575,8 @@ export async function handle(req: Request) {
             if (b.id && await one("SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=?", b.id)) fail('Restore this deleted record before editing it.',409);
             if (b.id && !old)
                 fail('Employee not found.', 404);
+            if ((reserved(old?.email) || reserved(b.email)) && (eid!==u.id || !reserved(b.email))) fail('Reserved super administrator identity.',403);
+            if ((old?.role==='ADMIN'||b.role==='ADMIN')&&eid!==u.id&&!(await superAdmin(u)))fail('Super administrator access required.',403);
             if (eid === u.id && (b.role !== 'ADMIN' || !b.active))
                 fail('You cannot remove your own administrator access.');
             if (b.password)
@@ -591,33 +617,33 @@ export async function handle(req: Request) {
             const data = await snapshot(u), q = new URL(req.url).searchParams, from = q.get('from') || '1970-01-01', to = q.get('to') || '2100-01-01', kind = q.get('kind') || 'tasks';
             midnight(from);
             midnight(to);
-            const person = (x: string) => data.users.find((p: any) => p.id === x)?.name ?? '', project = (x: string) => data.projects.find((p: any) => p.id === x)?.name ?? '', account = (x: string) => data.accounts.find((p: any) => p.id === x)?.name ?? '';
-            const tasks = data.tasks.filter((t: any) => t.date >= from && t.date <= to && (!q.get('project') || t.project_id === q.get('project')) && (!q.get('employee') || t.user_id === q.get('employee')) && (!q.get('account') || t.account_id === q.get('account')) && (!q.get('status') || t.status === q.get('status')) && (!q.get('search') || [t.video_id, t.notes, person(t.user_id), account(t.account_id)].join(' ').toLowerCase().includes(q.get('search')!.toLowerCase())));
-            let rows: any[][] = [['DATE', 'VIDEO ID', 'DURATION (h:mm:ss)', 'STATUS', 'ANNOTATOR', 'PROJECT', 'ACCOUNT', 'TIME SPENT (h:mm:ss)', 'NOTES'], ...tasks.map((t: any) => [t.date, t.video_id, duration(t.duration_seconds), t.status, person(t.user_id), project(t.project_id), account(t.account_id), duration(t.spent_seconds), t.notes])];
+            const person = (x: string) => data.users.find((p: Row) => p.id === x)?.name ?? '', project = (x: string) => data.projects.find((p: Row) => p.id === x)?.name ?? '', account = (x: string) => data.accounts.find((p: Row) => p.id === x)?.name ?? '';
+            const tasks = data.tasks.filter((t: Row) => t.date >= from && t.date <= to && (!q.get('project') || t.project_id === q.get('project')) && (!q.get('employee') || t.user_id === q.get('employee')) && (!q.get('account') || t.account_id === q.get('account')) && (!q.get('status') || t.status === q.get('status')) && (!q.get('search') || [t.video_id, t.notes, person(t.user_id), account(t.account_id)].join(' ').toLowerCase().includes(q.get('search')!.toLowerCase())));
+            let rows: unknown[][] = [['DATE', 'VIDEO ID', 'DURATION (h:mm:ss)', 'STATUS', 'ANNOTATOR', 'PROJECT', 'ACCOUNT', 'TIME SPENT (h:mm:ss)', 'NOTES'], ...tasks.map((t: Row) => [t.date, t.video_id, duration(t.duration_seconds), t.status, person(t.user_id), project(t.project_id), account(t.account_id), duration(t.spent_seconds), t.notes])];
             if (kind === 'timesheets') {
                 rows = [['DATE', 'ANNOTATOR', 'PROJECT', 'START (Asia/Manila)', 'END (Asia/Manila)', 'HOURS', 'HOURLY RATE (PHP)', 'GROSS PAY (PHP)', 'TIMESHEET STATUS']];
                 for (const t of data.times) {
-                    if (!t.end_ms || q.get('employee') && q.get('employee') !== t.user_id || q.get('project') && q.get('project') !== t.project_id || q.get('account') && !data.tasks.some((r: any) => r.id === t.task_id && r.account_id === q.get('account')) || q.get('status') && !data.tasks.some((r: any) => r.id === t.task_id && r.status === q.get('status')))
+                    if (!t.end_ms || q.get('employee') && q.get('employee') !== t.user_id || q.get('project') && q.get('project') !== t.project_id || q.get('account') && !data.tasks.some((r: Row) => r.id === t.task_id && r.account_id === q.get('account')) || q.get('status') && !data.tasks.some((r: Row) => r.id === t.task_id && r.status === q.get('status')))
                         continue;
                     for (const d of splitDays(t.start_ms, t.end_ms)) {
                         if (d.date < from || d.date > to)
                             continue;
-                        const status = data.sheets.find((s: any) => s.user_id === t.user_id && s.week_start === weekStart(d.date))?.status ?? 'DRAFT';
+                        const status = data.sheets.find((s: Row) => s.user_id === t.user_id && s.week_start === weekStart(d.date))?.status ?? 'DRAFT';
                         rows.push([d.date, person(t.user_id), project(t.project_id), new Date(Math.max(t.start_ms, midnight(d.date)) + 28800000).toISOString().slice(0, 19), new Date(Math.min(t.end_ms, midnight(addDays(d.date, 1))) + 28800000).toISOString().slice(0, 19), Number((d.seconds / 3600).toFixed(4)), t.rate_cents / 100, Number((d.seconds / 3600 * t.rate_cents / 100).toFixed(2)), status]);
                     }
                 }
             }
             if (kind === 'payroll') {
                 const pay = payrollRows(data, Object.fromEntries(q));
-                rows = [['DATE','EMPLOYEE','PROJECT','TASK ID','PAY BASIS','UNITS','RATE (PHP)','ESTIMATED PAY (PHP)','UNPAID APPROVED PAY (PHP)','PAID (PHP)','STATUS','PAYMENT STATUS','INVOICE ID'], ...pay.map((r: any) => [r.date,person(r.user_id),project(r.project_id),data.tasks.find((t:any)=>t.id===r.task_id)?.video_id ?? '',PAY_BASES[r.pay_basis as keyof typeof PAY_BASES],r.units,r.rate_cents/100,Math.round(r.cents)/100,r.paid_invoice_id?0:Math.round(r.approved_cents)/100,r.paid_invoice_id?Math.round(r.cents)/100:0,r.status,r.paid_invoice_id?'PAID':'UNPAID',r.paid_invoice_id??''])];
+                rows = [['DATE','EMPLOYEE','PROJECT','TASK ID','PAY BASIS','UNITS','RATE (PHP)','ESTIMATED PAY (PHP)','UNPAID APPROVED PAY (PHP)','PAID (PHP)','STATUS','PAYMENT STATUS','INVOICE ID'], ...pay.map((r: Row) => [r.date,person(r.user_id),project(r.project_id),data.tasks.find((t:Row)=>t.id===r.task_id)?.video_id ?? '',PAY_BASES[r.pay_basis as keyof typeof PAY_BASES],r.units,r.rate_cents/100,Math.round(r.cents)/100,r.paid_invoice_id?0:Math.round(r.approved_cents)/100,r.paid_invoice_id?Math.round(r.cents)/100:0,r.status,r.paid_invoice_id?'PAID':'UNPAID',r.paid_invoice_id??''])];
             }
-            const summary = [['STATUS', 'TASK COUNT'], ...STATUSES.map(s => [s, tasks.filter((t: any) => t.status === s).length])];
+            const summary = [['STATUS', 'TASK COUNT'], ...STATUSES.map(s => [s, tasks.filter((t: Row) => t.status === s).length])];
             const isXlsx = q.get('format') === 'xlsx', body = isXlsx ? xlsx([{ name: kind === 'tasks' ? 'Task logs' : 'Working time', rows }, ...(kind === 'tasks' ? [{ name: 'Status summary', rows: summary }] : [])]) : csv(rows);
             return new Response(body, { headers: { 'Content-Type': isXlsx ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv;charset=utf-8', 'Content-Disposition': `attachment; filename="aces-${kind}-${day()}.${isXlsx ? 'xlsx' : 'csv'}"`, 'Cache-Control': 'no-store' } });
         }
         fail('Route not found.', 404);
     }
-    catch (error: any) {
+    catch (cause) { const error=cause as Error & {status?:number;existing_id?:string;existing?:unknown;duplicates?:unknown;duplicate?:boolean};
         if (error instanceof z.ZodError)
             return json({ error: error.issues.map(i => i.message).join(' ') }, 400);
         const message = String(error.message ?? '');
@@ -629,6 +655,7 @@ export async function handle(req: Request) {
             return json({ error: 'This work has been paid and is locked. Payment records cannot be edited.' }, 409);
         if (message.includes('time_tracking_disabled'))
             return json({ error: 'Time tracking is disabled for this project. Ask an administrator to enable it in project settings.' }, 403);
+        if(message.includes('guideline_required'))return json({error:'Open Home and acknowledge required guidelines before adding new work.'},409);
         if (message.includes('running_timer'))
             return json({ error: 'Stop your timer before submitting this week.' }, 409);
         if (message.includes('failed_task'))

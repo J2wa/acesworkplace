@@ -1,7 +1,7 @@
 'use client';
 import { profitSummary } from '@/lib/profit-core.mjs';
 import { PAY_BASES } from '@/lib/core.mjs';
-type Row=Record<string,any>;
+import type {Row} from '@/lib/workspace-row';
 const money=(cents:number)=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(cents/100);
 export default function CompanyProfit({data,filters}:{data:Row;filters:Row}) {
  const groups=profitSummary(data.profit_rows??[],filters);
