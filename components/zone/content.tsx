@@ -1,8 +1,36 @@
 'use client';
 import { useRef, useState } from 'react';
+import {
+  Pin,
+  Paperclip,
+  ExternalLink,
+  CheckCircle2,
+  Megaphone,
+  BookOpen,
+  CalendarDays,
+  Plus,
+  Search,
+  Users,
+  Eye,
+  Mail,
+} from 'lucide-react';
 import { roles, modules, widgets, starter, statuses, kinds, isEvent } from '@/lib/wz-common';
-import { type Props, type Row, Table, fields, Fields, toggle, format, phase } from './shared';
+import {
+  type Props,
+  type Row,
+  Table,
+  fields,
+  Fields,
+  toggle,
+  format,
+  phase,
+  Avatar,
+  StatusPill,
+  FilterChips,
+  EmptyState,
+} from './shared';
 import Importer from './importer';
+
 export function Settings(props: Props & { project?: Row }) {
   const { d, p, save, project: x } = props;
   const list = p ? modules : widgets,
@@ -47,9 +75,16 @@ export function Settings(props: Props & { project?: Row }) {
   return (
     <>
       <article className="z-card">
-        <h2>{p ? 'Workspace settings' : 'Customize Home'}</h2>
+        <div className="z-card-head">
+          <h2>{p ? 'Workspace settings' : 'Customize Home'}</h2>
+          <p className="z-sub">
+            {p
+              ? 'Configure project metadata, targets, templates, and visible tabs.'
+              : 'Set the company welcome message, overview sections, and widget order.'}
+          </p>
+        </div>
         {p && (
-          <label>
+          <label className="z-template-pick">
             Apply template
             <select value={preset} onChange={(e) => setPreset(Number(e.target.value))}>
               <option value={-1}>Current configuration</option>
@@ -121,50 +156,54 @@ export function Settings(props: Props & { project?: Row }) {
             areas={long}
             value={initial}
           />
-          <p>
+          <p className="z-help">
             {p
               ? 'Target counts approved tasks. Threshold and sample use percentages. Separate optional task fields and report metrics with commas. Order board stages with arrows. Client and calibration notes are restricted to managers.'
               : 'Arrange the homepage. Use the arrows or drag each row.'}
           </p>
-          {order.map((k, i) => (
-            <div
-              draggable
-              key={k}
-              className="z-line z-reorder"
-              onDragStart={(e) => e.dataTransfer.setData('text/plain', String(i))}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const j = Number(e.dataTransfer.getData('text/plain'));
-                if (order[j]) move(j, i);
-              }}
-            >
-              <label>
-                <input
-                  type="checkbox"
-                  checked={!hidden.includes(k)}
-                  onChange={() => setHidden(toggle(hidden, k))}
-                />
-                {k}
-              </label>
-              <button
-                type="button"
-                disabled={!i}
-                aria-label={'Move ' + k + ' up'}
-                onClick={() => move(i, i - 1)}
+          <div className="z-reorder-list">
+            {order.map((k, i) => (
+              <div
+                draggable
+                key={k}
+                className="z-line z-reorder"
+                onDragStart={(e) => e.dataTransfer.setData('text/plain', String(i))}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const j = Number(e.dataTransfer.getData('text/plain'));
+                  if (order[j]) move(j, i);
+                }}
               >
-                ↑
-              </button>
-              <button
-                type="button"
-                disabled={i === order.length - 1}
-                aria-label={'Move ' + k + ' down'}
-                onClick={() => move(i, i + 1)}
-              >
-                ↓
-              </button>
-            </div>
-          ))}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!hidden.includes(k)}
+                    onChange={() => setHidden(toggle(hidden, k))}
+                  />
+                  {k}
+                </label>
+                <div className="z-reorder-btns">
+                  <button
+                    type="button"
+                    disabled={!i}
+                    aria-label={'Move ' + k + ' up'}
+                    onClick={() => move(i, i - 1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={i === order.length - 1}
+                    aria-label={'Move ' + k + ' down'}
+                    onClick={() => move(i, i + 1)}
+                  >
+                    ↓
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
           <div className="z-line">
             <button className="z-primary">Save changes</button>
             {p && d.admin && <button value="template">Save reusable template</button>}
@@ -174,8 +213,21 @@ export function Settings(props: Props & { project?: Row }) {
       {p && (
         <>
           <article className="z-card">
-            <h2>Work accounts</h2>
-            <Table rows={d.accounts || []} columns={['name', 'sheet_tab', 'active', 'members']} />
+            <div className="z-card-head">
+              <h2>Work accounts</h2>
+            </div>
+            <Table
+              compact
+              rows={(d.accounts || []).map((a: Row) => ({
+                ...a,
+                _active: a.active ? 'Active' : 'Inactive',
+                active: a.active ? 'Active' : 'Inactive',
+              }))}
+              columns={['name', 'sheet_tab', 'active', 'members']}
+              render={{ active: (r) => <StatusPill status={r.active} /> }}
+              emptyTitle="No work accounts mapped"
+              emptyHint="Add work accounts in Project management to link tracker tabs."
+            />
           </article>
           <Importer p={p} runs={d.runs} refresh={props.refresh} />
         </>
@@ -183,6 +235,7 @@ export function Settings(props: Props & { project?: Row }) {
     </>
   );
 }
+
 export function Directory({ p, d, save }: Props) {
   const [ids, setIds] = useState<string[]>([]),
     [search, setSearch] = useState(''),
@@ -196,6 +249,20 @@ export function Directory({ p, d, save }: Props) {
         (status === 'Pending signature' ? x.unsigned : status === 'Active' ? x.active : !x.active)) &&
       Object.values(x).join(' ').toLowerCase().includes(search.toLowerCase()),
   );
+
+  const statusCounts = !p && d.admin
+    ? [
+        { value: '', label: 'All', count: people.length },
+        { value: 'Active', label: 'Active', count: people.filter((x) => x.active).length },
+        { value: 'Inactive', label: 'Inactive', count: people.filter((x) => !x.active).length },
+        {
+          value: 'Pending signature',
+          label: 'Pending contract',
+          count: people.filter((x) => x.unsigned).length,
+        },
+      ]
+    : [];
+
   const columns = p
     ? [
         'name',
@@ -210,7 +277,6 @@ export function Directory({ p, d, save }: Props) {
         ...(d.admin
           ? [
               'code',
-              'email',
               'projects',
               'lead',
               'employment',
@@ -227,82 +293,131 @@ export function Directory({ p, d, save }: Props) {
           : []),
       ];
   const selectable = d.manage;
+  const allShownIds = filtered.filter((x) => !p || x.role !== 'Manager').map((x) => x.id);
+
   return (
     <article className="z-card">
-      <h2>
-        {p ? 'Project team' : 'Employee directory'} · {filtered.length}
-      </h2>
-      <div className="z-line">
-        <input
-          aria-label="Search directory"
-          placeholder="Search people or skills"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select aria-label="Filter people" value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="">All {p ? 'roles' : 'departments'}</option>
-          {Array.from(new Set(people.map((x) => x[p ? 'role' : 'department']).filter(Boolean))).map(
-            (v) => (
-              <option key={v}>{v}</option>
-            ),
-          )}
-        </select>
-        {!p && d.admin && (
-          <select
-            aria-label="Employee status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="">All statuses</option>
-            <option>Active</option>
-            <option>Inactive</option>
-            <option>Pending signature</option>
-          </select>
-        )}
-        {selectable && (
-          <button
-            onClick={() =>
-              setIds(
-                ids.length ? [] : filtered.filter((x) => !p || x.role !== 'Manager').map((x) => x.id),
-              )
-            }
-          >
-            {ids.length ? 'Clear selection' : 'Select filtered'}
-          </button>
+      <div className="z-card-head z-card-head--row">
+        <div>
+          <h2>
+            {p ? 'Project team' : 'Employee directory'}{' '}
+            <span className="z-count-pill">{filtered.length}</span>
+          </h2>
+          <p className="z-sub">
+            {p
+              ? 'Manage project roles, reviewers, and individual targets.'
+              : 'Browse people across departments, roles, and project assignments.'}
+          </p>
+        </div>
+        {selectable && ids.length > 0 && (
+          <span className="z-pill z-pill--info">
+            <i aria-hidden="true" />
+            {ids.length} selected
+          </span>
         )}
       </div>
+
+      <div className="z-toolbar">
+        {!p && d.admin && (
+          <FilterChips
+            label="Filter by employee status"
+            options={statusCounts}
+            value={status}
+            onChange={setStatus}
+          />
+        )}
+        <div className="z-toolbar-controls">
+          <label className="z-search-field">
+            <Search size={15} aria-hidden="true" />
+            <input
+              aria-label="Search directory"
+              placeholder="Search people or skills"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <select aria-label="Filter people" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">All {p ? 'roles' : 'departments'}</option>
+            {Array.from(new Set(people.map((x) => x[p ? 'role' : 'department']).filter(Boolean))).map(
+              (v) => (
+                <option key={v}>{v}</option>
+              ),
+            )}
+          </select>
+          {selectable && (
+            <button
+              type="button"
+              className="z-btn-subtle"
+              onClick={() => setIds(ids.length ? [] : allShownIds)}
+            >
+              {ids.length ? 'Clear selection' : 'Select filtered'}
+            </button>
+          )}
+        </div>
+      </div>
+
       <Table
-        columns={[...(selectable ? ['select'] : []), 'photo', ...columns]}
+        rowKey={(r) => r.id}
+        columns={columns}
+        selectedIds={selectable ? ids : undefined}
+        onToggleRow={selectable ? (id) => setIds((prev) => toggle(prev, id)) : undefined}
+        onToggleAll={selectable ? (next) => setIds(next) : undefined}
+        canSelect={selectable ? (r) => !p || r.role !== 'Manager' : undefined}
         rows={filtered.map((x) => ({
           ...x,
-          photo: (
-            <span
-              className="z-photo"
-              style={x.photo ? { backgroundImage: 'url(' + JSON.stringify(x.photo) + ')' } : {}}
-            >
-              {!x.photo && x.name[0]}
-            </span>
-          ),
-          select: (
-            <input
-              type="checkbox"
-              aria-label={'Select ' + x.name}
-              checked={ids.includes(x.id)}
-              onChange={() => setIds(toggle(ids, x.id))}
-            />
-          ),
+          _name: x.name,
+          _status: x.active ? 'Active' : 'Inactive',
+          _contract: x.unsigned ? 'Pending' : 'Up to date',
           status: x.active ? 'Active' : 'Inactive',
           contract: x.unsigned ? 'Pending' : 'Up to date',
           invitation:
             x.pending && x.active && x.role === 'EMPLOYEE' ? (
-              <button onClick={() => save('invite', { id: x.id })}>Invite</button>
+              <button
+                type="button"
+                className="z-btn-ghost"
+                onClick={() => save('invite', { id: x.id })}
+              >
+                <Mail size={13} />
+                Invite
+              </button>
             ) : (
               '—'
             ),
         }))}
+        render={{
+          name: (x) => (
+            <div className="z-person-cell">
+              <Avatar name={x.name} photo={x.photo} size="sm" />
+              <div>
+                <strong>{x.name}</strong>
+                {!p && d.admin && x.email && <small className="z-cell-sub">{x.email}</small>}
+              </div>
+            </div>
+          ),
+          code: (x) => (x.code ? <span className="z-id-chip">{x.code}</span> : '—'),
+          role: (x) => <span className="z-role-tag">{x.role}</span>,
+        }}
+        emptyTitle="No matching people"
+        emptyHint="Try broadening your search or clearing the active filter."
+        emptyAction={
+          (search || filter || status) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setFilter('');
+                setStatus('');
+              }}
+            >
+              Clear filters
+            </button>
+          )
+        }
       />
+
       {selectable && (
         <form
+          className="z-panel-form"
           onSubmit={async (e) => {
             e.preventDefault();
             const v = fields(e.currentTarget);
@@ -321,7 +436,9 @@ export function Directory({ p, d, save }: Props) {
         >
           {p ? (
             <>
-              <h3>Assign or update members</h3>
+              <h3>
+                <Users size={16} /> Assign or update members
+              </h3>
               <label>
                 Existing employees
                 <select
@@ -360,7 +477,9 @@ export function Directory({ p, d, save }: Props) {
           ) : (
             <>
               <h3>Update selected profiles</h3>
-              <p>Blank fields stay unchanged. Employee ID and photo apply to one person at a time.</p>
+              <p className="z-help">
+                Blank fields stay unchanged. Employee ID and photo apply to one person at a time.
+              </p>
               <Fields
                 keys={[
                   'code',
@@ -391,6 +510,7 @@ export function Directory({ p, d, save }: Props) {
     </article>
   );
 }
+
 export function Rich({ text }: { text: string }) {
   return (
     <div className="z-rich">
@@ -416,6 +536,7 @@ export function Rich({ text }: { text: string }) {
     </div>
   );
 }
+
 export function Posts(props: Props & { kind: string; compact?: boolean }) {
   const { d, p, save, kind, compact } = props;
   const match = (x: Row) =>
@@ -440,16 +561,39 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
     );
     el.focus();
   }
+  const heading = kind === 'Announcement' ? 'Announcements' : kind;
+  const emptyIcon =
+    kind === 'Announcement' ? (
+      <Megaphone size={20} />
+    ) : kind === 'Calendar' ? (
+      <CalendarDays size={20} />
+    ) : (
+      <BookOpen size={20} />
+    );
+
   return (
     <article className="z-card">
-      <div className="z-line">
-        <h2>{kind === 'Announcement' ? 'Announcements' : kind}</h2>
+      <div className="z-card-head z-card-head--row">
+        <div className="z-head-inline">
+          <h2>{heading}</h2>
+          {items.length > 0 && <span className="z-count-pill">{items.length}</span>}
+        </div>
         {d.manage && !compact && (
-          <button onClick={() => setEdit(edit ? null : {})}>{edit ? 'Cancel' : 'Create'}</button>
+          <button type="button" className={edit ? '' : 'z-btn-subtle'} onClick={() => setEdit(edit ? null : {})}>
+            {edit ? (
+              'Cancel'
+            ) : (
+              <>
+                <Plus size={14} /> Create
+              </>
+            )}
+          </button>
         )}
       </div>
+
       {edit && (
         <form
+          className="z-panel-form"
           key={edit.id || 'new'}
           onSubmit={async (e) => {
             e.preventDefault();
@@ -542,73 +686,148 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
             )}
             <button className="z-primary">Publish or schedule</button>
           </div>
-          {error}
+          {error && <p className="z-error-text">{error}</p>}
         </form>
       )}
-      {!items.length && <p>No published items yet.</p>}
-      {items.slice(0, compact ? 3 : 300).map((x: Row) => (
-        <details
-          key={x.id}
-          onToggle={(e) => {
-            if (e.currentTarget.open && !x.seen) void save('read', { id: x.id, ack: false }, x.scope);
-          }}
-        >
-          <summary>
-            {x.pinned ? 'Pinned · ' : ''}
-            {x.priority !== 'Normal' ? x.priority + ' · ' : ''}
-            {x.title} {x.required && !x.ack ? ' · Acknowledgment required' : ''}
-          </summary>
-          <p>
-            {x.kind} · {format(x.event || x.publish)} · v{x.revision}
-          </p>
-          <Rich text={x.body} />
-          <div className="z-line">
-            {x.link && (
-              <a href={x.link} target="_blank" rel="noreferrer">
-                Open link ↗
-              </a>
-            )}
-            {x.filename && (
-              <a
-                href={'/api/zone?' + new URLSearchParams({ project: x.scope, action: 'file', id: x.id })}
+
+      {!items.length && (
+        <EmptyState
+          compact
+          icon={emptyIcon}
+          title={kind === 'Calendar' ? 'No scheduled events yet' : `No ${heading.toLowerCase()} yet`}
+          hint={
+            d.manage && !compact
+              ? `Publish a ${kind === 'Announcement' ? 'company update' : kind === 'Calendar' ? 'scheduled event' : 'guide or policy'} for the team.`
+              : `Updates published here will show up automatically.`
+          }
+          action={
+            d.manage && !compact && !edit ? (
+              <button type="button" className="z-btn-subtle" onClick={() => setEdit({})}>
+                <Plus size={14} /> Create {kind === 'Announcement' ? 'announcement' : 'item'}
+              </button>
+            ) : undefined
+          }
+        />
+      )}
+
+      {items.length > 0 && (
+        <div className="z-post-list">
+          {items.slice(0, compact ? 3 : 300).map((x: Row) => {
+            const needsAck = !!x.required && !x.ack;
+            return (
+              <details
+                key={x.id}
+                className={`z-post${x.pinned ? ' is-pinned' : ''}${needsAck ? ' is-required' : ''}`}
+                onToggle={(e) => {
+                  if (e.currentTarget.open && !x.seen)
+                    void save('read', { id: x.id, ack: false }, x.scope);
+                }}
               >
-                {x.filename}
-              </a>
-            )}
-            {x.required && !x.ack ? (
-              <button onClick={() => save('read', { id: x.id, ack: true }, x.scope)}>Acknowledge</button>
-            ) : x.ack ? (
-              'Acknowledged'
-            ) : (
-              ''
-            )}
-            {d.manage && (
-              <small>
-                {x.readers} read · {x.acknowledged} acknowledged
-              </small>
-            )}
-          </div>
-        </details>
-      ))}
+                <summary>
+                  <div className="z-post-summary">
+                    <div className="z-post-badges">
+                      {!!x.pinned && (
+                        <span className="z-mini-tag is-blue">
+                          <Pin size={11} /> Pinned
+                        </span>
+                      )}
+                      {x.priority && x.priority !== 'Normal' && <StatusPill status={x.priority} />}
+                      {needsAck && <span className="z-mini-tag is-danger">Required</span>}
+                      {!!x.ack && (
+                        <span className="z-mini-tag is-success">
+                          <CheckCircle2 size={11} /> Acknowledged
+                        </span>
+                      )}
+                    </div>
+                    <strong className="z-post-title">{x.title}</strong>
+                    <span className="z-post-meta">
+                      {x.kind} · {format(x.event || x.publish)} · v{x.revision}
+                    </span>
+                  </div>
+                </summary>
+                <div className="z-post-body">
+                  <Rich text={x.body} />
+                  <div className="z-post-foot">
+                    <div className="z-post-links">
+                      {x.link && (
+                        <a className="z-link-pill" href={x.link} target="_blank" rel="noreferrer">
+                          <ExternalLink size={13} /> Open link
+                        </a>
+                      )}
+                      {x.filename && (
+                        <a
+                          className="z-link-pill"
+                          href={
+                            '/api/zone?' +
+                            new URLSearchParams({ project: x.scope, action: 'file', id: x.id })
+                          }
+                        >
+                          <Paperclip size={13} /> {x.filename}
+                        </a>
+                      )}
+                      {needsAck ? (
+                        <button
+                          type="button"
+                          className="z-primary"
+                          onClick={() => save('read', { id: x.id, ack: true }, x.scope)}
+                        >
+                          <CheckCircle2 size={14} /> Acknowledge
+                        </button>
+                      ) : null}
+                    </div>
+                    {d.manage && (
+                      <small className="z-post-stats">
+                        <Eye size={13} /> {x.readers ?? 0} read · {x.acknowledged ?? 0} acknowledged
+                      </small>
+                    )}
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+        </div>
+      )}
+
       {d.manage && !compact && (
-        <details>
+        <details className="z-disclosure">
           <summary>Versions, schedule and receipts</summary>
-          <Table
-            rows={
-              d.history?.filter(match).map((h: Row) => ({
-                ...h,
-                publish: format(h.publish),
-                edit: <button onClick={() => setEdit(h)}>New version</button>,
-              })) || []
-            }
-            columns={['title', 'revision', 'publish', 'change_note', 'edit']}
-          />
-          <Table
-            rows={
-              d.receipts?.map((r: Row) => ({ ...r, seen: format(r.seen), ack: format(r.ack) })) || []
-            }
-            columns={['title', 'name', 'revision', 'seen', 'ack']}
-          />
+          <div className="z-disclosure-body">
+            <h3>Publication history</h3>
+            <Table
+              compact
+              rows={
+                d.history?.filter(match).map((h: Row) => ({
+                  ...h,
+                  _publish: String(h.publish || ''),
+                  publish: format(h.publish),
+                  edit: (
+                    <button type="button" className="z-btn-ghost" onClick={() => setEdit(h)}>
+                      New version
+                    </button>
+                  ),
+                })) || []
+              }
+              columns={['title', 'revision', 'publish', 'change_note', 'edit']}
+              emptyTitle="No publication history yet"
+              emptyHint="Published versions and scheduled posts appear here."
+            />
+            <h3>Read receipts</h3>
+            <Table
+              compact
+              rows={
+                d.receipts?.map((r: Row) => ({
+                  ...r,
+                  _seen: String(r.seen || ''),
+                  _ack: String(r.ack || ''),
+                  seen: format(r.seen),
+                  ack: format(r.ack),
+                })) || []
+              }
+              columns={['title', 'name', 'revision', 'seen', 'ack']}
+              emptyTitle="No receipts recorded"
+              emptyHint="Reads and acknowledgments will appear as team members open posts."
+            />
+          </div>
         </details>
       )}
     </article>
