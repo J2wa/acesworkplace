@@ -1,3 +1,5 @@
+import { pilot } from './p5-local';
+import { queue } from './p5-mail';
 import { z } from 'zod';
 import { stmt } from './auth';
 import { guard, type Context } from './wz-access';
@@ -18,7 +20,7 @@ const review = z
   })
   .strict();
 
-// No sender or remote write. Even an enabled switch must wait for the downstream adapter.
+// A review records intent. Dispatch is a separate admin step.
 export async function reviewRequest(c: Context, input: unknown) {
   guard(c.admin);
   const { kind, subjectId } = review.parse(input);
@@ -29,10 +31,17 @@ export async function reviewRequest(c: Context, input: unknown) {
   } else if (kind === 'mailbox') {
     guard(await c.first(`SELECT 1 FROM users u WHERE u.id=? AND ${onboarded}`, subjectId));
   } else {
-    guard(await c.first("SELECT 1 FROM users WHERE id=? AND active=0 AND role='EMPLOYEE'", subjectId));
+    guard(
+      await c.first("SELECT 1 FROM users WHERE id=? AND active=0 AND role='EMPLOYEE'", subjectId),
+    );
   }
   const retryKey = [kind, c.p || 'company', subjectId].join(':');
-  const result = process.env[switches[kind]] === '1' ? 'adapter unavailable' : 'disabled';
+  const result =
+    process.env[switches[kind]] === '1'
+      ? pilot() && kind !== 'revoke'
+        ? 'awaiting simulation'
+        : 'adapter unavailable'
+      : 'disabled';
   await c.tx.execute(
     stmt(
       `INSERT INTO wz_recovery VALUES(?,?,?,?,?,?,?)
@@ -46,6 +55,7 @@ export async function reviewRequest(c: Context, input: unknown) {
       result,
     ),
   );
+  if (pilot()) await queue(c, retryKey, kind, subjectId);
   await c.record('integration-review', subjectId, { kind, result });
   return { retryKey, result };
 }
@@ -86,6 +96,16 @@ export async function reconcile(
   input: unknown,
   refresh: (context: Context, event: Event) => Promise<number | null>,
 ) {
+  return reconcileOwner(c, pinned, input, (ev) => refresh(c, ev));
+}
+
+// Narrow service context for the local authenticated receiver, without a synthetic staff actor.
+export async function reconcileOwner(
+  c: Pick<Context, 'tx' | 'first'>,
+  pinned: Pick<Event, 'source' | 'type' | 'recordIds'>,
+  input: unknown,
+  refresh: (event: Event) => Promise<number | null>,
+) {
   guard(localFoundation());
   const e = envelope.parse(input);
   guard(
@@ -100,7 +120,7 @@ export async function reconcile(
     (await c.first('SELECT sequence FROM wz_cursors WHERE stream=?', stream))?.sequence ?? 0,
   );
   if (e.sequence <= cursor) return 'stale';
-  const current = await refresh(c, e);
+  const current = await refresh(e);
   guard(
     current !== null && Number.isSafeInteger(current) && current >= e.sequence,
     'Owner state unavailable.',

@@ -1,3 +1,4 @@
+import { pilot } from './p5-local';
 import { z } from 'zod';
 import { localFoundation, localFoundationStore } from './wz-handoff';
 import { foundationAction, foundationPage } from './wz-foundation';
@@ -522,7 +523,9 @@ export async function workzone(req: Request, u: Actor) {
       .parse(url.searchParams.get('project') || '');
   const write = req.method === 'POST',
     action = url.searchParams.get('action') || '';
-  if (action.startsWith('p2.')) return foundationAction(req, u, p, action);
+  if (pilot() && write && ['import','reverse','invite','team'].includes(action))
+    guard(false, 'Use the workforce approval flow.', 403);
+  if (action.startsWith('p2.') || action.startsWith('p5.')) return foundationAction(req, u, p, action);
   const input = write ? await req.json() : null;
   if (write && action === 'invite') return Response.json(await invite(u, input.id));
   const owner = await superAdmin(u);

@@ -1,6 +1,7 @@
 import {fieldNames} from './wz-common';
 import type {Row} from '@/lib/workspace-row';
 import {preparePreview} from './wz-preview';
+import {workforceAccess} from './p5-access';
 import {workzone} from './workzone';
 import {superAdmin} from './wz-access';
 import {activate} from './wz-import';
@@ -210,6 +211,7 @@ export async function handle(req: Request) {
             await stmt('DELETE FROM sessions WHERE user_id=? AND token_hash!=?', u.id, await sha(cookie(req, 'aces_session'))).run();
             return json({saved:true});
         }
+        await workforceAccess(u,path,req);
         if (path === 'users/bulk' || path === 'contracts' || path.startsWith('contracts/')) return await contractRoute(req,u,path);
         if (path === 'auth/password' && method === 'POST') {
             await ensureContracts();
@@ -680,6 +682,7 @@ export async function handle(req: Request) {
             return json({ error: 'This work has been paid and is locked. Payment records cannot be edited.' }, 409);
         if (message.includes('time_tracking_disabled'))
             return json({ error: 'Time tracking is disabled for this project. Ask an administrator to enable it in project settings.' }, 403);
+        if(message.includes('workforce_denied'))return json({error:'Current signed assignment required.'},403);
         if(message.includes('guideline_required'))return json({error:'Open Home and acknowledge required guidelines before adding new work.'},409);
         if (message.includes('running_timer'))
             return json({ error: 'Stop your timer before submitting this week.' }, 409);

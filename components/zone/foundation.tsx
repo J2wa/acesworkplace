@@ -1,3 +1,4 @@
+import { Workforce } from './workforce';
 import { useState } from 'react';
 import type { Coverage, Need } from '@/lib/wz-foundation-contract';
 import type { Props, Row } from './shared';
@@ -28,7 +29,10 @@ function Staffing({ d, save }: Props) {
       <div className="z-card-head z-card-head--row">
         <div>
           <h2>Staffing requests</h2>
-          <p className="z-sub">Only cleared people fill seats. Counts use local test assignments.</p>
+          <p className="z-sub">
+            Only cleared people fill seats.{' '}
+            {d.workforce ? 'Counts use current assignments.' : 'Counts use local test assignments.'}
+          </p>
         </div>
         <button type="button" onClick={() => setEdit(rows.length)}>
           Add role
@@ -158,7 +162,9 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
   const choices: Row[] =
     kind === 'publication'
       ? d.posts.filter((r: Row) => r.kind === 'Announcement' && r.scope === p)
-      : d.people.filter((r: Row) => r.role === 'EMPLOYEE' && Boolean(r.active) === (kind === 'mailbox'));
+      : d.people.filter(
+          (r: Row) => r.role === 'EMPLOYEE' && Boolean(r.active) === (kind === 'mailbox'),
+        );
   return (
     <article className="z-card">
       <h2>Recovery queue</h2>
@@ -186,7 +192,9 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
           key={kind}
           aria-label={kind === 'publication' ? 'Announcement version' : 'Employee'}
         >
-          <option value="">{kind === 'publication' ? 'Choose announcement' : 'Choose employee'}</option>
+          <option value="">
+            {kind === 'publication' ? 'Choose announcement' : 'Choose employee'}
+          </option>
           {choices.map((r) => (
             <option key={r.id} value={r.id}>
               {kind === 'publication'
@@ -208,6 +216,16 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
           </p>
           <p>Last result · {r.result}</p>
           <p>Next action · {r.next}</p>
+          {d.workforce && r.kind !== 'revoke' && (
+            <button
+              type="button"
+              onClick={() =>
+                save('p5.dispatch', { retryKey: [r.kind, p || 'company', r.subjectId].join(':') })
+              }
+            >
+              Simulate dispatch
+            </button>
+          )}
         </div>
       ))}
     </article>
@@ -218,6 +236,7 @@ export function FoundationPanel(props: Props & { now: number }) {
   return (
     <>
       {props.d.staffing && <Staffing key={props.d.staffing.version} {...props} />}
+      <Workforce {...props} />
       {props.d.recovery && <Recovery {...props} />}
     </>
   );

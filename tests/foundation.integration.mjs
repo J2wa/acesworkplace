@@ -442,10 +442,12 @@ try {
   } else {
     await seed();
     const { A, B } = await checkCreation();
-    await checkStaffing(A, B);
-    await checkFinance(A);
-    await checkRecovery(A, B);
-    await checkEvents(A);
+    if (!process.argv.includes('--p5-seed')) {
+      await checkStaffing(A, B);
+      await checkFinance(A);
+      await checkRecovery(A, B);
+      await checkEvents(A);
+    }
     writeFileSync(
       dir + '/mapping.json',
       JSON.stringify(
@@ -454,7 +456,7 @@ try {
         2,
       ),
     );
-    writeFileSync(root + '/latest', run);
+    writeFileSync(root + (process.argv.includes('--p5-seed') ? '/latest-p5' : '/latest'), run);
   }
   console.log('PASS', checks, 'local responses', resume ? 'reopened' : 'fresh', run);
 } finally {

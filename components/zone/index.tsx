@@ -57,6 +57,7 @@ import {
   type Row,
   type KpiItem,
 } from './shared';
+import { EmployeeLink } from './workforce';
 import { FoundationPanel } from './foundation';
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
@@ -1118,6 +1119,7 @@ export default function Zone({
       <fieldset disabled={busy}>
         {page === 'Home' && (
           <>
+            {d.workforce && !d.admin && <EmployeeLink />}
             <header className="z-header-banner">
               <div className="z-accent-bar" aria-hidden="true" />
               <div className="z-greeting-row">

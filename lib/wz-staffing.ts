@@ -1,3 +1,4 @@
+import { pilot } from './p5-local';
 import { z } from 'zod';
 import { stmt } from './auth';
 import { guard, type Context } from './wz-access';
@@ -36,7 +37,7 @@ export const onboarded = `u.active=1 AND u.role='EMPLOYEE'
     SELECT 1 FROM contract_assignments a JOIN contract_signatures s ON s.assignment_id=a.id
     WHERE a.template_id=t.id AND a.user_id=u.id))`;
 
-// Prompt 5 replaces this source. A stale active claim cannot supply membership or a reading receipt.
+// Read current owner state when the workforce pilot is active. A stale active claim cannot supply membership or a reading receipt.
 async function fixtureStates(c: Context) {
   const now = Date.now();
   return c.rows(
@@ -50,7 +51,7 @@ async function fixtureStates(c: Context) {
       AND n.publish<=? AND (n.expires IS NULL OR n.expires>?)
       AND NOT EXISTS(SELECT 1 FROM wz_posts v WHERE v.family=n.family AND v.revision>n.revision AND v.publish<=?)
       AND NOT EXISTS(SELECT 1 FROM wz_receipts r WHERE r.post_id=n.id AND r.user_id=f.employee_id AND r.ack IS NOT NULL)
-    ) cleared FROM fixture_assignments f WHERE f.project_id=?`,
+    ) cleared FROM ${pilot() ? 'p5_current' : 'fixture_assignments'} f WHERE f.project_id=?`,
     now,
     now,
     now,
@@ -63,7 +64,9 @@ export async function staffing(c: Context) {
   const row = await c.first('SELECT * FROM wz_staffing WHERE project_id=?', c.p);
   const requests = needs.parse(JSON.parse(String(row?.needs ?? '[]')));
   const states = await fixtureStates(c);
-  const links = new Map(states.filter((s) => s.employee_id).map((s) => [s.person_id, s.employee_id]));
+  const links = new Map(
+    states.filter((s) => s.employee_id).map((s) => [s.person_id, s.employee_id]),
+  );
   const stages = ['pending', 'signed', 'awaiting', 'ready'] as const;
   const coverage = requests.map((request): Coverage => {
     const people = new Map<string, number>();
