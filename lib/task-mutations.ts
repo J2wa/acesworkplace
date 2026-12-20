@@ -51,6 +51,34 @@ export async function failTask(user: User, input: {id:string;version:number;reas
         return {saved:true,message:'Task failed and moved to the employee’s Task archive.'};
     } catch(error) { await tx.rollback(); throw error; } finally { tx.close(); }
 }
+export async function failTasks(user: User, input: {tasks:{id:string;version:number}[];reason:string}) {
+    if (user.role !== 'ADMIN') fail('Administrator access required.',403);
+    if (new Set(input.tasks.map(t=>t.id)).size !== input.tasks.length) fail('Select each task only once.');
+    const client = getClient();
+    await ensureClaimDetailsSchema(client);
+    const tx = await client.transaction('write');
+    try {
+        const now = Date.now();
+        for (const selected of input.tasks) {
+            const task = await one(tx,'SELECT * FROM task_entries WHERE id=?',selected.id);
+            if (!task) fail('Task not found. Refresh the list.',404);
+            if (task.pay_basis !== 'TASK') fail(`Task ${task.video_id}: Fail is available for per-task entries only.`,409);
+            try { await unlocked(tx,task,user,selected.version,false); }
+            catch(error) { (error as Error).message = `Task ${task.video_id}: ${(error as Error).message}`; throw error; }
+            const notes = input.reason ? [task.notes, 'Failure reason: '+input.reason].filter(Boolean).join('\n') : task.notes;
+            const after = {...task,status:'FAILED',notes,version:task.version+1,updated_at:now};
+            await tx.batch([
+                stmt('UPDATE task_entries SET status=?,notes=?,version=?,updated_at=? WHERE id=?',after.status,notes,after.version,now,task.id),
+                stmt("UPDATE task_pool SET status='CANCELLED',overdue=0,deadline_at=NULL,version=version+1 WHERE task_entry_id=?",task.id),
+                stmt("UPDATE task_pool_details SET extension_status='CLOSED' WHERE pool_id IN (SELECT id FROM task_pool WHERE task_entry_id=?)",task.id),
+                stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",task.id,now),
+                audit(user,'task_entries',task.id,'failed',task,after),
+            ]);
+        }
+        await tx.commit();
+        return {saved:true,count:input.tasks.length,message:`Failed ${input.tasks.length} task${input.tasks.length===1?'':'s'} and moved to Task archive.`};
+    } catch(error) { await tx.rollback(); throw error; } finally { tx.close(); }
+}
 async function unlockedWeek(tx: Transaction,user: string,start: number,end: number) {
     if (await one(tx,"SELECT 1 FROM timesheets WHERE user_id=? AND status IN ('SUBMITTED','APPROVED') AND start_ms<? AND end_ms>?",user,end,start)) fail('This week is locked. Ask your coordinator to return the timesheet.',409);
 }

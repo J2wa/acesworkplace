@@ -2863,16 +2863,35 @@ a.z-compact-row:hover {
 
 .app-header .workspace-more {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 440px;
-  gap: 3px;
+  max-width: calc(100vw - 24px);
+  gap: 4px;
   padding: 10px;
   max-height: calc(100dvh - 88px);
   overflow: auto;
 }
 
-.workspace-more .popover-divider {
+.workspace-more .popover-divider,
+.workspace-more .popover-section-label {
   grid-column: 1 / -1;
+}
+
+.workspace-more .popover-divider {
+  margin: 6px 8px;
+}
+
+.workspace-more .popover-section-label {
+  padding: 6px 10px 4px;
+}
+
+.workspace-more .popover-section-label:first-child {
+  padding-top: 2px;
+}
+
+.workspace-more > button {
+  padding: 8px 10px;
+  min-width: 0;
 }
 
 .workspace-more svg {

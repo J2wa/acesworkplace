@@ -388,6 +388,46 @@ assert(!(await req('export?kind=tasks&format=csv',null,admin)).j.includes('FAIL-
 assert(!(await req('export?kind=payroll&format=csv',null,admin)).j.includes('FAIL-ARCHIVE'));
 assert(await db.prepare("SELECT 1 FROM audit_log WHERE entity_id=? AND action='failed'").bind(failTarget).first());
 
+// Mass fail and mass return enforce admin access, validation, and atomic rollback.
+const bulkFailA=await createMutation('BULK-FAIL-A');
+const bulkFailB=await createMutation('BULK-FAIL-B');
+await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1}],reason:'No'},employee,403);
+await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1}],reason:'No'},employee,403);
+await req('tasks/bulk-fail',{tasks:[]},admin,400);
+await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:bulkFailA,version:1}]},admin,400);
+await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1}],reason:''},admin,400);
+// Atomic rollback on bulk-fail when any task is non-TASK (hourly) or stale.
+await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:perVideo,version:2}],reason:'Mixed batch'},admin,409);
+assert.equal((await db.prepare('SELECT status,version FROM task_entries WHERE id=?').bind(bulkFailA).first()).status,'PENDING');
+await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:bulkFailB,version:99}],reason:'Stale batch'},admin,409);
+assert.equal((await db.prepare('SELECT status,version FROM task_entries WHERE id=?').bind(bulkFailA).first()).version,1);
+// Atomic rollback on bulk-return when any task is already FAILED.
+await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1},{id:failTarget,version:2}],reason:'Mixed return'},admin,409);
+assert.equal((await db.prepare('SELECT status,version FROM task_entries WHERE id=?').bind(bulkFailA).first()).status,'PENDING');
+// Successful bulk-return updates both tasks and linked hour reviews.
+const bulkReturnRes=await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1},{id:bulkFailB,version:1}],reason:'Needs QC recheck'},admin);
+assert.equal(bulkReturnRes.j.count,2);
+for(const tid of [bulkFailA,bulkFailB]){
+ const row=await db.prepare('SELECT status,notes,version FROM task_entries WHERE id=?').bind(tid).first();
+ assert.equal(row.status,'RETURNED');
+ assert.equal(row.version,2);
+ assert.match(row.notes,/Needs QC recheck/);
+ assert.equal((await db.prepare('SELECT status FROM task_hour_reviews WHERE task_id=?').bind(tid).first()).status,'RETURNED');
+}
+// Successful bulk-fail archives both returned tasks atomically.
+const bulkFailRes=await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:2},{id:bulkFailB,version:2}],reason:'Failed batch QA'},admin);
+assert.equal(bulkFailRes.j.count,2);
+for(const tid of [bulkFailA,bulkFailB]){
+ const row=await db.prepare('SELECT status,notes,version FROM task_entries WHERE id=?').bind(tid).first();
+ assert.equal(row.status,'FAILED');
+ assert.equal(row.version,3);
+ assert.match(row.notes,/Failed batch QA/);
+}
+const updatedArchive=(await req('tasks/archive',null,employee)).j;
+assert(updatedArchive.tasks.some(t=>t.id===bulkFailA));
+assert(updatedArchive.tasks.some(t=>t.id===bulkFailB));
+checks+=8;
+
 const targetProject={id:mutationProject,name:'Task mutation QA',status:'active',hourly_target:null,task_target:75,rate_cents:1000,pay_basis:'TASK',color:'#2563eb',employee_ids:[employeeId]};
 await req('projects',targetProject,admin);
 assert.equal((await req('workspace',null,employee)).j.projects.find(p=>p.id===mutationProject).task_target,75);

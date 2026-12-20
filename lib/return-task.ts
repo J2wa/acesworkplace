@@ -7,6 +7,26 @@ export async function returnTask(u:{id:string;role:string},input:unknown){
  const b=z.object({id:z.string().min(1),version:z.number().int(),reason:z.string().trim().min(1).max(2000)}).strict().parse(input);
  return claimsTransaction((tx,now)=>returnInTransaction(tx,now,u,b));
 }
+export async function returnTasks(u:{id:string;role:string},input:unknown){
+ if(u.role!=='ADMIN')fail('Administrator access required.',403);
+ const b=z.object({
+  tasks:z.array(z.object({id:z.string().min(1),version:z.number().int().positive()}).strict()).min(1).max(100),
+  reason:z.string().trim().min(1,'Enter a return reason.').max(2000),
+ }).strict().parse(input);
+ if(new Set(b.tasks.map(t=>t.id)).size!==b.tasks.length)fail('Select each task only once.');
+ return claimsTransaction(async(tx,now)=>{
+  for(const item of b.tasks){
+   const found=(await tx.execute(stmt('SELECT video_id FROM task_entries WHERE id=?',item.id))).rows[0];
+   try{
+    await returnInTransaction(tx,now,u,{id:item.id,version:item.version,reason:b.reason});
+   }catch(error){
+    if(found?.video_id)(error as Error).message=`Task ${String(found.video_id)}: ${(error as Error).message}`;
+    throw error;
+   }
+  }
+  return {saved:true,count:b.tasks.length,message:`Returned ${b.tasks.length} task${b.tasks.length===1?'':'s'} and their linked hours.`};
+ });
+}
 export async function returnInTransaction(tx:import('@libsql/client').Transaction,now:number,u:{id:string},b:{id:string;version:number;reason:string}){
   const one=async(sql:string,...args:unknown[])=>(await tx.execute(stmt(sql,...args))).rows[0];
   const task=await one('SELECT * FROM task_entries WHERE id=?',b.id);

@@ -1,9 +1,9 @@
 'use client';
 import { useMemo, useState } from 'react';
 import {
-  ArrowRight, ArrowUpRight, CalendarDays, Check, CheckCheck, ChevronDown,
+  ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown,
   Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
-  ListChecks, Play, Plus, RefreshCw, Search, ShieldCheck, SlidersHorizontal,
+  ListChecks, Play, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal,
   Square, Trash2, Users, Wallet, ExternalLink, FileText
 } from 'lucide-react';
 import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES } from '@/lib/core.mjs';
@@ -74,6 +74,8 @@ export interface OverviewBentoProps {
   account: (id: string) => Row | undefined;
   canApproveTask: (t: Row) => boolean;
   canApproveHours: (t: Row) => boolean;
+  canFailTask: (t: Row) => boolean;
+  canReturnTask: (t: Row) => boolean;
   canSelectTask: (t: Row) => boolean;
   mutationReason: (t: Row, deleting?: boolean) => string;
   go: (page: string) => void;
@@ -86,6 +88,7 @@ export interface OverviewBentoProps {
   approveSelectedHours: () => Promise<void>;
   deleteLog: (kind: 'tasks' | 'time', row: Row) => Promise<void>;
   confirmTaskDeletion: (targets: Row[]) => void;
+  confirmTaskBulkAction: (kind: 'fail' | 'return', targets: Row[]) => void;
   delegateTask: () => void;
   setTimeUser: (id: string) => void;
   setWeek: (w: string) => void;
@@ -101,8 +104,9 @@ export default function OverviewBento(props: OverviewBentoProps) {
     tasks, times, totalSeconds, payRows, projects, allowedProjects, timerProjects,
     accounts, users, active, selectedTaskIds, setSelectedTaskIds, hoursApprovalProgress,
     search, setSearch, person, project, account, canApproveTask, canApproveHours,
+    canFailTask, canReturnTask,
     canSelectTask, mutationReason, go, open, setForm, act, mutate, reload,
-    approveTasks, approveSelectedHours, confirmTaskDeletion,
+    approveTasks, approveSelectedHours, confirmTaskDeletion, confirmTaskBulkAction,
     delegateTask, setTimeUser, setWeek, setToast, setError, syncNow, syncMessage
   } = props;
 
@@ -260,6 +264,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const approvalSelected = useMemo(() => selectedHistory.filter(canApproveTask), [selectedHistory, canApproveTask]);
   const hoursSelected = useMemo(() => selectedHistory.filter(canApproveHours), [selectedHistory, canApproveHours]);
   const deleteSelected = useMemo(() => selectedHistory.filter(t => !mutationReason(t)), [selectedHistory, mutationReason]);
+  const returnSelected = useMemo(() => selectedHistory.filter(canReturnTask), [selectedHistory, canReturnTask]);
+  const failSelected = useMemo(() => selectedHistory.filter(canFailTask), [selectedHistory, canFailTask]);
 
   // --- Weekly timesheet snapshot for double-width card ---
   const timesheetUser = isAdmin ? (filters.employee || user.id) : user.id;
@@ -1342,6 +1348,28 @@ export default function OverviewBento(props: OverviewBentoProps) {
                         <CheckCheck size={14} />
                         Approve tasks ({approvalSelected.length})
                       </button>
+                    )}
+                    {isAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          className="button row-action"
+                          disabled={busy || !returnSelected.length}
+                          onClick={() => confirmTaskBulkAction('return', returnSelected)}
+                        >
+                          <RotateCcw size={14} />
+                          Return ({returnSelected.length})
+                        </button>
+                        <button
+                          type="button"
+                          className="button danger-button row-action"
+                          disabled={busy || !failSelected.length}
+                          onClick={() => confirmTaskBulkAction('fail', failSelected)}
+                        >
+                          <Ban size={14} />
+                          Fail ({failSelected.length})
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
