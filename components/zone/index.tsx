@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   Bell,
   ArrowUpRight,
@@ -14,10 +14,49 @@ import {
   Megaphone,
   ArrowRight,
   SlidersHorizontal,
+  Clock,
+  FileText,
+  BookOpen,
+  Headphones,
+  Video,
+  Image as ImageIcon,
+  CheckCircle2,
+  AlertCircle,
+  ClipboardList,
+  Home as HomeIcon,
+  Menu,
+  FolderKanban,
+  ExternalLink,
+  Sparkles,
+  Check,
+  Building2,
 } from 'lucide-react';
 import { day, addDays } from '@/lib/core.mjs';
 import { widgets, modules, topics } from '@/lib/wz-common';
-import { api, path, jump, Stats, Table, phase, progress, format, toggle, type Row } from './shared';
+import {
+  api,
+  path,
+  jump,
+  Stats,
+  Table,
+  phase,
+  progress,
+  format,
+  shortDate,
+  greeting,
+  manilaLongDate,
+  toggle,
+  projectGradient,
+  Avatar,
+  AvatarStack,
+  StatusPill,
+  DateTile,
+  FilterChips,
+  EmptyState,
+  MiniMonth,
+  type Row,
+  type KpiItem,
+} from './shared';
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
 import Importer from './importer';
@@ -32,6 +71,7 @@ export const zonePages = [
   'Executive',
   'Notifications',
 ];
+
 export function locationPage() {
   const [, base, id, tab] = location.pathname.split('/').map(decodeURIComponent);
   return {
@@ -40,7 +80,53 @@ export function locationPage() {
     tab: tab || 'overview',
   };
 }
+
 type Nav = { data: Row; go: (page: string, p?: string, tab?: string) => void };
+
+export function MobileBottomNav({
+  page,
+  go,
+  onMenu,
+  pending,
+}: {
+  page: string;
+  go: (page: string, p?: string, tab?: string) => void;
+  onMenu: () => void;
+  pending: number;
+}) {
+  const items = [
+    { key: 'Home', label: 'Home', icon: HomeIcon, active: page === 'Home' || page === 'Overview' },
+    { key: 'Task log', label: 'Tasks', icon: ClipboardList, active: page === 'Task log', badge: pending },
+    { key: 'Timesheets', label: 'Time', icon: Clock, active: page === 'Timesheets' },
+    { key: 'Projects', label: 'Projects', icon: FolderKanban, active: page === 'Projects' },
+  ];
+  return (
+    <nav className="z-bottom-nav" aria-label="Mobile quick navigation">
+      {items.map(({ key, label, icon: Icon, active, badge }) => (
+        <button
+          key={key}
+          type="button"
+          className={active ? 'is-active' : undefined}
+          aria-current={active ? 'page' : undefined}
+          onClick={() => go(key)}
+        >
+          <span className="z-bottom-nav-icon">
+            <Icon size={19} />
+            {!!badge && badge > 0 && <b>{badge > 99 ? '99+' : badge}</b>}
+          </span>
+          <span>{label}</span>
+        </button>
+      ))}
+      <button type="button" onClick={onMenu} aria-label="Open full navigation menu">
+        <span className="z-bottom-nav-icon">
+          <Menu size={19} />
+        </span>
+        <span>More</span>
+      </button>
+    </nav>
+  );
+}
+
 export function CompanyNotice({
   go,
   onUnread,
@@ -91,6 +177,7 @@ export function CompanyNotice({
     </button>
   );
 }
+
 export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unread: number }) {
   const dialog = useRef<HTMLDialogElement>(null),
     [q, setQ] = useState(''),
@@ -169,147 +256,315 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
     </div>
   );
 }
-function Projects({ projects, compact = false }: { projects: Row[]; compact?: boolean }) {
+
+function projectGlyph(x: Row) {
+  if (x.icon) return <span>{x.icon}</span>;
+  const hay = `${x.category || ''} ${x.name || ''}`.toLowerCase();
+  if (hay.includes('audio') || hay.includes('speech') || hay.includes('music'))
+    return <Headphones size={20} />;
+  if (hay.includes('video')) return <Video size={20} />;
+  if (hay.includes('image') || hay.includes('vision')) return <ImageIcon size={20} />;
+  if (hay.includes('text') || hay.includes('transcri') || hay.includes('llm') || hay.includes('rlhf'))
+    return <FileText size={20} />;
+  return <Layers size={20} />;
+}
+
+function projectMembers(data: Row, projectId: string): Array<{ id: string; name: string; photo?: string | null }> {
+  const assignments: Row[] = data?.assignments || [];
+  const users: Row[] = data?.users || [];
+  const userIds = assignments.filter((a) => a.project_id === projectId).map((a) => a.user_id);
+  return users
+    .filter((u) => userIds.includes(u.id))
+    .map((u) => ({ id: u.id, name: u.name, photo: u.photo }));
+}
+
+function Projects({
+  projects,
+  data,
+  compact = false,
+}: {
+  projects: Row[];
+  data: Row;
+  compact?: boolean;
+}) {
   const [list, setList] = useState(false),
     [status, setStatus] = useState(''),
+    [category, setCategory] = useState(''),
+    [sort, setSort] = useState('name'),
     [q, setQ] = useState('');
-  const matches = projects.filter(
-    (x) =>
-      (!status || status === phase(x)) &&
-      [x.name, x.category, phase(x), x.managers].join(' ').toLowerCase().includes(q.toLowerCase()),
+
+  const today = day();
+  const isOverdue = (x: Row) =>
+    !!x.due && x.due < today && progress(x).percent !== 100 && phase(x) !== 'Archived';
+
+  const statusCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const x of projects) {
+      const s = phase(x);
+      map.set(s, (map.get(s) || 0) + 1);
+    }
+    return [
+      { value: '', label: 'All', count: projects.length },
+      ...Array.from(map.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, count]) => ({ value: label, label, count })),
+    ];
+  }, [projects]);
+
+  const categories = useMemo(
+    () => Array.from(new Set(projects.map((x) => x.category).filter(Boolean))).sort(),
+    [projects],
   );
+
+  const matches = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    const filtered = projects.filter(
+      (x) =>
+        (!status || status === phase(x)) &&
+        (!category || category === x.category) &&
+        (!term ||
+          [x.name, x.category, phase(x), x.managers].join(' ').toLowerCase().includes(term)),
+    );
+    return [...filtered].sort((a, b) => {
+      if (sort === 'due') return (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99');
+      if (sort === 'progress') return (progress(b).percent ?? -1) - (progress(a).percent ?? -1);
+      if (sort === 'pending') return (b.pending || 0) - (a.pending || 0);
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [projects, status, category, sort, q]);
+
+  const shown = compact ? matches.slice(0, 3) : matches;
+
   return (
-    <section>
-      <div className="z-line">
-        <h2>
-          Projects <span className="count-pill">{matches.length}</span>
-        </h2>
-        {compact ? (
-          <a href={jump('Projects')}>View all ↗</a>
-        ) : (
-          <>
-            <input
-              placeholder="Search projects"
-              aria-label="Search projects"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-            <select
-              aria-label="Filter by project status"
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-            >
-              <option value="">All statuses</option>
-              {Array.from(new Set(projects.map(phase)))
-                .sort()
-                .map((name) => (
-                  <option key={name}>{name}</option>
+    <section className="z-projects-sec">
+      {compact && (
+        <div className="z-sec-head">
+          <div className="z-head-inline">
+            <h2>Projects</h2>
+            <span className="z-count-pill">{matches.length}</span>
+          </div>
+          <a className="z-text-link" href={jump('Projects')}>
+            View all <ArrowUpRight size={14} />
+          </a>
+        </div>
+      )}
+
+      {!compact && (
+        <div className="z-toolbar">
+          <FilterChips
+            label="Filter projects by status"
+            options={statusCounts}
+            value={status}
+            onChange={setStatus}
+          />
+          <div className="z-toolbar-controls">
+            <label className="z-search-field">
+              <Search size={15} aria-hidden="true" />
+              <input
+                placeholder="Search projects"
+                aria-label="Search projects"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+              />
+            </label>
+            {categories.length > 0 && (
+              <select
+                aria-label="Filter by category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              >
+                <option value="">All categories</option>
+                {categories.map((cat) => (
+                  <option key={cat}>{cat}</option>
                 ))}
+              </select>
+            )}
+            <select aria-label="Sort projects" value={sort} onChange={(e) => setSort(e.target.value)}>
+              <option value="name">Sort: Name</option>
+              <option value="due">Sort: Due date</option>
+              <option value="progress">Sort: Progress</option>
+              <option value="pending">Sort: Pending QA</option>
             </select>
             <div className="z-views" role="group" aria-label="Project layout">
               <button
+                type="button"
                 aria-label="Grid view"
                 title="Grid view"
                 aria-pressed={!list}
                 onClick={() => setList(false)}
               >
-                <LayoutGrid size={17} />
+                <LayoutGrid size={16} />
               </button>
               <button
+                type="button"
                 aria-label="List view"
                 title="List view"
                 aria-pressed={list}
                 onClick={() => setList(true)}
               >
-                <List size={17} />
+                <List size={16} />
               </button>
             </div>
-          </>
-        )}
-      </div>
-      {!matches.length ? (
-        <div className="z-card z-empty">
-          <Layers size={24} />
-          <h3>{projects.length ? 'No matching projects' : 'No projects yet'}</h3>
-          {projects.length > 0 && (
-            <button
-              onClick={() => {
-                setStatus('');
-                setQ('');
-              }}
-            >
-              Clear filters
-            </button>
-          )}
+          </div>
         </div>
-      ) : list ? (
-        <Table
-          columns={[
-            'name',
-            'category',
-            'managers',
-            'status',
-            'size',
-            'start',
-            'due',
-            'progress',
-            'latest',
-          ]}
-          rows={matches.map((x) => ({
-            ...x,
-            name: <a href={path(x.id)}>{x.name}</a>,
-            status: phase(x),
-            progress: progress(x).percent === null ? '—' : progress(x).percent + '%',
-          }))}
-        />
-      ) : (
-        <div className="z-cards">
-          {matches.slice(0, compact ? 4 : matches.length).map((x) => {
-            const { target, percent, units } = progress(x);
-            return (
-              <a href={path(x.id)} className="z-card z-project" key={x.id}>
-                <div
-                  className="z-cover"
-                  style={{
-                    backgroundImage: x.cover
-                      ? 'linear-gradient(90deg,#041a46bb,#041a4622),url(' +
-                        JSON.stringify(x.cover) +
-                        ')'
-                      : 'radial-gradient(circle at 90% 10%,' +
-                        (x.color || '#457bd1') +
-                        ',transparent 65%), linear-gradient(120deg,#0c3285,#255fce)',
+      )}
+
+      {!matches.length ? (
+        <div className="z-card">
+          <EmptyState
+            icon={<Layers size={22} />}
+            title={projects.length ? 'No matching projects' : 'No projects yet'}
+            hint={
+              projects.length
+                ? 'Try clearing your search or status filter.'
+                : 'Projects assigned to you will appear here once created.'
+            }
+            action={
+              projects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatus('');
+                    setCategory('');
+                    setQ('');
                   }}
                 >
-                  <span>{x.icon || <Layers size={18} />}</span>
-                  <b>{phase(x)}</b>
-                  <ArrowUpRight size={18} />
+                  Clear filters
+                </button>
+              )
+            }
+          />
+        </div>
+      ) : list && !compact ? (
+        <div className="z-card">
+          <Table
+            rowKey={(x) => x.id}
+            exportName="projects"
+            columns={[
+              'name',
+              'category',
+              'managers',
+              'status',
+              'size',
+              'due',
+              'progress',
+              'pending',
+              'latest',
+            ]}
+            rows={matches.map((x) => {
+              const pInfo = progress(x);
+              return {
+                ...x,
+                _name: x.name,
+                _status: isOverdue(x) ? 'Overdue' : phase(x),
+                _progress: pInfo.percent ?? -1,
+                _due: x.due || '',
+                status: isOverdue(x) ? 'Overdue' : phase(x),
+              };
+            })}
+            render={{
+              name: (x) => (
+                <a className="z-proj-link" href={path(x.id)}>
+                  {x.name}
+                </a>
+              ),
+              due: (x) =>
+                x.due ? (
+                  <span className={`z-due-chip${isOverdue(x) ? ' is-overdue' : ''}`}>
+                    {shortDate(x.due, true)}
+                  </span>
+                ) : (
+                  <span className="z-muted">No deadline</span>
+                ),
+              progress: (x) => {
+                const pInfo = progress(x);
+                if (pInfo.percent === null) return <span className="z-muted">—</span>;
+                return (
+                  <div className="z-rate-bar">
+                    <div className="z-rate-track">
+                      <span style={{ width: `${pInfo.percent}%` }} />
+                    </div>
+                    <span className="z-tabular">{pInfo.percent}%</span>
+                  </div>
+                );
+              },
+              pending: (x) => (
+                <span className={x.pending > 0 ? 'z-amber-text z-tabular' : 'z-muted z-tabular'}>
+                  {x.pending || 0}
+                </span>
+              ),
+            }}
+          />
+        </div>
+      ) : (
+        <div className="z-cards">
+          {shown.map((x) => {
+            const { target, percent, units } = progress(x);
+            const overdue = isOverdue(x);
+            const members = projectMembers(data, x.id);
+            const coverStyle = x.cover
+              ? {
+                  backgroundImage: `linear-gradient(120deg, rgba(8,25,64,.68), rgba(8,25,64,.25)), url(${JSON.stringify(x.cover)})`,
+                }
+              : { backgroundImage: projectGradient(x) };
+            return (
+              <a href={path(x.id)} className="z-card z-project" key={x.id}>
+                <div className="z-cover" style={coverStyle}>
+                  <StatusPill status={overdue ? 'Overdue' : phase(x)} className="z-cover-pill" />
+                  <ArrowUpRight size={17} className="z-cover-arrow" aria-hidden="true" />
+                </div>
+                <div className="z-cover-icon-wrap">
+                  <span className="z-cover-icon">{projectGlyph(x)}</span>
                 </div>
                 <div className="z-project-body">
-                  <small>{x.category || 'Project'}</small>
+                  <small className="z-project-cat">{x.category || 'Project'}</small>
                   <h3>{x.name}</h3>
-                  <p>
-                    <Users size={15} />
-                    {x.size} {x.size === 1 ? 'member' : 'members'}
-                  </p>
-                  <p>
-                    <UserRound size={15} />
-                    {x.managers || 'No manager assigned'}
-                  </p>
-                  <p>
-                    <CalendarDays size={15} />
-                    {x.start ? x.start + ' – ' : ''}
-                    {x.due || 'No deadline'}
-                  </p>
+                  <div className="z-project-meta-row">
+                    <span className="z-person-mini">
+                      {x.managers ? (
+                        <>
+                          <Avatar name={x.managers.split(',')[0]} size="xs" />
+                          <span>{x.managers}</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserRound size={14} className="z-muted-icon" />
+                          <span className="z-muted">No manager assigned</span>
+                        </>
+                      )}
+                    </span>
+                    <span className={`z-due-chip${overdue ? ' is-overdue' : ''}`}>
+                      <CalendarDays size={12} />
+                      {x.due ? `Due ${shortDate(x.due)}` : 'No deadline'}
+                    </span>
+                  </div>
+                  <div className="z-project-team-row">
+                    {members.length > 0 ? (
+                      <AvatarStack people={members} total={x.size} max={4} />
+                    ) : (
+                      <span className="z-muted z-inline-meta">
+                        <Users size={13} /> {x.size} {x.size === 1 ? 'member' : 'members'}
+                      </span>
+                    )}
+                    <span className="z-muted z-inline-meta">
+                      {x.size} {x.size === 1 ? 'member' : 'members'}
+                    </span>
+                  </div>
                 </div>
-                <div className="z-progress-label">
-                  <span>
-                    {units.toFixed(x.target ? 0 : 1)}
-                    {target ? ' / ' + target : ''} {x.target ? 'approved tasks' : 'hours'}
-                  </span>
-                  <b>{percent === null ? 'No target' : percent + '%'}</b>
+                <div className="z-project-foot">
+                  <div className="z-progress-label">
+                    <span>
+                      {units.toFixed(x.target ? 0 : 1)}
+                      {target ? ' / ' + target : ''} {x.target ? 'tasks' : 'h'}
+                    </span>
+                    <b>{percent === null ? 'No target' : percent + '%'}</b>
+                  </div>
+                  <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
+                  <div className="z-project-subfoot">
+                    <span>Pending QA · {x.pending || 0}</span>
+                    {x.latest && <span className="z-project-latest">{x.latest}</span>}
+                  </div>
                 </div>
-                <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
-                {x.latest && <p>{x.latest}</p>}
               </a>
             );
           })}
@@ -318,6 +573,7 @@ function Projects({ projects, compact = false }: { projects: Row[]; compact?: bo
     </section>
   );
 }
+
 // Proclamation 1006 (2025). Additional dates can be published through Calendar.
 const holidays = [
   ['01-01', 'New Year’s Day'],
@@ -339,27 +595,46 @@ const holidays = [
   ['12-30', 'Rizal Day'],
   ['12-31', 'Last day of the year'],
 ];
+
 function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
   const [start, setStart] = useState(day());
-  const items: Row[] = [
-    ...holidays.map(([date, title]) => ({ date: '2026-' + date, title, kind: 'PH holiday' })),
-    ...d.posts.filter((x: Row) => x.event).map((x: Row) => ({ ...x, date: day(x.event) })),
-    ...d.projects
-      .filter((x: Row) => x.due)
-      .map((x: Row) => ({ date: x.due, scope: x.id, title: x.name, kind: 'Project deadline' })),
-    ...d.jobs
-      .filter((x: Row) => x.due)
-      .map((x: Row) => ({ date: x.due, scope: x.project_id, title: x.label, kind: 'Task due' })),
-  ]
-    .filter((x) => x.date >= start)
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const allItems: Row[] = useMemo(
+    () =>
+      [
+        ...holidays.map(([date, title]) => ({ date: '2026-' + date, title, kind: 'PH holiday' })),
+        ...d.posts.filter((x: Row) => x.event).map((x: Row) => ({ ...x, date: day(x.event) })),
+        ...d.projects
+          .filter((x: Row) => x.due)
+          .map((x: Row) => ({ date: x.due, scope: x.id, title: x.name, kind: 'Project deadline' })),
+        ...d.jobs
+          .filter((x: Row) => x.due)
+          .map((x: Row) => ({ date: x.due, scope: x.project_id, title: x.label, kind: 'Task due' })),
+      ].sort((a, b) => a.date.localeCompare(b.date)),
+    [d.posts, d.projects, d.jobs],
+  );
+
+  const items = allItems.filter((x) => x.date >= start);
+  const tileTone = (kind: string) => {
+    const k = kind.toLowerCase();
+    if (k.includes('holiday')) return 'red' as const;
+    if (k.includes('deadline') || k.includes('due')) return 'amber' as const;
+    return 'blue' as const;
+  };
+
   return (
-    <article className="z-card">
-      <div className="z-line">
-        <CalendarDays size={18} />
-        <h2>Calendar</h2>
-        {!compact && (
+    <article className="z-card z-agenda-card">
+      <div className="z-card-head z-card-head--row">
+        <div className="z-head-inline">
+          <CalendarDays size={17} className="z-accent-icon" />
+          <h2>{compact ? 'Upcoming' : 'Calendar'}</h2>
+        </div>
+        {compact ? (
+          <a className="z-text-link" href={jump('Calendar')}>
+            Full calendar <ArrowUpRight size={13} />
+          </a>
+        ) : (
           <input
+            className="z-date-input"
             aria-label="Show events from"
             type="date"
             value={start}
@@ -367,21 +642,56 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
           />
         )}
       </div>
-      <p>Asia/Manila · UTC+8</p>
-      {items.slice(0, compact ? 5 : 300).map((x, i) => (
-        <div className="z-event" key={i}>
-          <time>{x.event ? format(x.event) : x.date}</time>
-          <span>
-            {x.kind}
-            <br />
-            {x.scope ? <a href={path(x.scope)}>{x.title}</a> : <b>{x.title}</b>}
-          </span>
+
+      <div className={compact ? 'z-agenda-compact' : 'z-agenda-full'}>
+        <div className="z-agenda-cal">
+          <MiniMonth
+            events={allItems.map((ev) => ({ date: String(ev.date || ''), kind: String(ev.kind || '') }))}
+            selectedDate={start}
+            onSelectDate={(iso) => setStart(iso)}
+          />
+          <div className="z-cal-legend">
+            <span>
+              <i className="z-cal-dot z-cal-dot--red" /> PH holiday
+            </span>
+            <span>
+              <i className="z-cal-dot z-cal-dot--blue" /> Event
+            </span>
+            <span>
+              <i className="z-cal-dot z-cal-dot--amber" /> Deadline
+            </span>
+          </div>
         </div>
-      ))}
-      {!items.length && <p>No upcoming events.</p>}
+        <div className="z-agenda-list">
+          <p className="z-agenda-tz">From {shortDate(start, true)} · Asia/Manila (UTC+8)</p>
+          {items.slice(0, compact ? 4 : 300).map((x, i) => (
+            <div className="z-event-row" key={x.date + x.title + i}>
+              <DateTile date={x.date} tone={tileTone(x.kind)} />
+              <div className="z-event-info">
+                <strong>
+                  {x.scope ? <a href={path(x.scope)}>{x.title}</a> : x.title}
+                </strong>
+                <span>
+                  {x.kind}
+                  {x.event ? ` · ${format(x.event)}` : ''}
+                </span>
+              </div>
+            </div>
+          ))}
+          {!items.length && (
+            <EmptyState
+              compact
+              icon={<CalendarDays size={18} />}
+              title="No upcoming events"
+              hint="Select an earlier date to review past dates."
+            />
+          )}
+        </div>
+      </div>
     </article>
   );
 }
+
 export default function Zone({
   data,
   page,
@@ -449,6 +759,7 @@ export default function Zone({
       window.removeEventListener('focus', read);
     };
   }, [url, version, onUnread]);
+
   async function save(action: string, payload: Row, scope = p) {
     setBusy(true);
     setNotice('');
@@ -465,6 +776,7 @@ export default function Zone({
       setBusy(false);
     }
   }
+
   if (error)
     return (
       <div className="notice" role="alert">
@@ -479,6 +791,7 @@ export default function Zone({
         Loading workspace…
       </div>
     );
+
   const d = result,
     c = d.config,
     props = { d, p, save, refresh },
@@ -496,16 +809,65 @@ export default function Zone({
     ...(d.manage ? ['settings'] : []),
   ];
   const production = d.jobs.filter((j: Row) => j.owner === data.user.id);
+  const requiredPosts: Row[] = d.posts.filter((item: Row) => item.required);
+  const unreadRequired: Row[] = requiredPosts.filter((item: Row) => !item.ack);
+  const ackedRequired = requiredPosts.length - unreadRequired.length;
+
   const quick = (
-    <div className="z-line">
-      <button className="z-primary" onClick={() => open('task')}>
+    <div className="z-quick-actions">
+      <button type="button" className="z-primary" onClick={() => open('task')}>
         <Plus size={15} />
         Log task
       </button>
-      <button onClick={() => go('Timesheets')}>Track time</button>
-      <button onClick={() => go('Task log')}>Submissions</button>
+      <div className="z-quick-secondary">
+        <button type="button" onClick={() => go('Timesheets')}>
+          <Clock size={14} /> Track time
+        </button>
+        <button type="button" onClick={() => go('Task log')}>
+          <FileText size={14} /> Submissions
+        </button>
+      </div>
     </div>
   );
+
+  const homeKpis: KpiItem[] = [
+    {
+      label: 'My assignments',
+      value: production.length,
+      hint: production.length ? `${production.filter((j: Row) => j.due === day()).length} due today` : 'Queue is clear',
+      tone: 'blue',
+      icon: <ClipboardList size={16} />,
+    },
+    {
+      label: 'Pending approval',
+      value: d.personal?.pending ?? 0,
+      hint: (d.personal?.pending ?? 0) > 0 ? 'In QA review' : 'Nothing waiting',
+      tone: 'amber',
+      icon: <Clock size={16} />,
+    },
+    {
+      label: 'Needs revision',
+      value: d.personal?.revised ?? 0,
+      hint: (d.personal?.revised ?? 0) > 0 ? 'Action needed' : 'No revisions',
+      tone: (d.personal?.revised ?? 0) > 0 ? 'red' : 'neutral',
+      icon: <AlertCircle size={16} />,
+    },
+    {
+      label: 'Approved tasks',
+      value: d.personal?.approved ?? 0,
+      hint: 'Lifetime approved',
+      tone: 'green',
+      icon: <CheckCircle2 size={16} />,
+    },
+    {
+      label: 'Unread updates',
+      value: alerts.length,
+      hint: alerts.length > 0 ? 'Check notifications' : 'All caught up',
+      tone: alerts.length > 0 ? 'violet' : 'neutral',
+      icon: <Bell size={16} />,
+    },
+  ];
+
   const reports = (
     <Reports
       {...{ d, p, data, from, to }}
@@ -518,21 +880,98 @@ export default function Zone({
       }}
     />
   );
+
+  const projectProgress = current ? progress(current) : null;
+  const projectMembersList = current ? projectMembers(data, current.id) : [];
+
+  const requiredCard = unreadRequired.length > 0 && (
+    <article className="z-card z-req-card">
+      <div className="z-card-head z-card-head--row">
+        <div className="z-head-inline">
+          <BookOpen size={17} />
+          <h2>Required reading</h2>
+        </div>
+        <span className="z-mini-tag is-amber">
+          {ackedRequired} of {requiredPosts.length} read
+        </span>
+      </div>
+      <progress
+        aria-label="Required reading progress"
+        value={requiredPosts.length ? Math.round((ackedRequired / requiredPosts.length) * 100) : 0}
+        max="100"
+      />
+      <div className="z-req-list">
+        {unreadRequired.map((item: Row) => (
+          <details key={item.id} className="z-req-item">
+            <summary>
+              <strong>{item.title}</strong>
+              <span className="z-muted">{item.kind}</span>
+            </summary>
+            <Rich text={item.body} />
+            <div className="z-line">
+              {item.link && (
+                <a className="z-link-pill" href={item.link} target="_blank" rel="noreferrer">
+                  <ExternalLink size={13} /> Open reference
+                </a>
+              )}
+              {item.filename && (
+                <a
+                  className="z-link-pill"
+                  href={
+                    '/api/zone?' +
+                    new URLSearchParams({
+                      action: 'file',
+                      id: item.id,
+                      project: item.scope,
+                    })
+                  }
+                >
+                  {item.filename}
+                </a>
+              )}
+              <button
+                type="button"
+                className="z-primary"
+                onClick={() => save('read', { id: item.id, ack: true }, item.scope)}
+              >
+                <Check size={14} /> Acknowledge v{item.revision}
+              </button>
+            </div>
+          </details>
+        ))}
+      </div>
+    </article>
+  );
+
+  const overviewHasDetails = current
+    ? ['objectives', 'requirements', 'milestones', 'client', 'workflow', 'fields', 'metrics'].some(
+        (k) => !!c[k],
+      )
+    : false;
+
+  const mainHomeWidgets = visible.filter((k) => ['My workspace', 'Announcements', 'Resources'].includes(k));
+  const railHomeWidgets = visible.filter((k) => ['Calendar', 'Company'].includes(k));
+
   return (
     <div className="zone">
       <div className="z-line z-crumb">
-        <a href={jump('Overview')}>Workzone</a> /{' '}
-        {p ? (
-          <>
-            <a href={jump('Projects')}>Projects</a> / {current?.name} / {tab}
-          </>
-        ) : page === 'Home' ? (
-          'Company'
-        ) : page === 'Bulk' ? (
-          'Bulk accounts'
-        ) : (
-          page
-        )}
+        <div className="z-crumb-trail">
+          <a href={jump('Overview')}>Workzone</a>
+          <span>/</span>
+          {p ? (
+            <>
+              <a href={jump('Projects')}>Projects</a>
+              <span>/</span>
+              <span>{current?.name}</span>
+              <span>/</span>
+              <strong className="z-cap">{tab}</strong>
+            </>
+          ) : (
+            <strong>
+              {page === 'Home' ? 'Company' : page === 'Bulk' ? 'Bulk accounts' : page}
+            </strong>
+          )}
+        </div>
         <select
           aria-label="Switch project"
           value={p}
@@ -546,233 +985,437 @@ export default function Zone({
           ))}
         </select>
       </div>
+
       {notice && (
         <div className="z-notice" role="status">
-          {notice}
-          <button onClick={() => setNotice('')}>Dismiss</button>
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
         </div>
       )}
+
       <fieldset disabled={busy}>
         {page === 'Home' && (
           <>
-            <div className="z-hero">
-              <p>ACES INTELLIGENCE · {day()} · MANILA</p>
-              <h1>Welcome back, {who}.</h1>
-              <p>{c.welcome || 'Review your assignments, team updates and upcoming deadlines.'}</p>
-              {quick}
-            </div>
-            {d.posts.some((item: Row) => item.required && !item.ack) && (
-              <article className="z-card">
-                <h2>Required reading</h2>
-                {d.posts
-                  .filter((item: Row) => item.required && !item.ack)
-                  .map((item: Row) => (
-                    <details key={item.id}>
+            <header className="z-header-banner">
+              <div className="z-accent-bar" aria-hidden="true" />
+              <div className="z-greeting-row">
+                <div className="z-greeting-copy">
+                  <p className="z-eyebrow">{manilaLongDate()}</p>
+                  <h1>
+                    {greeting()}, {who}.
+                  </h1>
+                  <p className="z-greeting-sub">
+                    {c.welcome || 'Review your assignments, team updates and upcoming deadlines.'}
+                  </p>
+                </div>
+                <div className="z-greeting-actions">
+                  {quick}
+                  {d.manage && (
+                    <details className="company-config">
                       <summary>
-                        {item.title} · {item.kind}
+                        <SlidersHorizontal size={14} /> Customize page
                       </summary>
-                      <Rich text={item.body} />
-                      <div className="z-line">
-                        {item.link && (
-                          <a href={item.link} target="_blank" rel="noreferrer">
-                            Open reference
-                          </a>
-                        )}
-                        {item.filename && (
-                          <a
-                            href={
-                              '/api/zone?' +
-                              new URLSearchParams({
-                                action: 'file',
-                                id: item.id,
-                                project: item.scope,
-                              })
-                            }
-                          >
-                            {item.filename}
-                          </a>
-                        )}
-                        <button
-                          onClick={() => save('read', { id: item.id, ack: true }, item.scope)}
-                        >
-                          Acknowledge version {item.revision}
-                        </button>
+                      <div className="company-config-panel">
+                        <Settings key={d.version} {...props} />
                       </div>
                     </details>
-                  ))}
-              </article>
-            )}
-            {d.manage && (
-              <details className="company-config">
-                <summary>
-                  <SlidersHorizontal size={15} /> Customize company page
-                </summary>
-                <Settings key={d.version} {...props} />
-              </details>
-            )}
-            {visible.map((k) => (
-              <div key={k} className="z-block">
-                {k === 'My workspace' && (
-                  <>
-                    <Stats
-                      values={{
-                        'My assignments': production.length,
-                        'Pending approval': d.personal?.pending ?? 0,
-                        'Needs revision': d.personal?.revised ?? 0,
-                        'Approved tasks': d.personal?.approved ?? 0,
-                        'Unread updates': alerts.length,
-                      }}
-                    />
-                    <div className="z-grid">
-                      <article className="z-card">
-                        <h2>My assignments</h2>
-                        <Table
-                          rows={production.map((j: Row) => ({
-                            ...j,
-                            label: <a href={path(j.project_id, 'tasks')}>{j.label}</a>,
-                          }))}
-                          columns={['label', 'current', 'due']}
-                        />
-                      </article>
-                      <article className="z-card">
-                        <h2>Recent activity</h2>
-                        <Table
-                          rows={d.recent.slice(0, 5)}
-                          columns={['video_id', 'date', 'status']}
-                        />
-                        <a href={jump('Overview')}>My performance ↗</a>
-                      </article>
-                    </div>
-                  </>
-                )}
-                {k === 'Announcements' && <Posts {...props} kind="Announcement" />}
-                {k === 'Projects' && <Projects projects={projects} compact />}
-                {k === 'Resources' && <Posts {...props} compact kind="Resources" />}
-                {k === 'Calendar' && <Agenda d={d} compact />}
-                {k === 'Company' && (
-                  <article className="z-card">
-                    <h2>Company overview</h2>
-                    {['mission', 'values', 'structure'].map(
-                      (key) =>
-                        c[key] && (
-                          <section key={key}>
-                            <h3>{key}</h3>
-                            <Rich text={c[key]} />
-                          </section>
-                        ),
-                    )}
-                    <div className="z-line">
-                      <a href={jump('Directory')}>Department directory ↗</a>
-                      <a href={jump('Resources')}>Handbook & policies ↗</a>
-                    </div>
-                  </article>
-                )}
+                  )}
+                </div>
               </div>
-            ))}
+            </header>
+
+            {visible.includes('My workspace') && (
+              <div className="z-home-kpis">
+                <Stats items={homeKpis} className="z-kpi-grid--5" />
+              </div>
+            )}
+
+            <div className="z-home-layout">
+              <div className="z-home-main">
+                {mainHomeWidgets.map((k) => (
+                  <div key={k} className="z-stack-item">
+                    {k === 'My workspace' && (
+                      <div className="z-home-work-grid">
+                        <article className="z-card">
+                          <div className="z-card-head z-card-head--row">
+                            <div className="z-head-inline">
+                              <h2>My assignments</h2>
+                              <span className="z-count-pill">{production.length}</span>
+                            </div>
+                            <a className="z-text-link" href={jump('Task log')}>
+                              View all <ArrowUpRight size={13} />
+                            </a>
+                          </div>
+                          {production.length ? (
+                            <div className="z-compact-list">
+                              {production.slice(0, 6).map((j: Row) => (
+                                <a
+                                  key={j.id}
+                                  href={path(j.project_id, 'tasks')}
+                                  className="z-compact-row"
+                                >
+                                  <span className="z-id-chip">{j.label}</span>
+                                  <span className="z-compact-title">
+                                    {projects.find((pr) => pr.id === j.project_id)?.name || 'Project'}
+                                  </span>
+                                  <StatusPill status={j.current} />
+                                  {j.due && <span className="z-due-chip">{shortDate(j.due)}</span>}
+                                </a>
+                              ))}
+                            </div>
+                          ) : (
+                            <EmptyState
+                              compact
+                              icon={<ClipboardList size={18} />}
+                              title="No assignments right now"
+                              hint="Allocated tasks assigned to you will appear here."
+                              action={
+                                <button type="button" className="z-btn-subtle" onClick={() => open('task')}>
+                                  <Plus size={14} /> Log a task
+                                </button>
+                              }
+                            />
+                          )}
+                        </article>
+
+                        <article className="z-card">
+                          <div className="z-card-head z-card-head--row">
+                            <h2>Recent activity</h2>
+                            <a className="z-text-link" href={jump('Overview')}>
+                              My performance <ArrowUpRight size={13} />
+                            </a>
+                          </div>
+                          {d.recent.length ? (
+                            <div className="z-compact-list">
+                              {d.recent.slice(0, 5).map((r: Row) => (
+                                <div key={r.id || r.video_id + r.date} className="z-compact-row">
+                                  <span className="z-id-chip">{r.video_id}</span>
+                                  <span className="z-compact-title z-muted">{shortDate(r.date, true)}</span>
+                                  <StatusPill status={r.status} />
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <EmptyState
+                              compact
+                              icon={<Sparkles size={18} />}
+                              title="No recent submissions"
+                              hint="Your latest logged tasks will show up here."
+                            />
+                          )}
+                        </article>
+                      </div>
+                    )}
+                    {k === 'Announcements' && <Posts {...props} kind="Announcement" />}
+                    {k === 'Resources' && <Posts {...props} compact kind="Resources" />}
+                  </div>
+                ))}
+              </div>
+
+              <aside className="z-rail">
+                {requiredCard}
+                {railHomeWidgets.map((k) => (
+                  <div key={k} className="z-stack-item">
+                    {k === 'Calendar' && <Agenda d={d} compact />}
+                    {k === 'Company' && (
+                      <article className="z-card">
+                        <div className="z-card-head">
+                          <div className="z-head-inline">
+                            <Building2 size={17} className="z-accent-icon" />
+                            <h2>Company overview</h2>
+                          </div>
+                        </div>
+                        {['mission', 'values', 'structure'].map(
+                          (key) =>
+                            c[key] && (
+                              <section key={key} className="z-company-sec">
+                                <h3>{key}</h3>
+                                <Rich text={c[key]} />
+                              </section>
+                            ),
+                        )}
+                        <div className="z-quick-links">
+                          <a href={jump('Directory')}>
+                            <Users size={15} />
+                            <span>Department directory</span>
+                            <ArrowUpRight size={14} />
+                          </a>
+                          <a href={jump('Resources')}>
+                            <BookOpen size={15} />
+                            <span>Handbook &amp; policies</span>
+                            <ArrowUpRight size={14} />
+                          </a>
+                        </div>
+                      </article>
+                    )}
+                  </div>
+                ))}
+              </aside>
+            </div>
+
+            {visible.includes('Projects') && (
+              <div className="z-block">
+                <Projects projects={projects} data={data} compact />
+              </div>
+            )}
           </>
         )}
+
         {page === 'Projects' && !p && (
           <>
-            <div className="z-line">
-              <h1>Project directory</h1>
-              <button onClick={() => go('Project management')}>
-                {d.admin ? 'Manage projects' : 'Work accounts'}
-              </button>
-              {d.admin && (
-                <button className="z-primary" onClick={() => open('project')}>
-                  <Plus size={16} />
-                  Create project
+            <div className="z-page-head">
+              <div>
+                <div className="z-head-inline">
+                  <h1>Projects</h1>
+                  <span className="z-count-pill">{projects.length}</span>
+                </div>
+                <p className="z-sub">All active and archived work across ACES Intelligence.</p>
+              </div>
+              <div className="z-toolbar-controls">
+                <button type="button" onClick={() => go('Project management')}>
+                  {d.admin ? 'Manage projects' : 'Work accounts'}
                 </button>
-              )}
+                {d.admin && (
+                  <button type="button" className="z-primary" onClick={() => open('project')}>
+                    <Plus size={15} />
+                    Create project
+                  </button>
+                )}
+              </div>
             </div>
-            <Projects projects={projects} />
+            <Projects projects={projects} data={data} />
           </>
         )}
+
         {current && (
           <>
-            <div
-              className="z-hero"
-              style={
-                current.cover
-                  ? {
-                      backgroundImage:
-                        'linear-gradient(90deg,#071b48ee,#071b4844),url(' +
-                        JSON.stringify(current.cover) +
-                        ')',
-                    }
-                  : {}
-              }
-            >
-              <p>
-                {phase(current)} · {current.category || 'Project'}
-              </p>
-              <h1>
-                {current.icon} {current.name}
-              </h1>
-              <p>{current.description}</p>
-              {quick}
-            </div>
-            <nav className="z-tabs">
-              {tabs.map((k) => (
-                <a key={k} aria-current={view === k ? 'page' : undefined} href={path(p, k)}>
-                  {k}
-                </a>
-              ))}
+            <header className="z-proj-header">
+              <div
+                className="z-proj-header-strip"
+                style={
+                  current.cover
+                    ? {
+                        backgroundImage: `linear-gradient(90deg, rgba(8,25,64,.55), rgba(8,25,64,.18)), url(${JSON.stringify(current.cover)})`,
+                      }
+                    : { backgroundImage: projectGradient(current) }
+                }
+                aria-hidden="true"
+              />
+              <div className="z-proj-header-body">
+                <div className="z-proj-header-left">
+                  <span
+                    className="z-proj-header-icon"
+                    style={{ backgroundImage: projectGradient(current) }}
+                  >
+                    {projectGlyph(current)}
+                  </span>
+                  <div className="z-proj-header-copy">
+                    <div className="z-head-inline z-wrap">
+                      <h1>{current.name}</h1>
+                      <StatusPill status={phase(current)} />
+                    </div>
+                    {current.description && <p className="z-greeting-sub">{current.description}</p>}
+                    <div className="z-proj-meta-strip">
+                      <span>{current.size} {current.size === 1 ? 'member' : 'members'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{current.due ? `Due ${shortDate(current.due, true)}` : 'No deadline'}</span>
+                      {projectProgress && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="z-inline-progress">
+                            <progress
+                              aria-label="Project progress"
+                              value={projectProgress.percent || 0}
+                              max="100"
+                            />
+                            <b className="z-tabular">
+                              {projectProgress.units.toFixed(current.target ? 0 : 1)}
+                              {projectProgress.target ? ` / ${projectProgress.target}` : ''}{' '}
+                              {current.target ? 'tasks' : 'h'}
+                              {projectProgress.percent !== null ? ` (${projectProgress.percent}%)` : ''}
+                            </b>
+                          </span>
+                        </>
+                      )}
+                      {projectMembersList.length > 0 && (
+                        <AvatarStack people={projectMembersList} total={current.size} max={4} />
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="z-proj-header-actions">
+                  {quick}
+                  {(!!current.work_enabled || !!current.assistant_enabled) && (
+                    <div className="z-quick-secondary">
+                      {!!current.work_enabled && (
+                        <a
+                          className="z-link-pill"
+                          href={current.work_url}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          Start working <ArrowUpRight size={13} />
+                        </a>
+                      )}
+                      {!!current.assistant_enabled && (
+                        <a
+                          className="z-link-pill"
+                          href={current.assistant_url}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          AI assistant <ArrowUpRight size={13} />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </header>
+
+            <nav className="z-tabs" aria-label="Project sections">
+              {tabs.map((k) => {
+                const count =
+                  k === 'tasks' && (view === 'tasks' || view === 'quality')
+                    ? d.queue?.length
+                    : k === 'quality'
+                      ? current.pending
+                      : undefined;
+                return (
+                  <a key={k} aria-current={view === k ? 'page' : undefined} href={path(p, k)}>
+                    <span>{k}</span>
+                    {typeof count === 'number' && count > 0 && (
+                      <b className="z-tab-badge">{count}</b>
+                    )}
+                  </a>
+                );
+              })}
             </nav>
-            {!tabs.includes(view) && <p>This section is unavailable.</p>}
+
+            {!tabs.includes(view) && (
+              <div className="z-card">
+                <EmptyState
+                  title="Section unavailable"
+                  hint="This tab is hidden or restricted for your current project role."
+                />
+              </div>
+            )}
+
             {view === 'overview' && (
               <>
                 <Stats
-                  values={{
-                    'Team members': current.size,
-                    Approved: current.approved,
-                    'Pending QA': current.pending,
-                    'Daily target': c.daily || '—',
-                    'Weekly target': c.weekly || '—',
-                    Progress:
-                      progress(current).percent === null ? '—' : progress(current).percent + '%',
-                  }}
+                  className="z-kpi-grid--3"
+                  items={[
+                    {
+                      label: 'Team members',
+                      value: current.size,
+                      tone: 'blue',
+                      icon: <Users size={16} />,
+                    },
+                    {
+                      label: 'Approved',
+                      value: current.approved,
+                      tone: 'green',
+                      icon: <CheckCircle2 size={16} />,
+                    },
+                    {
+                      label: 'Pending QA',
+                      value: current.pending,
+                      hint: current.pending > 0 ? 'Ready for review' : 'Queue clear',
+                      tone: 'amber',
+                      icon: <Clock size={16} />,
+                    },
+                    {
+                      label: 'Daily target',
+                      value: c.daily || '—',
+                      hint: !c.daily && d.manage ? 'Set in Settings' : undefined,
+                      tone: 'neutral',
+                      icon: <ClipboardList size={16} />,
+                    },
+                    {
+                      label: 'Weekly target',
+                      value: c.weekly || '—',
+                      hint: !c.weekly && d.manage ? 'Set in Settings' : undefined,
+                      tone: 'neutral',
+                      icon: <CalendarDays size={16} />,
+                    },
+                    {
+                      label: 'Progress',
+                      value:
+                        progress(current).percent === null ? '—' : progress(current).percent + '%',
+                      hint: projectProgress?.target
+                        ? `${projectProgress.units.toFixed(current.target ? 0 : 1)} / ${projectProgress.target} ${current.target ? 'tasks' : 'hrs'}`
+                        : 'No overall target',
+                      tone: 'blue',
+                      icon: <Sparkles size={16} />,
+                    },
+                  ]}
                 />
+
                 <article className="z-card">
-                  <h2>{current.managers || 'Project overview'}</h2>
-                  <p>
-                    {current.start || 'Open start'} → {current.due || 'No deadline'}
-                  </p>
-                  {[
-                    'objectives',
-                    'requirements',
-                    'milestones',
-                    'client',
-                    'workflow',
-                    'fields',
-                    'metrics',
-                  ].map(
-                    (k) =>
-                      c[k] && (
-                        <section key={k}>
-                          <h3>{k}</h3>
-                          <Rich text={c[k]} />
-                        </section>
-                      ),
-                  )}
-                  <div className="z-line">
-                    {!!current.work_enabled && (
-                      <a href={current.work_url} rel="noreferrer" target="_blank">
-                        Start working ↗
-                      </a>
-                    )}
-                    {!!current.assistant_enabled && (
-                      <a href={current.assistant_url} rel="noreferrer" target="_blank">
-                        AI assistant ↗
+                  <div className="z-card-head z-card-head--row">
+                    <div>
+                      <h2>{current.managers ? `Managed by ${current.managers}` : 'Project overview'}</h2>
+                      <p className="z-sub">
+                        {current.start ? shortDate(current.start, true) : 'Open start'} →{' '}
+                        {current.due ? shortDate(current.due, true) : 'No deadline'}
+                      </p>
+                    </div>
+                    {d.manage && (
+                      <a className="z-btn-subtle z-link-btn" href={path(p, 'settings')}>
+                        <SlidersHorizontal size={14} /> Edit details
                       </a>
                     )}
                   </div>
+                  {overviewHasDetails ? (
+                    <div className="z-overview-grid">
+                      {[
+                        'objectives',
+                        'requirements',
+                        'milestones',
+                        'client',
+                        'workflow',
+                        'fields',
+                        'metrics',
+                      ].map(
+                        (k) =>
+                          c[k] && (
+                            <section key={k} className="z-overview-sec">
+                              <h3>{k}</h3>
+                              <Rich text={c[k]} />
+                            </section>
+                          ),
+                      )}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      compact
+                      icon={<FileText size={18} />}
+                      title="No project brief added yet"
+                      hint={
+                        d.manage
+                          ? 'Add objectives, guidelines, workflow stages, and targets in Settings.'
+                          : 'Project leads can add objectives, milestones, and workflow notes here.'
+                      }
+                      action={
+                        d.manage ? (
+                          <a className="z-btn-subtle z-link-btn" href={path(p, 'settings')}>
+                            Configure in Settings
+                          </a>
+                        ) : undefined
+                      }
+                    />
+                  )}
                 </article>
+
                 {visible.includes('announcements') && (
                   <Posts {...props} kind="Announcement" compact />
                 )}
               </>
             )}
+
             {tabs.includes(view) && (
               <>
                 {view === 'settings' && <Settings key={d.version} {...props} project={current} />}
@@ -782,7 +1425,9 @@ export default function Zone({
                   <>
                     {c.guidelines && (
                       <article className="z-card">
-                        <h2>Guidelines</h2>
+                        <div className="z-card-head">
+                          <h2>Guidelines</h2>
+                        </div>
                         <Rich text={c.guidelines} />
                       </article>
                     )}
@@ -797,17 +1442,24 @@ export default function Zone({
                       quality={view === 'quality'}
                       user={data.user.id}
                     />
-                    <div className="z-line">
-                      <button disabled={!index} onClick={() => setIndex(index - 1)}>
-                        Previous
-                      </button>
-                      Page {index + 1}
-                      <button
-                        disabled={d.jobs.length <= 100 && d.queue?.length <= 100}
-                        onClick={() => setIndex(index + 1)}
-                      >
-                        Next
-                      </button>
+                    <div className="z-table-foot">
+                      <span className="z-table-count">Batch page {index + 1}</span>
+                      <div className="z-pager">
+                        <button
+                          type="button"
+                          disabled={!index}
+                          onClick={() => setIndex(index - 1)}
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={d.jobs.length <= 100 && d.queue?.length <= 100}
+                          onClick={() => setIndex(index + 1)}
+                        >
+                          Next
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}
@@ -816,6 +1468,7 @@ export default function Zone({
             )}
           </>
         )}
+
         {page === 'Directory' && <Directory {...props} />}
         {page === 'Bulk' && d.admin && (
           <Importer
@@ -835,51 +1488,82 @@ export default function Zone({
           </>
         )}
         {page === 'Executive' && d.admin && reports}
+
         {page === 'Notifications' && (
           <article className="z-card">
-            <div className="z-line">
-              <h2>Notifications · {alerts.length} unread</h2>
-              <button onClick={() => save('preferences', { read: true, muted: d.muted })}>
-                Mark all read
+            <div className="z-card-head z-card-head--row">
+              <div className="z-head-inline">
+                <Bell size={18} className="z-accent-icon" />
+                <h1>Notifications</h1>
+                <span className="z-count-pill">{alerts.length} unread</span>
+              </div>
+              <button
+                type="button"
+                className="z-btn-subtle"
+                disabled={!alerts.length}
+                onClick={() => save('preferences', { read: true, muted: d.muted })}
+              >
+                <CheckCircle2 size={14} /> Mark all read
               </button>
             </div>
-            <details>
-              <summary>Preferences</summary>
-              {topics.map((k) => (
-                <label key={k}>
-                  <input
-                    type="checkbox"
-                    checked={!d.muted.includes(k)}
-                    onChange={() => save('preferences', { read: false, muted: toggle(d.muted, k) })}
-                  />
-                  {k}
-                </label>
-              ))}
+            <details className="z-disclosure">
+              <summary>Notification preferences</summary>
+              <div className="z-pref-grid">
+                {topics.map((k) => (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      checked={!d.muted.includes(k)}
+                      onChange={() =>
+                        save('preferences', { read: false, muted: toggle(d.muted, k) })
+                      }
+                    />
+                    {k}
+                  </label>
+                ))}
+              </div>
             </details>
-            {notices.map((n, i) => (
-              <a
-                key={i}
-                className="z-event"
-                href={
-                  n.scope && n.destination !== 'Timesheets' && n.destination !== 'Calendar'
-                    ? path(n.scope, n.destination)
-                    : jump(
-                        n.destination === 'announcements'
-                          ? 'Home'
-                          : n.destination === 'resources'
-                            ? 'Resources'
-                            : n.destination,
-                      )
-                }
-              >
-                <time>{format(n.created)}</time>
-                <span>
-                  {n.created > d.seen ? '● ' : ''}
-                  {n.kind} · {n.title}
-                </span>
-              </a>
-            ))}
-            {!notices.length && <p>You’re up to date.</p>}
+            {notices.length ? (
+              <div className="z-notif-list">
+                {notices.map((n, i) => {
+                  const isUnread = n.created > d.seen;
+                  const href =
+                    n.scope && n.destination !== 'Timesheets' && n.destination !== 'Calendar'
+                      ? path(n.scope, n.destination)
+                      : jump(
+                          n.destination === 'announcements'
+                            ? 'Home'
+                            : n.destination === 'resources'
+                              ? 'Resources'
+                              : n.destination,
+                        );
+                  return (
+                    <a
+                      key={i}
+                      className={`z-notif-row${isUnread ? ' is-unread' : ''}`}
+                      href={href}
+                    >
+                      <span className="z-notif-dot" aria-hidden="true" />
+                      <div className="z-notif-body">
+                        <div className="z-notif-top">
+                          <span className="z-mini-tag is-neutral">{n.kind}</span>
+                          <time>{format(n.created)}</time>
+                        </div>
+                        <strong>{n.title}</strong>
+                      </div>
+                      <ArrowUpRight size={15} className="z-muted-icon" />
+                    </a>
+                  );
+                })}
+              </div>
+            ) : (
+              <EmptyState
+                compact
+                icon={<Bell size={20} />}
+                title="You’re all caught up"
+                hint="New project updates, deadlines, and announcements will appear here."
+              />
+            )}
           </article>
         )}
       </fieldset>

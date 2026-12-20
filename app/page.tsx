@@ -1,5 +1,5 @@
 'use client';
-import Zone,{Finder,zonePages,locationPage,CompanyNotice} from '@/components/zone';
+import Zone,{Finder,zonePages,locationPage,CompanyNotice,MobileBottomNav} from '@/components/zone';
 import {fieldNames} from '@/lib/wz-common';
 import {jump,path} from '@/components/zone/shared';
 import {Home,Bell,Library,Building2,Contact,Upload,ChartColumn} from 'lucide-react';
@@ -617,6 +617,7 @@ export default function Workhub() {
  {error && !modal && <div role="alert" className="notice error"><AlertCircle size={18}/>{error}<button className="icon-button" onClick={() => setError('')}><X size={15}/></button></div>}
  <footer className="page-footer"><span><img className="footer-logo" src={dark ? '/aces-logo-dark.svg' : '/aces-logo.svg'} alt="Aces Intelligence"/> ACES INTELLIGENCE <i /> Work thoughtfully. Build intelligently.</span><span>All times in Asia/Manila</span></footer></main>
  {!hideTimer && (active||timerProjects.length>0) && <div className={'timer-bar ' + (active ? 'running' : '')}><span className="timer-symbol"><Timer size={20}/></span><div><b>{active ? project(active.project_id)?.name.split(' – ')[0] : 'Ready to focus?'}</b><small>{active ? 'Your timer is running' : timerProjects.length ? 'Track time as you work' : 'An administrator must enable time tracking in project settings'}</small></div>{active && <strong className="tabular">{duration((now - active.start_ms) / 1000)}</strong>}<button className="button primary" disabled={busy || (!active && !timerProjects.length)} onClick={() => active ? act('timer', { action: 'stop' }, false) : open('timer')}>{active ? <Square size={13}/> : <Play size={13}/>} {active ? 'Stop timer' : 'Start timer'}</button></div>}
+ <MobileBottomNav page={page} go={go} onMenu={() => setMobile(true)} pending={pending}/>
  </div>{toast && <div className="toast" role="status"><span><Check size={16}/></span>{toast}<button aria-label="Dismiss notification" onClick={() => setToast('')}><X size={14}/></button></div>}
  {deleteTargets && <TaskDeleteDialog tasks={deleteTargets as {id:string;video_id:string}[]} busy={busy} error={deleteError} onCancel={()=>setDeleteTargets(null)} onConfirm={deleteSelectedTasks}/>}
  {modal?.type === 'bulk-task' && <BulkTaskEntry projects={route.p?allowedProjects.filter((x:Row)=>x.id===route.p):allowedProjects} accounts={accounts.filter((a: Row) => a.active && (isAdmin || data.account_assignments.some((assignment: Row) => assignment.account_id === a.id && assignment.user_id === user.id)))} isAdmin={isAdmin} annotator={user.name} userId={user.id} employees={users.filter((u: Row) => u.active)} onClose={() => setModal(null)} onSaved={message => {setToast(message);setModal(null);reload().catch(e => setError('Tasks uploaded, but the list could not refresh. ' + e.message));}}/>}
