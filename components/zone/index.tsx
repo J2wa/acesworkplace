@@ -234,7 +234,16 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
         <Bell size={17} />
         {unread > 0 && <b>{unread}</b>}
       </button>
-      <dialog ref={dialog} className="zone">
+      <dialog
+        ref={dialog}
+        className="zone"
+        onMouseDown={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+            dialog.current?.close();
+          }
+        }}
+      >
         <input
           autoFocus
           placeholder="Search pages, projects, people, posts and task IDs"

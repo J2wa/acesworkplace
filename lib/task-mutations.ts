@@ -35,7 +35,6 @@ export async function failTask(user: User, input: {id:string;version:number;reas
     try {
         const task = await one(tx,'SELECT * FROM task_entries WHERE id=?',input.id);
         if (!task) fail('Task not found.',404);
-        if (task.pay_basis !== 'TASK') fail('Fail is available for per-task entries only.',409);
         await unlocked(tx,task,user,input.version,false);
         const now = Date.now();
         const notes = input.reason ? [task.notes, 'Failure reason: '+input.reason].filter(Boolean).join('\n') : task.notes;
@@ -62,7 +61,6 @@ export async function failTasks(user: User, input: {tasks:{id:string;version:num
         for (const selected of input.tasks) {
             const task = await one(tx,'SELECT * FROM task_entries WHERE id=?',selected.id);
             if (!task) fail('Task not found. Refresh the list.',404);
-            if (task.pay_basis !== 'TASK') fail(`Task ${task.video_id}: Fail is available for per-task entries only.`,409);
             try { await unlocked(tx,task,user,selected.version,false); }
             catch(error) { (error as Error).message = `Task ${task.video_id}: ${(error as Error).message}`; throw error; }
             const notes = input.reason ? [task.notes, 'Failure reason: '+input.reason].filter(Boolean).join('\n') : task.notes;

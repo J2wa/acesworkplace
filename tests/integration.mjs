@@ -396,8 +396,8 @@ await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1}],reason:'No'},emp
 await req('tasks/bulk-fail',{tasks:[]},admin,400);
 await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:bulkFailA,version:1}]},admin,400);
 await req('tasks/bulk-return',{tasks:[{id:bulkFailA,version:1}],reason:''},admin,400);
-// Atomic rollback on bulk-fail when any task is non-TASK (hourly) or stale.
-await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:perVideo,version:2}],reason:'Mixed batch'},admin,409);
+// Atomic rollback on bulk-fail when any task is already FAILED or stale.
+await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:failTarget,version:2}],reason:'Mixed batch'},admin,409);
 assert.equal((await db.prepare('SELECT status,version FROM task_entries WHERE id=?').bind(bulkFailA).first()).status,'PENDING');
 await req('tasks/bulk-fail',{tasks:[{id:bulkFailA,version:1},{id:bulkFailB,version:99}],reason:'Stale batch'},admin,409);
 assert.equal((await db.prepare('SELECT status,version FROM task_entries WHERE id=?').bind(bulkFailA).first()).version,1);
@@ -423,10 +423,26 @@ for(const tid of [bulkFailA,bulkFailB]){
  assert.equal(row.version,3);
  assert.match(row.notes,/Failed batch QA/);
 }
+// Admins can also bulk-fail VIDEO_HOUR and WORKING_HOUR entries; linked working time stays excluded.
+const failBasisDate=addDays(date,-14);
+const videoFailTask=(await req('tasks',{...body,date:failBasisDate,video_id:'FAIL-VIDEO-HOUR',duration:'0:20:00',minutes:0},employee)).j.id;
+const workingFailProject=(await req('projects',{name:'Fail working QA',status:'active',hourly_target:10,rate_cents:10000,pay_basis:'WORKING_HOUR',color:'#2563eb',employee_ids:[employeeId]},admin)).j.id;
+await req('accounts',{project_id:workingFailProject,name:'Working QA',active:1,sheet_tab:'Working QA',employee_ids:[employeeId]},admin);
+const workingFailAccount=(await db.prepare('SELECT id FROM accounts WHERE project_id=? AND name=?').bind(workingFailProject,'Working QA').first()).id;
+const workingFailTask=(await req('tasks',{date:failBasisDate,project_id:workingFailProject,account_id:workingFailAccount,video_id:'FAIL-WORKING-HOUR',status:'PENDING',minutes:25,notes:'Hourly fail test'},employee)).j.id;
+assert((await req('workspace',null,admin)).j.times.some(t=>t.task_id===workingFailTask));
+const basisFailRes=await req('tasks/bulk-fail',{tasks:[{id:videoFailTask,version:1},{id:workingFailTask,version:1}],reason:'Failed non-task batch'},admin);
+assert.equal(basisFailRes.j.count,2);
+const wsAfterBasisFail=(await req('workspace',null,admin)).j;
+assert(!wsAfterBasisFail.tasks.some(t=>t.id===videoFailTask||t.id===workingFailTask));
+assert(!wsAfterBasisFail.times.some(t=>t.task_id===workingFailTask));
+const payrollAfterBasisFail=(await req('export?kind=payroll&format=csv',null,admin)).j;
+assert(!payrollAfterBasisFail.includes('FAIL-VIDEO-HOUR')&&!payrollAfterBasisFail.includes('FAIL-WORKING-HOUR'));
+const timesheetsAfterBasisFail=(await req(`export?kind=timesheets&format=csv&from=${failBasisDate}&to=${failBasisDate}`,null,admin)).j;
+assert(!timesheetsAfterBasisFail.includes('Fail working QA'));
 const updatedArchive=(await req('tasks/archive',null,employee)).j;
-assert(updatedArchive.tasks.some(t=>t.id===bulkFailA));
-assert(updatedArchive.tasks.some(t=>t.id===bulkFailB));
-checks+=8;
+for(const tid of [bulkFailA,bulkFailB,videoFailTask,workingFailTask]) assert(updatedArchive.tasks.some(t=>t.id===tid));
+checks+=14;
 
 const targetProject={id:mutationProject,name:'Task mutation QA',status:'active',hourly_target:null,task_target:75,rate_cents:1000,pay_basis:'TASK',color:'#2563eb',employee_ids:[employeeId]};
 await req('projects',targetProject,admin);
