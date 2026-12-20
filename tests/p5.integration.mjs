@@ -12,8 +12,11 @@ import { day, addDays, midnight, weekStart } from '../lib/core.mjs';
 
 const W = process.cwd(),
   C = resolve(process.env.P5_CAREERS_DIR || '../j2work');
+const allowDevCareers = process.env.P5_ALLOW_DEV_CAREERS === '1';
 for (const cwd of [C, W]) {
-  assert(existsSync(cwd + '/.next/BUILD_ID'));
+  if (!(cwd === C && allowDevCareers)) {
+    assert(existsSync(cwd + '/.next/BUILD_ID'));
+  }
   for (const name of ['.env', '.env.local', '.env.production', '.env.production.local'])
     assert(!existsSync(cwd + '/' + name));
 }
@@ -70,19 +73,21 @@ await w.executeMultiple(readFileSync('tests/fixtures/p5-workforce.sql', 'utf8'))
 await c.executeMultiple(readFileSync(C + '/tests/fixtures/p5-careers.sql', 'utf8'));
 const children = new Set();
 async function startServer(cwd, url, env) {
+  const mode = cwd === C && allowDevCareers && !existsSync(cwd + '/.next/BUILD_ID') ? 'dev' : 'start';
   const child = spawn(
     process.execPath,
-    ['node_modules/next/dist/bin/next', 'start', '-p', new URL(url).port, '-H', '127.0.0.1'],
+    ['node_modules/next/dist/bin/next', mode, '-p', new URL(url).port, '-H', '127.0.0.1'],
     { cwd, env, stdio: 'ignore' },
   );
   children.add(child);
-  for (let i = 0; i < 80; i++) {
+  const attempts = mode === 'dev' ? 180 : 80;
+  for (let i = 0; i < attempts; i++) {
     assert.equal(child.exitCode, null);
     try {
       const response = await fetch(url + '/api/p5-owner', { method: 'POST' });
       if (response.status === 403) return child;
     } catch {}
-    await wait(200);
+    await wait(mode === 'dev' ? 350 : 200);
   }
   assert.fail('Local server unavailable');
 }

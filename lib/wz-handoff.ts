@@ -1,3 +1,4 @@
+import { createHmac, randomUUID } from 'node:crypto';
 import { createClient } from '@libsql/client';
 import { z } from 'zod';
 import { id, sha, stmt } from './auth';
@@ -5,6 +6,8 @@ import { guard, type Context } from './wz-access';
 import { statuses } from './wz-common';
 import { handoff, linkIds, type Handoff } from './wz-foundation-contract';
 import { onboarded } from './wz-staffing';
+
+const LOOPBACK = /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/;
 
 // The mock owner is a separate file, never a join to a live Leads database.
 export function localFoundationStore() {
@@ -21,6 +24,40 @@ export function localFoundation() {
 
 async function leadsSnapshot(ids: z.infer<typeof linkIds>, actorId: string, appointment: boolean) {
   guard(localFoundation());
+  const leadsOrigin = (process.env.LEADS_ORIGIN || '').trim();
+  const key = (process.env.WZ_LEADS_SERVICE_KEY || '').trim();
+  if (LOOPBACK.test(leadsOrigin) && key.length >= 32) {
+    const body = JSON.stringify({
+      at: Date.now(),
+      nonce: randomUUID(),
+      payload: {
+        handoffId: ids.handoffId,
+        opportunityId: ids.opportunityId,
+        actorId,
+        appointment,
+      },
+    });
+    const sig = createHmac('sha256', key).update(body).digest('hex');
+    const res = await fetch(`${leadsOrigin}/api/internal/v1/workzone/scope-verify`, {
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', 'x-wz-leads-sig': sig },
+      body,
+    });
+    guard(res.ok, 'Owner scope unavailable.', res.status === 403 ? 403 : 503);
+    const snapshot = z
+      .object({
+        creator: z.string().uuid(),
+        approved_digest: z.string().length(64),
+        approved_blockers: z.string(),
+        partnerships: z.number().int(),
+      })
+      .safeParse(await res.json());
+    guard(snapshot.success, 'Owner scope invalid.', 503);
+    return snapshot.data;
+  }
   const leads = createClient({ url: process.env.TURSO_DATABASE_URL + '.leads.db' });
   try {
     const snapshot = (

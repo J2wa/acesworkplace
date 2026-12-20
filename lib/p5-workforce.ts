@@ -4,7 +4,7 @@ import { day, midnight } from './core.mjs';
 import { guard, type Context } from './wz-access';
 import { needs } from './wz-foundation-contract';
 import { callOwner, pilot } from './p5-local';
-import { dispatch, exitCompany, verifyExit } from './p5-mail';
+import { dispatch, exitCompany, notifyMailMembershipRemoved, verifyExit } from './p5-mail';
 
 const uuid = z.string().uuid();
 const applicant = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -318,6 +318,13 @@ export async function workforce(c: Context, action: string, input: unknown) {
           a.id,
         ),
       );
+      const personLink = await c.first(
+        'SELECT employee FROM p5_people WHERE person=? AND approved_by IS NOT NULL',
+        String(a.person),
+      );
+      if (personLink?.employee) {
+        await notifyMailMembershipRemoved(c.u.id, String(personLink.employee), c.p, id());
+      }
       await c.record('assignment-ended', b.assignment, { projectId: c.p });
       return { ended: true };
     }
