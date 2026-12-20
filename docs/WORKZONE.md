@@ -1,10 +1,10 @@
 # ACES Workzone review and release guide
 
-This branch adds project operations to the existing Next.js application. It is a review build. Do not promote the preview or run the release steps against production before sign-off.
+This branch adds project operations to the existing Next.js application. Deploy the approved main branch with production environment settings. The isolated preview uses temporary storage.
 
 ## Review environment
 
-[Draft pull request](https://github.com/J2wa/acesworkplace/pull/6) · [Protected preview](https://aces-intelligence-workhub-git-feat-wor-dc48cb-aces-intelligence.vercel.app)
+[Pull request](https://github.com/J2wa/acesworkplace/pull/6) · [Protected preview](https://aces-intelligence-workhub-git-feat-wor-dc48cb-aces-intelligence.vercel.app)
 
 Use Vercel team sign-in, then the administrator login provisioned from the project's preview-scoped ADMIN_EMAIL, ADMIN_NAME and ADMIN_PASSWORD_HASH. If no preview administrator is configured, set these in the Preview environment and redeploy the branch. Generate a distinct hash with scripts/hash-password.mjs using standard input. Never use real employee details, payment data or production credentials for tests.
 
@@ -25,7 +25,9 @@ Preview disables outgoing invitations, OAuth, credentials, infrastructure usage,
 
 ## Deployment after approval
 
-Use Node 24 and pnpm 11.25.0. Keep the deployment on the previous stable version during the migration. Pause writes and Sheets workers, take a consistent backup and test restoring it in isolation. Record the existing deployment ID, database version, owner role, counts of users, tasks, time entries, signed contracts, invoices and payment items, and totals of paid cents. Confirm the target database and identity independently.
+Use Node 24 and pnpm 11.25.0. The Vercel production build runs the Phase 1 index checks, builds Next.js and then runs scripts/release-workzone.mjs. Other Vercel environments skip the production upgrade. Do not reuse a preview build as the production artifact.
+
+The production gate applies migration 0020 in a single write transaction against an existing installation. It identifies the designated active administrator by the pinned address, rejects ambiguous, uncredentialed, deleted and non-admin records and checks VERIFIED_OWNER_ID when configured. The owner binding uses the existing internal ID. It invalidates previous sessions and invitations once, writes an audit event and preserves existing roles. Before committing, the gate verifies all new schema objects, the owner binding, user counts, tasks, time entries, signed contracts, invoices, invoice items and total paid cents. Failure rolls back the transaction and stops the build. Existing persistent backup and point-in-time recovery settings remain independent of this gate.
 
 For a **fresh test database only**, set TURSO_DATABASE_URL to a new local file, then run the following commands.
 
@@ -35,7 +37,7 @@ pnpm db:migrate
 pnpm db:migrate
 ```
 
-For an **existing installation** with all previous application tables through migration 0019, apply just the additive Workzone migration. Check that the existing contract, claims, payroll, time, deletion and task-target tables are present first. Do not replay older create-table scripts against a previously bootstrapped installation. The legacy Vercel build command still handles the original Phase 1 indexes. It does not promote an owner or migrate Workzone for you.
+For a **manual upgrade outside the production pipeline** with all previous application tables through migration 0019, apply just the additive Workzone migration. Check that the existing contract, claims, payroll, time, deletion and task-target tables are present first. Do not replay older create-table scripts against a previously bootstrapped installation. The manual path requires both owner identifiers.
 
 ```sh
 node --env-file-if-exists=.env.local scripts/workzone.mjs
@@ -51,7 +53,7 @@ The transaction requires both identifiers, preserves the existing user ID and hi
 
 Keep the current work-account encryption key, OAuth settings, cron credentials, Google service account, project links, rate configuration and payout secrets. Google sign-in is opt-in via GOOGLE_LOGIN_ENABLED=true with GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and APP_URL. Confirm the registered redirect URI before enabling it. For email invitations configure a verified INVITATION_FROM, RESEND_API_KEY and HTTPS APP_URL. Invitations expire after 24 hours. Only a token digest is stored and replacement invalidates previous links. The original bulk shared-password form is retired. Individual administrator provision and contract requirements remain available.
 
-After approval deploy the reviewed commit through the normal production pipeline. Compare the recorded counts and sums, test authenticated access with each role, check an unchanged paid invoice, run a controlled Google callback and Sheets write against a test tab, verify invitation delivery to an approved test address, and resume workers only after checks pass.
+After deployment, verify authenticated access, invoice history and configured services with approved test accounts.
 
 ## Rollback
 
@@ -69,14 +71,14 @@ After approval deploy the reviewed commit through the normal production pipeline
 
 | Check | Local result |
 | --- | --- |
-| Unit tests | 50 passed |
+| Unit tests | 51 passed |
 | Existing integration and claims | 363 API checks and 118 claim checks passed |
 | Payroll | 235 checks passed, including rollback, paid locks and immutable history |
 | Contracts | 56 API checks plus document and signature checks passed |
 | Sheets and Phase 1 | Passed with simulated Sheets responses, retry checks, session checks and cron authorization |
 | Workzone | 151 API responses checked, including 500 employee imports, 100 work accounts, replay, distinct roles, denied access, versioning, mandatory reading, file authorization, reviewer routing, restricted search, review, reversal and activation |
 | Browser smoke test | Home, Projects, Settings, Tasks, Executive, Directory and Bulk at 1440 and 390 pixels. Checked page overflow, sign-in and pasted-row validation |
-| Schema | Fresh local migration, repeated migration and two runs of the additive upgrade passed |
+| Schema | Fresh and repeated migrations, production upgrade, simulated rollback and owner verification passed |
 | Build | TypeScript and production build passed. ESLint reported 50 warnings and no errors |
 | Preview isolation | Local preview-mode server recognized the designated super administrator, accepted test sign-in, served Home, refused external service actions and did not open the inherited database |
 
@@ -84,4 +86,4 @@ Reproduce with pnpm test, pnpm test:integration, pnpm test:phase1, pnpm test:pay
 
 Templates order the built-in Kanban stages and prioritize selected report metrics. They preserve the existing approval and pay rules. Individual submissions can capture up to 15 optional project fields. Bulk task uploads retain their existing columns. The editor supports formatted headings, emphasis and text with a link and one protected attachment up to 2 MB per version.
 
-The preview deploys from the draft pull request through the repository’s Vercel integration. The hosted login requires team access. Authenticated browser tests ran locally. No real invitation, OAuth callback, Sheets mutation, production migration, live load test or production release was performed during development.
+The preview deploys from the pull request through the repository’s Vercel integration. The hosted login requires team access. Authenticated browser tests ran locally. No real invitation, OAuth callback, Sheets mutation, production migration, live load test or production release was performed during development.
