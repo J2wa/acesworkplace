@@ -219,7 +219,7 @@
       var a = this._wrap, h = this.getAttribute('href');
       if (h !== null) {
         a.setAttribute('href', h);
-        ['target', 'rel'].forEach((k) => { var v = this.getAttribute(k); v === null ? a.removeAttribute(k) : a.setAttribute(k, v); });
+        ['target', 'rel'].forEach((k) => { var v = this.getAttribute(k); if (v === null) a.removeAttribute(k); else a.setAttribute(k, v); });
       } else { a.removeAttribute('href'); a.removeAttribute('target'); a.removeAttribute('rel'); }
       this._svg.setAttribute('aria-label', this.getAttribute('label') || 'Aces Intelligence');
     }

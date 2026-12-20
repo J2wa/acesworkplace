@@ -1,0 +1,623 @@
+/* =====================================================================
+   Unified Core Operations Styling
+   Brings Task log, Timesheets, Payroll, Team, Project management,
+   Profile & contracts, Settings, and modals in line with Workzone.
+   Reuses theme tokens for full light & dark mode parity.
+   ===================================================================== */
+
+/* Headings & filter bars */
+.page-heading {
+  margin-bottom: 22px;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-heading h1 {
+  font-family: var(--font-display);
+  font-size: clamp(24px, 2.4vw, 30px);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+}
+
+.page-heading p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+
+.filter-row {
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.filter-row select,
+.date-range,
+.filter-button {
+  min-height: 38px;
+  border-radius: 10px;
+  border-color: var(--line);
+  background: var(--surface);
+  font-size: 13px;
+  box-shadow: var(--shadow-xs);
+}
+
+.filter-row select {
+  padding: 7px 30px 7px 12px;
+}
+
+.filter-row .field {
+  margin: 0;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* Unified card & table polish */
+.card {
+  border-radius: 16px;
+  border-color: var(--line);
+  box-shadow: var(--shadow);
+}
+
+.card-title {
+  padding: 20px 22px 16px;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.card-title h2 {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.card-title p {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.status-tabs {
+  gap: 20px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.status-tabs button {
+  padding: 12px 0 11px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bulk-approval {
+  padding: 12px 22px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  gap: 10px 14px;
+}
+
+.task-list-toolbar {
+  padding: 12px 22px;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 11px 18px;
+}
+
+td {
+  padding: 13px 18px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  border-bottom-color: var(--line);
+}
+
+.table-footer {
+  padding: 13px 22px;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.pagination {
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+/* Timesheets */
+.timesheet-controls {
+  padding: 14px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-xs);
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.week-picker {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.week-picker b {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.week-picker .text-button {
+  margin-left: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.week-picker .text-button:hover {
+  text-decoration: none;
+  filter: brightness(0.97);
+}
+
+.timesheet-summary {
+  padding: 20px 24px;
+  margin: 0 0 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.timesheet-summary h2 {
+  font-size: 18px;
+  font-weight: 750;
+}
+
+.timesheet-summary p {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.timesheet-summary strong {
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.review-list > div:not(.empty) {
+  padding: 16px 22px;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+/* Payroll */
+.payroll-panel {
+  gap: 18px;
+}
+
+.earnings-month {
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.earnings-month input {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.payroll-earnings {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.payroll-earnings .stat-card {
+  border-radius: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.payroll-earnings .stat-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+
+.payroll-earnings .stat-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.payroll-earnings .stat-label svg {
+  color: var(--accent);
+}
+
+.payroll-earnings .stat-value.money-value {
+  font-family: var(--font-display);
+  font-size: clamp(20px, 1.9vw, 26px) !important;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  margin: 10px 0 8px;
+}
+
+.payroll-earnings .stat-foot {
+  font-size: 12px;
+  color: var(--subtle);
+  white-space: normal;
+}
+
+.earnings-scope {
+  margin: -4px 0 0;
+  line-height: 1.55;
+}
+
+.payroll-panel .payment-action {
+  padding: 26px 28px;
+  border-radius: 18px;
+  background:
+    radial-gradient(520px 180px at 50% 0%, rgb(37 99 235 / 0.08), transparent 70%),
+    var(--surface);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+
+.payroll-panel .payment-action h2 {
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.payroll-panel .payment-action strong {
+  font-family: var(--font-display);
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.invoice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.invoice-pdf-link {
+  margin-left: 0;
+}
+
+.invoice-summary {
+  padding: 20px 22px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+/* Team summary banner */
+.team-summary {
+  margin: 0 0 18px;
+  padding: 16px 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-xs);
+  font-size: 13.5px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.team-summary b {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.deleted-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.record-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Settings cards */
+.settings-grid {
+  gap: 16px;
+}
+
+.settings-card {
+  padding: 24px;
+  border-radius: 16px;
+}
+
+.setting-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--green-soft);
+  color: var(--accent);
+}
+
+.setting-line {
+  font-size: 13px;
+  padding: 12px 0;
+}
+
+.setting-line b {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+/* Profile, contracts & payout details — light/dark parity */
+.profile-contracts {
+  max-width: 1080px;
+  gap: 18px;
+}
+
+.contract-card {
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.contract-item {
+  border-color: var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+  padding: 18px 20px;
+}
+
+.contract-signed {
+  color: var(--success);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.contract-pending {
+  color: var(--warning);
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.contract-preview {
+  border-color: var(--line);
+  border-radius: 10px;
+}
+
+.signature-methods {
+  border-color: var(--line);
+  background: var(--surface-2);
+  border-radius: 12px;
+}
+
+.typed-signature {
+  border-color: var(--line);
+  border-radius: 12px;
+}
+
+.signature-canvas {
+  border-color: var(--line-strong);
+  border-radius: 12px;
+}
+
+.signature-image {
+  border-color: var(--line);
+  border-radius: 10px;
+}
+
+.payout-details {
+  display: grid;
+  gap: 12px;
+}
+
+.payout-details dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.payout-details dt {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.payout-details dd {
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.payment-qr,
+.payment-receipt {
+  max-width: 240px;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 6px;
+}
+
+.invoice-proof {
+  padding: 18px 22px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 12px;
+}
+
+/* Modals */
+.modal {
+  border-radius: 18px;
+  border-color: var(--line);
+  box-shadow: var(--shadow-lg);
+}
+
+.modal-heading {
+  padding: 20px 24px;
+}
+
+.modal-body {
+  padding: 22px 24px;
+}
+
+.modal-footer {
+  padding: 16px 24px;
+  background: var(--surface-2);
+}
+
+/* Dark theme overrides */
+[data-theme='dark'] .timesheet-controls,
+[data-theme='dark'] .timesheet-summary,
+[data-theme='dark'] .team-summary,
+[data-theme='dark'] .earnings-month,
+[data-theme='dark'] .filter-row select,
+[data-theme='dark'] .date-range,
+[data-theme='dark'] .filter-button {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+[data-theme='dark'] .contract-card,
+[data-theme='dark'] .contract-item,
+[data-theme='dark'] .signature-methods {
+  border-color: var(--line);
+}
+
+[data-theme='dark'] .payroll-panel .payment-action {
+  background:
+    radial-gradient(520px 180px at 50% 0%, rgb(59 130 246 / 0.14), transparent 70%),
+    var(--surface);
+  border-color: rgb(96 165 250 / 0.28);
+}
+
+[data-theme='dark'] .typed-signature,
+[data-theme='dark'] .signature-canvas,
+[data-theme='dark'] .signature-image {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+/* Responsive polish */
+@media (max-width: 1100px) {
+  .payroll-earnings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .page-heading {
+    margin-bottom: 18px;
+  }
+
+  .filter-row {
+    gap: 8px;
+  }
+
+  .filter-row select,
+  .filter-row .date-range,
+  .filter-row .filter-button {
+    width: 100%;
+    max-width: none;
+    min-height: 44px;
+  }
+
+  .filter-row .date-range {
+    justify-content: space-between;
+  }
+
+  .timesheet-controls {
+    padding: 14px;
+  }
+
+  .timesheet-controls .heading-actions {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .timesheet-summary {
+    padding: 16px;
+  }
+
+  .payroll-earnings {
+    grid-template-columns: 1fr;
+  }
+
+  .payroll-panel .payment-action {
+    padding: 20px 16px;
+  }
+
+  .settings-card,
+  .contract-card {
+    padding: 18px 16px;
+  }
+
+  .invoice-summary,
+  .invoice-proof {
+    padding: 16px;
+  }
+
+  .card-title,
+  .table-footer,
+  .bulk-approval,
+  .task-list-toolbar {
+    padding-inline: 16px;
+  }
+
+  .status-tabs {
+    padding-inline: 16px;
+  }
+}

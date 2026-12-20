@@ -40,6 +40,7 @@ function getServerDark() {
 export type AuthShellProps = {
   dark?: boolean;
   onToggleTheme?: () => void;
+  wide?: boolean;
   brandTitle: string;
   brandSubtitle: string;
   brandBody: React.ReactNode;
@@ -54,6 +55,7 @@ export type AuthShellProps = {
 export function AuthShell({
   dark: controlledDark,
   onToggleTheme,
+  wide = false,
   brandTitle,
   brandSubtitle,
   brandBody,
@@ -91,7 +93,7 @@ export function AuthShell({
   const themeLabel = isDark ? 'Switch to light mode' : 'Switch to dark mode';
 
   return (
-    <main className="auth-shell">
+    <main className={'auth-shell' + (wide ? ' is-wide' : '')}>
       <aside className="auth-brand" aria-label="ACES Intelligence Workzone">
         <div className="auth-brand-top">
           <aces-logo
@@ -235,6 +237,43 @@ export function AuthActivationSteps({ step }: { step: 1 | 2 }) {
           </li>
         );
       })}
+    </ol>
+  );
+}
+
+export function AuthOnboardingSteps({
+  needsPassword,
+  passwordSaved,
+  needsSignature,
+}: {
+  needsPassword: boolean;
+  passwordSaved: boolean;
+  needsSignature: boolean;
+}) {
+  const passwordDone = !needsPassword || passwordSaved;
+  const steps = [
+    { num: 1, label: 'Account active', state: 'is-done' },
+    { num: 2, label: 'Update password', state: passwordDone ? 'is-done' : 'is-active' },
+    {
+      num: 3,
+      label: 'Sign agreement',
+      state: !needsSignature ? 'is-done' : passwordDone ? 'is-active' : 'is-upcoming',
+    },
+    { num: 4, label: 'Open Workzone', state: 'is-upcoming' },
+  ];
+
+  return (
+    <ol className="auth-steps" aria-label="Onboarding progress">
+      {steps.map((item) => (
+        <li key={item.num} className={'auth-step ' + item.state}>
+          <span className="auth-step-marker" aria-hidden="true">
+            {item.state === 'is-done' ? <Check size={13} /> : null}
+          </span>
+          <span className="auth-step-label">
+            {item.num}. {item.label}
+          </span>
+        </li>
+      ))}
     </ol>
   );
 }

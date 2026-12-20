@@ -224,7 +224,7 @@ await req('task-hours/bulk',{tasks:[{task_id:perTask,signature:(await req('works
 await req('task-hours/bulk',{tasks:[{task_id:'does-not-exist',signature:''}]},admin,404);
 await req('task-hours/bulk',{tasks:hoursLimitPayload.tasks.slice(0,1)},'',401);
 const hoursCsrf=await dispatch(base+'/api/task-hours/bulk',{method:'POST',headers:{Origin:'https://invalid.example','Content-Type':'application/json',Cookie:admin},body:JSON.stringify(hoursLimitPayload)});assert.equal(hoursCsrf.status,403);checks++;
-const unauthBulk=await req('tasks/bulk',{tasks:[bulkBase]},'',401);
+await req('tasks/bulk',{tasks:[bulkBase]},'',401);
 const badOriginBulk=await dispatch(base+'/api/tasks/bulk',{method:'POST',headers:{Origin:'https://other.example','Content-Type':'application/json',Cookie:employee},body:JSON.stringify({tasks:[bulkBase]})});assert.equal(badOriginBulk.status,403);checks++;
 // Single and batch task-status approval preserve data and reject stale or unauthorized requests.
 const approvalDate=addDays(date,-14);

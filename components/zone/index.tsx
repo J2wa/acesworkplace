@@ -597,7 +597,11 @@ const holidays = [
 ];
 
 function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
-  const [start, setStart] = useState(day());
+  const todayIso = day();
+  const [start, setStart] = useState(todayIso);
+  const [viewMonth, setViewMonth] = useState(todayIso.slice(0, 7));
+  const [scope, setScope] = useState<'upcoming' | 'month' | 'day'>('upcoming');
+
   const allItems: Row[] = useMemo(
     () =>
       [
@@ -613,13 +617,43 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
     [d.posts, d.projects, d.jobs],
   );
 
-  const items = allItems.filter((x) => x.date >= start);
+  const activeScope = compact ? 'upcoming' : scope;
+  const items = allItems.filter((x) => {
+    if (activeScope === 'day') return x.date === start;
+    if (activeScope === 'month') return String(x.date || '').slice(0, 7) === viewMonth;
+    return x.date >= start;
+  });
+
   const tileTone = (kind: string) => {
     const k = kind.toLowerCase();
     if (k.includes('holiday')) return 'red' as const;
     if (k.includes('deadline') || k.includes('due')) return 'amber' as const;
     return 'blue' as const;
   };
+
+  const monthLabel = (() => {
+    const [y, m] = viewMonth.split('-').map(Number);
+    if (!y || !m) return viewMonth;
+    return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  })();
+
+  const caption =
+    activeScope === 'day'
+      ? `Selected day: ${shortDate(start, true)}`
+      : activeScope === 'month'
+        ? monthLabel
+        : `From ${shortDate(start, true)}`;
+
+  function jumpToday() {
+    const t = day();
+    setStart(t);
+    setViewMonth(t.slice(0, 7));
+    if (!compact) setScope('upcoming');
+  }
 
   return (
     <article className="z-card z-agenda-card">
@@ -633,13 +667,36 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
             Full calendar <ArrowUpRight size={13} />
           </a>
         ) : (
-          <input
-            className="z-date-input"
-            aria-label="Show events from"
-            type="date"
-            value={start}
-            onChange={(e) => setStart(e.target.value)}
-          />
+          <div className="z-agenda-controls">
+            <div className="segmented z-agenda-seg" role="group" aria-label="Calendar view">
+              {(['upcoming', 'month', 'day'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={scope === mode ? 'selected' : ''}
+                  aria-pressed={scope === mode}
+                  onClick={() => setScope(mode)}
+                >
+                  {mode[0].toUpperCase() + mode.slice(1)}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="z-agenda-today" onClick={jumpToday}>
+              Today
+            </button>
+            <input
+              className="z-date-input"
+              aria-label="Show events from"
+              type="date"
+              value={start}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) return;
+                setStart(val);
+                setViewMonth(val.slice(0, 7));
+              }}
+            />
+          </div>
         )}
       </div>
 
@@ -648,7 +705,16 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
           <MiniMonth
             events={allItems.map((ev) => ({ date: String(ev.date || ''), kind: String(ev.kind || '') }))}
             selectedDate={start}
-            onSelectDate={(iso) => setStart(iso)}
+            month={viewMonth}
+            onMonthChange={(nextMonth) => {
+              setViewMonth(nextMonth);
+              if (!compact && scope === 'day') setScope('month');
+            }}
+            onSelectDate={(iso) => {
+              setStart(iso);
+              setViewMonth(iso.slice(0, 7));
+              if (!compact) setScope('day');
+            }}
           />
           <div className="z-cal-legend">
             <span>
@@ -663,7 +729,16 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
           </div>
         </div>
         <div className="z-agenda-list">
-          <p className="z-agenda-tz">From {shortDate(start, true)} · Asia/Manila (UTC+8)</p>
+          <div className="z-agenda-subbar">
+            <p className="z-agenda-tz">
+              {caption} · Asia/Manila (UTC+8) <span className="z-count-pill">{items.length}</span>
+            </p>
+            {!compact && scope === 'day' && (
+              <button type="button" className="z-text-link" onClick={() => setScope('upcoming')}>
+                Show all upcoming
+              </button>
+            )}
+          </div>
           {items.slice(0, compact ? 4 : 300).map((x, i) => (
             <div className="z-event-row" key={x.date + x.title + i}>
               <DateTile date={x.date} tone={tileTone(x.kind)} />
@@ -682,8 +757,25 @@ function Agenda({ d, compact = false }: { d: Row; compact?: boolean }) {
             <EmptyState
               compact
               icon={<CalendarDays size={18} />}
-              title="No upcoming events"
-              hint="Select an earlier date to review past dates."
+              title={
+                activeScope === 'day'
+                  ? `No events on ${shortDate(start, true)}`
+                  : activeScope === 'month'
+                    ? `No events in ${monthLabel}`
+                    : 'No upcoming events'
+              }
+              hint={
+                activeScope === 'day'
+                  ? 'Pick another date on the calendar or view upcoming dates.'
+                  : 'Select another month or date to review scheduled items.'
+              }
+              action={
+                !compact && activeScope !== 'upcoming' ? (
+                  <button type="button" onClick={() => setScope('upcoming')}>
+                    Show all upcoming
+                  </button>
+                ) : undefined
+              }
             />
           )}
         </div>

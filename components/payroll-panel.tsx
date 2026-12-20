@@ -4,7 +4,7 @@ import LoadingStatus from './loading-status';
 import DownloadButton from './download-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import RecordDeletion from './record-deletion';
-import { Wallet, ShieldCheck, Receipt, CheckCheck, X, Download, LockKeyhole, CalendarDays } from 'lucide-react';
+import { Wallet, ShieldCheck, Receipt, CheckCheck, X, LockKeyhole, CalendarDays } from 'lucide-react';
 import { day, payrollRows, PAY_BASES } from '@/lib/core.mjs';
 import { payableWork, earningsTotals } from '@/lib/payroll-core.mjs';
 import type {Row} from '@/lib/workspace-row';

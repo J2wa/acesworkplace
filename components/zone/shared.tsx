@@ -482,14 +482,19 @@ export function MiniMonth({
   events,
   selectedDate,
   onSelectDate,
+  month: controlledMonth,
+  onMonthChange,
 }: {
   events: Array<{ date: string; kind: string }>;
   selectedDate?: string;
   onSelectDate?: (date: string) => void;
+  month?: string;
+  onMonthChange?: (month: string) => void;
 }) {
   const today = day();
   const initialMonth = (selectedDate || today).slice(0, 7);
-  const [month, setMonth] = useState(initialMonth);
+  const [localMonth, setLocalMonth] = useState(initialMonth);
+  const month = controlledMonth ?? localMonth;
   const [yearNum, monthNum] = month.split('-').map(Number);
 
   const eventMap = useMemo(() => {
@@ -507,7 +512,9 @@ export function MiniMonth({
 
   function shiftMonth(delta: number) {
     const d = new Date(Date.UTC(yearNum, monthNum - 1 + delta, 1));
-    setMonth(d.toISOString().slice(0, 7));
+    const next = d.toISOString().slice(0, 7);
+    if (onMonthChange) onMonthChange(next);
+    if (controlledMonth === undefined) setLocalMonth(next);
   }
 
   const firstDay = `${month}-01`;

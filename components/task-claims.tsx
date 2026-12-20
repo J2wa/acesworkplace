@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useId,useRef,useState} from 'react';
-import {Hand,Plus,UserPlus,Check,Clock3,Undo2,Search,X,Inbox,AlertCircle} from 'lucide-react';
+import {Hand,Plus,UserPlus,Check,Clock3,Undo2,Search,X} from 'lucide-react';
 import AccountCredentials from './account-credentials';
 
 import {parseDuration,duration} from '@/lib/core.mjs';
@@ -22,7 +22,7 @@ export default function TaskClaims({pool,projects,accounts,users,userId,isAdmin,
  const importId=useId(),availableId=useId(),myId=useId();
  const availableRef=useRef<HTMLHeadingElement>(null),myRef=useRef<HTMLHeadingElement>(null);
  function jump(ref:{current:HTMLHeadingElement|null}){ref.current?.scrollIntoView({behavior:'smooth',block:'start'});ref.current?.focus({preventScroll:true});}
- const [project,setProject]=useState(''),[account,setAccount]=useState(''),[status,setStatus]=useState(''),[paste,setPaste]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const [project,setProject]=useState(''),[account,setAccount]=useState(''),[status,setStatus]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
  const [action,setAction]=useState<{item:ClaimRow;kind:'release'|'extend'|'cancel'|'complete'|'request'}|null>(null),[reason,setReason]=useState(''),[hours,setHours]=useState(24);
  const taskTitle=(p:ClaimRow)=>p.video_id;
  const accountColor=(id:string)=>{let hash=0;for(const character of id)hash=(Math.imul(hash,31)+character.charCodeAt(0))>>>0;return hash%8;};
@@ -35,7 +35,6 @@ export default function TaskClaims({pool,projects,accounts,users,userId,isAdmin,
 
  useEffect(()=>{if(error||message){feedbackRef.current?.scrollIntoView({behavior:'smooth',block:'center'});feedbackRef.current?.focus({preventScroll:true});}},[error,message]);
  const my=pool.filter(p=>p.claimed_by===userId&&p.status==='CLAIMED');
- const label=(p:ClaimRow)=>`${projects.find(x=>x.id===p.project_id)?.name??'Project'} / ${accounts.find(x=>x.id===p.account_id)?.name??'Work account'}`;
  async function run(path:string,body:Record<string,unknown>,success:string){
   if(busy)return;setBusy(true);setPendingClaim(path==='claims/claim'?String(body.id):null);setError('');setMessage('');
   try{await mutate(path,body);setMessage(success);setAction(null);if(path==='claims/pool'&&body.action==='add')setInputs([{id:'',duration:'0:00:00',subtitles:false}]);}

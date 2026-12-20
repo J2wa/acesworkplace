@@ -341,3 +341,13 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
   .overview-filters:not([data-period=custom]) .date-range {display:none}
   .overview-filters .filter-button {grid-row:1;grid-column:2}
 }
+
+/* Grouped More popover labels & compact spacing for 7 primary nav items */
+.popover-section-label{font-size:10px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--subtle);padding:8px 11px 4px}
+@media(max-width:1360px){
+  .header-nav-pill>button,.header-more-btn{padding:7px 10px;font-size:12.5px}
+  .app-header__inner{padding:0 20px;gap:10px}
+}
+@media(max-width:1180px){
+  .header-nav-pill>button,.header-more-btn{padding:6px 8px;font-size:12px}
+}

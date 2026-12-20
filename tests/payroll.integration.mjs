@@ -49,7 +49,7 @@ const pieceBody={...taskBody,project_id:taskProject,account_id:taskAccount,date:
 const piece=(await req('tasks',pieceBody,a)).j.id;await req('tasks',{...pieceBody,id:piece,version:1,status:'APPROVED'},admin);
 const running=(await req('tasks',{...taskBody,date:'2026-11-01',minutes:0,video_id:'RUNNING'},a)).j.id;await req('timer',{action:'start',project_id:project,task_id:running},a);
 // Standalone approved project time is also paid and locked, with its own invoice line.
-const standalone=(await req('time',{project_id:project,start_ms:midnight('2026-10-22')+14400000,end_ms:midnight('2026-10-22')+18000000},a)).j.id;
+await req('time',{project_id:project,start_ms:midnight('2026-10-22')+14400000,end_ms:midnight('2026-10-22')+18000000},a);
 await req('timesheets',{week_start:'2026-10-19',action:'submit'},a);await req('timesheets',{week_start:'2026-10-19',user_id:alice,action:'approve'},admin);
 const filters={from:'2026-10-01',to:'2026-11-30',employee:'',project:'',account:'',status:''};
 await req('payroll/preview',{filters},a,403);await req('payroll/preview',{filters},'',401);
