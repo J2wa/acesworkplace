@@ -62,8 +62,9 @@ export function Production({
   refresh,
   open,
   quality,
+  hideSubmissions = false,
   user,
-}: Props & { open: (kind: string, label?: string) => void; quality: boolean; user: string }) {
+}: Props & { open: (kind: string, label?: string) => void; quality: boolean; hideSubmissions?: boolean; user: string }) {
   const [board, setBoard] = useState(true),
     [selected, setSelected] = useState<string[]>([]),
     [item, setItem] = useState<Row | null>(null),
@@ -412,6 +413,7 @@ export function Production({
         </article>
       )}
 
+      {(!hideSubmissions || quality) && (
       <article className="z-card">
         <div className="z-card-head z-card-head--row">
           <div className="z-head-inline">
@@ -673,6 +675,7 @@ export function Production({
           </details>
         )}
       </article>
+      )}
     </>
   );
 }

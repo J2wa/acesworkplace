@@ -42,24 +42,27 @@ export async function transaction<T>(write: boolean, fn: (tx: Transaction) => Pr
 export async function context(tx: Transaction, u: Actor, p: string) {
   const rows = async (sql: string, ...args: unknown[]) => (await tx.execute(stmt(sql, ...args))).rows;
   const first = async (sql: string, ...args: unknown[]) => (await rows(sql, ...args))[0];
-  guard(await first('SELECT 1 FROM users WHERE active=1 AND id=? AND role=?', u.id, u.role));
   const admin = u.role === 'ADMIN';
-  const member = p
-    ? await first(
-        `SELECT a.user_id,r.role,r.can_approve FROM project_assignments a LEFT JOIN wz_roles r USING(project_id,user_id) WHERE a.user_id=? AND a.project_id=?`,
-        u.id,
-        p,
-      )
-    : null;
-  if (p)
-    guard(
-      (admin || member) &&
-        (await first(
-          "SELECT 1 FROM projects WHERE id=? AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?)",
-          p,
-          p,
-        )),
-    );
+  const batch = await tx.batch([
+    stmt('SELECT 1 FROM users WHERE active=1 AND id=? AND role=?', u.id, u.role),
+    ...(p
+      ? [
+          stmt(
+            `SELECT a.user_id,r.role,r.can_approve FROM project_assignments a LEFT JOIN wz_roles r USING(project_id,user_id) WHERE a.user_id=? AND a.project_id=?`,
+            u.id,
+            p,
+          ),
+          stmt(
+            "SELECT 1 FROM projects WHERE id=? AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?)",
+            p,
+            p,
+          ),
+        ]
+      : []),
+  ]);
+  guard(batch[0].rows[0]);
+  const member = p ? batch[1].rows[0] : null;
+  if (p) guard((admin || member) && batch[2].rows[0]);
   const manage = admin || member?.role === 'Manager';
   const lead = manage || member?.role === 'Lead';
   const review = manage || member?.role === 'QA';

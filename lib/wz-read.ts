@@ -7,7 +7,7 @@ import { stmt } from './auth';
 const visible = `NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=scope) AND (scope='' OR ? OR scope IN (SELECT project_id FROM project_assignments WHERE user_id=?))`;
 const active = `publish<=? AND (expires IS NULL OR expires>?) AND NOT EXISTS(SELECT 1 FROM wz_posts newer WHERE newer.family=n.family AND newer.revision>n.revision AND newer.publish<=?)`;
 export async function readZone(c: Context, url: URL) {
-  const { tx, p, u, admin, manage, lead, review, approve, rows, first } = c;
+  const { tx, p, u, admin, manage, lead, review, approve } = c;
   const { view, page, from, to } = z
     .object({
       view: z.string().max(50).default('Home'),
@@ -16,12 +16,25 @@ export async function readZone(c: Context, url: URL) {
       to: date.default(day()),
     })
     .parse(Object.fromEntries(url.searchParams));
+  if (view === 'Directory' || view === 'Executive') {
+    guard(view === 'Directory' || admin);
+  }
+  if (view === 'reports' || view === 'Executive') {
+    guard((p && lead) || (!p && admin));
+    guard(
+      from && to && from <= to && midnight(to) - midnight(from) <= 366 * 86400000,
+      'Choose up to one year.',
+      400,
+    );
+  }
   const now = Date.now(),
     scope = [+admin, u.id],
     branch = p ? [p] : scope;
-  const [projects, space, posts, settings, inbox, jobs, recent] = (
-    await tx.batch([
-      stmt(
+
+  const queries: { key: string; s: ReturnType<typeof stmt> }[] = [
+    {
+      key: 'projects',
+      s: stmt(
         `SELECT p.id,p.name,p.description,p.status,p.color,p.pay_basis,p.hourly_target,t.target,
  json_extract(s.data,'$.category') category,json_extract(s.data,'$.status') phase,json_extract(s.data,'$.cover') cover,json_extract(s.data,'$.icon') icon,json_extract(s.data,'$.start') start,json_extract(s.data,'$.due') due,
  (SELECT count(*) FROM project_assignments a WHERE a.project_id=p.id) size,
@@ -38,8 +51,11 @@ export async function readZone(c: Context, url: URL) {
         now,
         ...scope,
       ),
-      stmt('SELECT data,version FROM wz_spaces WHERE scope=?', p),
-      stmt(
+    },
+    { key: 'space', s: stmt('SELECT data,version FROM wz_spaces WHERE scope=?', p) },
+    {
+      key: 'posts',
+      s: stmt(
         `SELECT n.*,r.seen,r.ack,f.filename,(SELECT count(*) FROM wz_receipts WHERE post_id=n.id AND ack IS NOT NULL) acknowledged,
  (SELECT count(*) FROM wz_receipts WHERE post_id=n.id) readers FROM wz_posts n LEFT JOIN wz_receipts r ON r.post_id=n.id AND r.user_id=? LEFT JOIN wz_files f ON f.post_id=n.id
  WHERE ${p ? 'n.scope=?' : visible} AND ${active} ORDER BY (required=1 AND r.ack IS NULL) DESC,pinned DESC,publish DESC LIMIT 300`,
@@ -49,14 +65,20 @@ export async function readZone(c: Context, url: URL) {
         now,
         now,
       ),
-      stmt('SELECT * FROM wz_preferences WHERE user_id=?', u.id),
-      stmt(
-        `SELECT * FROM wz_alerts WHERE recipient=? AND ${visible} UNION ALL SELECT NULL,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? ORDER BY created DESC LIMIT 150`,
+    },
+    { key: 'settings', s: stmt('SELECT * FROM wz_preferences WHERE user_id=?', u.id) },
+    {
+      key: 'inbox',
+      s: stmt(
+        `SELECT * FROM wz_alerts WHERE recipient=? AND ${visible} UNION ALL SELECT NULL,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=id) ORDER BY created DESC LIMIT 150`,
         u.id,
         ...scope,
         u.id,
       ),
-      stmt(
+    },
+    {
+      key: 'jobs',
+      s: stmt(
         `SELECT j.*,u.name owner_name,t.id task,t.status,t.version task_version,CASE WHEN t.status='APPROVED' THEN CASE WHEN j.stage='Completed' THEN 'Completed' ELSE 'Approved' END WHEN t.status='RETURNED' THEN 'Revision Required' WHEN t.status='FAILED' THEN 'Failed' WHEN t.status='PENDING' THEN CASE WHEN j.stage='QA Review' THEN 'QA Review' ELSE 'Submitted' END ELSE j.stage END current
  FROM wz_jobs j LEFT JOIN users u ON u.id=j.owner LEFT JOIN task_entries t ON t.id=(SELECT x.id FROM task_entries x WHERE x.project_id=j.project_id AND x.user_id=j.owner AND x.video_id=j.label ORDER BY created_at DESC LIMIT 1)
  WHERE ${p ? 'j.project_id=?' : 'j.project_id IN (SELECT project_id FROM project_assignments WHERE user_id=?)'} AND (? OR j.owner=? OR (j.owner IS NULL AND ?)) ORDER BY j.due='',j.due,j.created DESC LIMIT 101 OFFSET ?`,
@@ -66,14 +88,165 @@ export async function readZone(c: Context, url: URL) {
         +!!p,
         page * 100,
       ),
-      stmt(
+    },
+    {
+      key: 'recent',
+      s: stmt(
         `SELECT t.id,t.video_id,t.status,t.date,t.project_id,t.updated_at FROM task_entries t WHERE t.user_id=? AND (?='' OR t.project_id=?) ORDER BY updated_at DESC LIMIT 10`,
         u.id,
         p,
         p,
       ),
-    ])
-  ).map((r) => r.rows);
+    },
+  ];
+
+  if (view === 'Home') {
+    queries.push({
+      key: 'personal',
+      s: stmt(
+        "SELECT count(*) submitted,coalesce(sum(status='PENDING'),0) pending,coalesce(sum(status='RETURNED'),0) revised,coalesce(sum(status='APPROVED'),0) approved FROM task_entries WHERE user_id=?",
+        u.id,
+      ),
+    });
+  }
+  if (manage && ['resources', 'announcements', 'Resources', 'Calendar', 'Home'].includes(view)) {
+    queries.push(
+      {
+        key: 'history',
+        s: stmt(
+          'SELECT id,family,title,kind,revision,publish,expires,change_note,body,link FROM wz_posts WHERE scope=? ORDER BY publish DESC LIMIT 200',
+          p,
+        ),
+      },
+      {
+        key: 'receipts',
+        s: stmt(
+          'SELECT n.title,n.revision,u.name,r.seen,r.ack FROM wz_receipts r JOIN wz_posts n ON n.id=r.post_id JOIN users u ON u.id=r.user_id WHERE n.scope=? ORDER BY r.seen DESC LIMIT 500',
+          p,
+        ),
+      },
+    );
+  }
+  if (p) {
+    queries.push({
+      key: 'team',
+      s: stmt(
+        `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}s.photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
+        p,
+      ),
+    });
+    if (manage && view === 'team') {
+      queries.push({
+        key: 'candidates',
+        s: stmt("SELECT id,name FROM users WHERE role='EMPLOYEE' AND active=1 ORDER BY name"),
+      });
+    }
+    if (manage && view === 'settings') {
+      queries.push({
+        key: 'accounts',
+        s: stmt(
+          `SELECT a.id,a.name,a.active,a.sheet_tab,group_concat(m.user_id,'|') members FROM accounts a LEFT JOIN account_assignments m ON a.id=m.account_id WHERE a.project_id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id) GROUP BY a.id`,
+          p,
+        ),
+      });
+    }
+    if (view === 'quality' || view === 'tasks') {
+      queries.push(
+        {
+          key: 'queue',
+          s: stmt(
+            `SELECT t.id,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,u.name,a.name account,route.reviewer assigned_qa,fields.details,
+ r.score,r.category,r.feedback,r.decision FROM task_entries t JOIN users u ON u.id=t.user_id JOIN accounts a ON a.id=t.account_id LEFT JOIN wz_routing route ON route.task_id=t.id LEFT JOIN wz_task_fields fields ON fields.task_id=t.id LEFT JOIN wz_reviews r ON r.id=(SELECT id FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1)
+ WHERE t.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY t.status='PENDING' DESC,t.updated_at DESC LIMIT 101 OFFSET ?`,
+            p,
+            +(review || lead),
+            u.id,
+            +lead,
+            u.id,
+            u.id,
+            page * 100,
+          ),
+        },
+        {
+          key: 'reviews',
+          s: stmt(
+            `SELECT t.video_id,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer LEFT JOIN wz_routing route ON route.task_id=r.task_id WHERE r.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY r.created DESC LIMIT 100`,
+            p,
+            +(review || lead),
+            u.id,
+            +lead,
+            u.id,
+            u.id,
+          ),
+        },
+      );
+    }
+  }
+  if (view === 'Directory' || view === 'Executive') {
+    queries.push({
+      key: 'people',
+      s: stmt(
+        `SELECT u.id,u.name,s.department,s.position,s.photo${
+          admin
+            ? `,s.code,s.start,s.skills,s.languages,s.employment,s.availability,u.active,u.email,u.role,u.password_hash IS NULL pending,
+ (SELECT group_concat(p.name||' · '||coalesce(r.role,'Contributor')) FROM project_assignments a JOIN projects p ON p.id=a.project_id LEFT JOIN wz_roles r USING(project_id,user_id) WHERE a.user_id=u.id) projects,
+ (SELECT group_concat(distinct training) FROM wz_roles WHERE user_id=u.id) training,(SELECT group_concat(distinct lead) FROM wz_roles WHERE user_id=u.id) lead,
+ (SELECT count(*) FROM task_entries WHERE user_id=u.id AND status='APPROVED') approved,
+ (SELECT count(*) FROM contract_templates t WHERE NOT EXISTS(SELECT 1 FROM contract_assignments a JOIN contract_signatures cs ON cs.assignment_id=a.id WHERE a.template_id=t.id AND a.user_id=u.id)) unsigned`
+            : ''
+        }
+ FROM users u LEFT JOIN wz_staff s ON s.user_id=u.id WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id) AND (? OR u.active=1) ORDER BY u.name`,
+        +admin,
+      ),
+    });
+  }
+  if (view === 'reports' || view === 'Executive') {
+    const where = p ? ' AND t.project_id=?' : '',
+      args = p ? [p] : [];
+    queries.push({
+      key: 'production',
+      s: stmt(
+        `WITH facts AS (
+ SELECT t.project_id,t.user_id,t.date,1 submitted,t.status='APPROVED' approved,t.status='PENDING' pending,t.status='FAILED' failed,t.status='RETURNED' revised,
+ EXISTS(SELECT 1 FROM payment_tasks WHERE task_id=t.id AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=invoice_id) UNION ALL SELECT 1 FROM payment_times WHERE time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=invoice_id)) paid,0 hours,0 assigned,0 overdue,
+ (SELECT score FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1) score
+ FROM task_entries t WHERE t.date BETWEEN ? AND ? ${where}
+ UNION ALL SELECT t.project_id,t.user_id,date(t.start_ms/1000,'unixepoch','+8 hours'),0,0,0,0,0,0,(t.end_ms-t.start_ms)/3600000.0,0,0,NULL FROM time_entries t WHERE t.end_ms IS NOT NULL AND t.start_ms>=? AND t.start_ms<? ${where}
+ UNION ALL SELECT t.project_id,t.owner,date(t.created/1000,'unixepoch','+8 hours'),0,0,0,0,0,0,0,1,t.due<>'' AND t.due<? AND t.stage<>'Completed' AND NOT EXISTS(SELECT 1 FROM task_entries x WHERE x.project_id=t.project_id AND x.user_id=t.owner AND x.video_id=t.label AND x.status='APPROVED'),NULL FROM wz_jobs t WHERE t.created>=? AND t.created<? ${where})
+ SELECT project_id,user_id,date,u.name,sum(submitted) submitted,sum(approved) approved,sum(pending) pending,sum(failed) failed,sum(revised) revised,sum(paid) paid,sum(hours) hours,sum(assigned) assigned,sum(overdue) overdue,sum(score) points,count(score) scored FROM facts LEFT JOIN users u ON u.id=user_id GROUP BY project_id,user_id,date`,
+        from,
+        to,
+        ...args,
+        midnight(from),
+        midnight(to) + 86400000,
+        ...args,
+        day(),
+        midnight(from),
+        midnight(to) + 86400000,
+        ...args,
+      ),
+    });
+  }
+  if (manage && ['Bulk', 'settings'].includes(view)) {
+    queries.push({
+      key: 'runs',
+      s: stmt(
+        `SELECT run,max(created) created,count(*) processed,sum(outcome='created') added,count(reversed) reversed FROM wz_imports WHERE scope=? AND actor=? GROUP BY run ORDER BY created DESC LIMIT 50`,
+        p,
+        u.id,
+      ),
+    });
+  }
+  if (admin && view === 'settings') {
+    queries.push({ key: 'templates', s: stmt('SELECT * FROM wz_templates') });
+  }
+
+  const batchRows = await tx.batch(queries.map((q) => q.s));
+  const map = Object.fromEntries(queries.map((q, i) => [q.key, batchRows[i].rows])) as Record<
+    string,
+    typeof batchRows[number]['rows']
+  >;
+  const { projects, space, posts, settings, inbox, jobs, recent } = map;
   const config = JSON.parse(String(space[0]?.data || '{}'));
   if (!manage) {
     delete config.client;
@@ -139,114 +312,19 @@ export async function readZone(c: Context, url: URL) {
     approve,
     admin,
   };
-  if (view === 'Home') {
-    result.personal = await first(
-      "SELECT count(*) submitted,coalesce(sum(status='PENDING'),0) pending,coalesce(sum(status='RETURNED'),0) revised,coalesce(sum(status='APPROVED'),0) approved FROM task_entries WHERE user_id=?",
-      u.id,
-    );
-  }
-  if (manage && ['resources', 'announcements', 'Resources', 'Calendar', 'Home'].includes(view)) {
-    result.history = await rows(
-      'SELECT id,family,title,kind,revision,publish,expires,change_note,body,link FROM wz_posts WHERE scope=? ORDER BY publish DESC LIMIT 200',
-      p,
-    );
-    result.receipts = await rows(
-      'SELECT n.title,n.revision,u.name,r.seen,r.ack FROM wz_receipts r JOIN wz_posts n ON n.id=r.post_id JOIN users u ON u.id=r.user_id WHERE n.scope=? ORDER BY r.seen DESC LIMIT 500',
-      p,
-    );
-  }
-  if (p) {
-    result.team = await rows(
-      `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}s.photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
-      p,
-    );
-    if (manage && view === 'team')
-      result.candidates = await rows(
-        "SELECT id,name FROM users WHERE role='EMPLOYEE' AND active=1 ORDER BY name",
-      );
-    if (manage && view === 'settings')
-      result.accounts = await rows(
-        `SELECT a.id,a.name,a.active,a.sheet_tab,group_concat(m.user_id,'|') members FROM accounts a LEFT JOIN account_assignments m ON a.id=m.account_id WHERE a.project_id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id) GROUP BY a.id`,
-        p,
-      );
-    if (view === 'quality' || view === 'tasks') {
-      result.queue = await rows(
-        `SELECT t.id,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,u.name,a.name account,route.reviewer assigned_qa,fields.details,
- r.score,r.category,r.feedback,r.decision FROM task_entries t JOIN users u ON u.id=t.user_id JOIN accounts a ON a.id=t.account_id LEFT JOIN wz_routing route ON route.task_id=t.id LEFT JOIN wz_task_fields fields ON fields.task_id=t.id LEFT JOIN wz_reviews r ON r.id=(SELECT id FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1)
- WHERE t.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY t.status='PENDING' DESC,t.updated_at DESC LIMIT 101 OFFSET ?`,
-        p,
-        +(review || lead),
-        u.id,
-        +lead,
-        u.id,
-        u.id,
-        page * 100,
-      );
-      result.reviews = await rows(
-        `SELECT t.video_id,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer LEFT JOIN wz_routing route ON route.task_id=t.id WHERE r.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY r.created DESC LIMIT 100`,
-        p,
-        +(review || lead),
-        u.id,
-        +lead,
-        u.id,
-        u.id,
-      );
-    }
-  }
-  if (view === 'Directory' || view === 'Executive') {
-    guard(view === 'Directory' || admin);
-    result.people = await rows(
-      `SELECT u.id,u.name,s.department,s.position,s.photo${
-        admin
-          ? `,s.code,s.start,s.skills,s.languages,s.employment,s.availability,u.active,u.email,u.role,u.password_hash IS NULL pending,
- (SELECT group_concat(p.name||' · '||coalesce(r.role,'Contributor')) FROM project_assignments a JOIN projects p ON p.id=a.project_id LEFT JOIN wz_roles r USING(project_id,user_id) WHERE a.user_id=u.id) projects,
- (SELECT group_concat(distinct training) FROM wz_roles WHERE user_id=u.id) training,(SELECT group_concat(distinct lead) FROM wz_roles WHERE user_id=u.id) lead,
- (SELECT count(*) FROM task_entries WHERE user_id=u.id AND status='APPROVED') approved,
- (SELECT count(*) FROM contract_templates t WHERE NOT EXISTS(SELECT 1 FROM contract_assignments a JOIN contract_signatures cs ON cs.assignment_id=a.id WHERE a.template_id=t.id AND a.user_id=u.id)) unsigned`
-          : ''
-      }
- FROM users u LEFT JOIN wz_staff s ON s.user_id=u.id WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id) AND (? OR u.active=1) ORDER BY u.name`,
-      +admin,
-    );
-  }
-  if (view === 'reports' || view === 'Executive') {
-    guard((p && lead) || (!p && admin));
-    guard(
-      from && to && from <= to && midnight(to) - midnight(from) <= 366 * 86400000,
-      'Choose up to one year.',
-      400,
-    );
-    const where = p ? ' AND t.project_id=?' : '',
-      args = p ? [p] : [];
-    result.production = await rows(
-      `WITH facts AS (
- SELECT t.project_id,t.user_id,t.date,1 submitted,t.status='APPROVED' approved,t.status='PENDING' pending,t.status='FAILED' failed,t.status='RETURNED' revised,
- EXISTS(SELECT 1 FROM payment_tasks WHERE task_id=t.id UNION ALL SELECT 1 FROM payment_times WHERE time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) paid,0 hours,0 assigned,0 overdue,
- (SELECT score FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1) score
- FROM task_entries t WHERE t.date BETWEEN ? AND ? ${where}
- UNION ALL SELECT t.project_id,t.user_id,date(t.start_ms/1000,'unixepoch','+8 hours'),0,0,0,0,0,0,(t.end_ms-t.start_ms)/3600000.0,0,0,NULL FROM time_entries t WHERE t.end_ms IS NOT NULL AND t.start_ms>=? AND t.start_ms<? ${where}
- UNION ALL SELECT t.project_id,t.owner,date(t.created/1000,'unixepoch','+8 hours'),0,0,0,0,0,0,0,1,t.due<>'' AND t.due<? AND t.stage<>'Completed' AND NOT EXISTS(SELECT 1 FROM task_entries x WHERE x.project_id=t.project_id AND x.user_id=t.owner AND x.video_id=t.label AND x.status='APPROVED'),NULL FROM wz_jobs t WHERE t.created>=? AND t.created<? ${where})
- SELECT project_id,user_id,date,u.name,sum(submitted) submitted,sum(approved) approved,sum(pending) pending,sum(failed) failed,sum(revised) revised,sum(paid) paid,sum(hours) hours,sum(assigned) assigned,sum(overdue) overdue,sum(score) points,count(score) scored FROM facts LEFT JOIN users u ON u.id=user_id GROUP BY project_id,user_id,date`,
-      from,
-      to,
-      ...args,
-      midnight(from),
-      midnight(to) + 86400000,
-      ...args,
-      day(),
-      midnight(from),
-      midnight(to) + 86400000,
-      ...args,
-    );
-  }
-  if (manage && ['Bulk', 'settings'].includes(view))
-    result.runs = await rows(
-      `SELECT run,max(created) created,count(*) processed,sum(outcome='created') added,count(reversed) reversed FROM wz_imports WHERE scope=? AND actor=? GROUP BY run ORDER BY created DESC LIMIT 50`,
-      p,
-      u.id,
-    );
-  if (admin && view === 'settings')
-    result.templates = (await rows('SELECT * FROM wz_templates')).map((t) => ({
+  if (map.personal) result.personal = map.personal[0];
+  if (map.history) result.history = map.history;
+  if (map.receipts) result.receipts = map.receipts;
+  if (map.team) result.team = map.team;
+  if (map.candidates) result.candidates = map.candidates;
+  if (map.accounts) result.accounts = map.accounts;
+  if (map.queue) result.queue = map.queue;
+  if (map.reviews) result.reviews = map.reviews;
+  if (map.people) result.people = map.people;
+  if (map.production) result.production = map.production;
+  if (map.runs) result.runs = map.runs;
+  if (map.templates)
+    result.templates = map.templates.map((t) => ({
       ...t,
       config: JSON.parse(String(t.config)),
     }));

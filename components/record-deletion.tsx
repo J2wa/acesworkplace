@@ -10,7 +10,7 @@ export default function RecordDeletion({ entity, id, label, deleted, onReload, o
     const [busy,setBusy] = useState(false), [error,setError] = useState('');
     const [open,setOpen] = useState(false);
     const close = useCallback(()=>setOpen(false),[]);
-    const explanation = entity === 'accounts' ? 'This work account will be hidden and unavailable for new tasks. Existing tasks, assignments, tracker links and payment history will remain. You can restore it later.' : entity === 'invoices' ? 'The payment stays recorded. Paid totals and locked work will not change.' : entity === 'users' ? 'This employee will lose access. Their work and payment history will remain.' : 'This project will be hidden and closed to new work. Existing logs and payments will remain.';
+    const explanation = entity === 'accounts' ? 'This work account will be hidden and unavailable for new tasks. Existing tasks, assignments, tracker links and payment history will remain. You can restore it later.' : entity === 'invoices' ? 'This invoice will be hidden and excluded from overall paid totals, earnings counts, and profit reports. Included work stays locked until you restore the invoice.' : entity === 'users' ? 'This employee will lose access. Their work and payment history will remain.' : 'This project will be hidden and closed to new work. Existing logs and payments will remain.';
     async function change() {
         setBusy(true); setError('');
         try {

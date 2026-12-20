@@ -60,6 +60,12 @@ import {
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
 import Importer from './importer';
+import ProjectTaskManager from '../project-task-manager';
+
+const zoneCache = new Map<string, Row>();
+export function clearZoneCache() {
+  zoneCache.clear();
+}
 
 export const zonePages = [
   'Home',
@@ -804,6 +810,9 @@ export default function Zone({
   onUnread,
   onFinance,
   finance,
+  now,
+  onEditTask,
+  onExportProject,
 }: Nav & {
   onFinance: (v: { from: string; to: string }) => void;
   finance: { from: string; to: string };
@@ -813,19 +822,26 @@ export default function Zone({
   open: (type: string, label?: string) => void;
   reload: () => Promise<void>;
   onUnread: (x: number) => void;
+  now: number;
+  onEditTask: (task: Row) => void;
+  onExportProject: (projectId: string) => void;
 }) {
-  const [result, setResult] = useState<Row | null>(null),
-    [error, setError] = useState(''),
-    [notice, setNotice] = useState(''),
-    [busy, setBusy] = useState(false),
-    [index, setIndex] = useState(0),
+  const [index, setIndex] = useState(0),
     [version, setVersion] = useState(0),
     [from, setFrom] = useState(page === 'Executive' ? finance.from : addDays(day(), -29)),
     [to, setTo] = useState(page === 'Executive' ? finance.to : day());
   const view = p ? tab : page;
   const url =
     '/api/zone?' + new URLSearchParams({ project: p, view, page: String(index), from, to });
-  const refresh = useCallback(() => setVersion((n) => n + 1), []);
+  const cacheKey = `${data.user.id}:${url}`;
+  const [result, setResult] = useState<Row | null>(() => zoneCache.get(cacheKey) ?? null),
+    [error, setError] = useState(''),
+    [notice, setNotice] = useState(''),
+    [busy, setBusy] = useState(false);
+  const refresh = useCallback(() => {
+    zoneCache.clear();
+    setVersion((n) => n + 1);
+  }, []);
   useEffect(() => {
     let cancelled = false,
       loading = false;
@@ -837,9 +853,11 @@ export default function Zone({
         const d = await response.json();
         if (cancelled) return;
         if (!response.ok) {
+          zoneCache.delete(cacheKey);
           setResult(null);
           throw Error(d.error || 'Unable to load');
         }
+        zoneCache.set(cacheKey, d);
         setResult(d);
         setError('');
         onUnread(d.notices.filter((n: Row) => n.created > d.seen).length);
@@ -859,7 +877,7 @@ export default function Zone({
       clearInterval(timer);
       window.removeEventListener('focus', read);
     };
-  }, [url, version, onUnread]);
+  }, [url, cacheKey, version, onUnread]);
 
   async function save(action: string, payload: Row, scope = p) {
     setBusy(true);
@@ -1541,27 +1559,47 @@ export default function Zone({
                       {...props}
                       open={open}
                       quality={view === 'quality'}
+                      hideSubmissions={view === 'tasks'}
                       user={data.user.id}
                     />
-                    <div className="z-table-foot">
-                      <span className="z-table-count">Batch page {index + 1}</span>
-                      <div className="z-pager">
-                        <button
-                          type="button"
-                          disabled={!index}
-                          onClick={() => setIndex(index - 1)}
-                        >
-                          Previous
-                        </button>
-                        <button
-                          type="button"
-                          disabled={d.jobs.length <= 100 && d.queue?.length <= 100}
-                          onClick={() => setIndex(index + 1)}
-                        >
-                          Next
-                        </button>
+                    {view === 'tasks' && (
+                      <ProjectTaskManager
+                        projectId={p}
+                        data={data}
+                        isAdmin={d.admin}
+                        now={now}
+                        onLogTask={() => open('task')}
+                        onMassUpload={() => open('bulk-task')}
+                        onExport={() => onExportProject(p)}
+                        onEditTask={onEditTask}
+                        onChanged={async () => {
+                          zoneCache.clear();
+                          refresh();
+                          await reload();
+                        }}
+                      />
+                    )}
+                    {view === 'quality' && (
+                      <div className="z-table-foot">
+                        <span className="z-table-count">Batch page {index + 1}</span>
+                        <div className="z-pager">
+                          <button
+                            type="button"
+                            disabled={!index}
+                            onClick={() => setIndex(index - 1)}
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            disabled={d.jobs.length <= 100 && d.queue?.length <= 100}
+                            onClick={() => setIndex(index + 1)}
+                          >
+                            Next
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </>
                 )}
                 {view === 'reports' && reports}
