@@ -8,14 +8,14 @@ import {reserved} from './wz-owner.mjs';
 import { payoutProfile, paymentProof } from './payment-details';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
-import {returnTask} from './return-task';
+import {returnTask,returnTasks} from './return-task';
 import {snapshot, taskPage, employeeTaskArchive} from './workspace';
 import {passwordHashInfo, needsPasswordUpgrade} from './passwords.mjs';
 import {throttleLogin} from './login-security';
 import {accountCredentials} from './account-credentials';
 import {claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
-import { deleteTasks, editTask, failTask } from './task-mutations';
+import { deleteTasks, editTask, failTask, failTasks } from './task-mutations';
 import {recordPresence,presenceList} from './presence';
 import { ensureWorkAccountDeletion, changeWorkAccountDeletion } from './work-account-deletion';
 import { ensureProjectLinks, projectLinkFields, resolveProjectLinks } from './project-links';
@@ -257,10 +257,16 @@ export async function handle(req: Request) {
             if(path==='claims/admin')return json(await changeClaim(u,body,'admin'));
         }
         if (path === 'tasks/return' && method === 'POST') return json(await returnTask(u,await req.json()));
+        if (path === 'tasks/bulk-return' && method === 'POST') return json(await returnTasks(u,await req.json()));
         if (path === 'tasks/fail' && method === 'POST') {
             admin(u);
             const input = z.object({id:uid,version:z.number().int().positive(),reason:z.string().trim().max(2000).default('')}).strict().parse(await req.json());
             return json(await failTask(u,input));
+        }
+        if (path === 'tasks/bulk-fail' && method === 'POST') {
+            admin(u);
+            const input = z.object({tasks:z.array(z.object({id:uid,version:z.number().int().positive()}).strict()).min(1).max(100),reason:z.string().trim().max(2000).default('')}).strict().parse(await req.json());
+            return json(await failTasks(u,input));
         }
         if (path === 'tasks' && method === 'POST') {
             const body=await req.json();
