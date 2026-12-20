@@ -303,3 +303,41 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
  .bento-history .search-box input{width:100%}
  .queue-list{max-height:380px}
 }
+
+/* Retain the original overview layout at full width and adapt to the optional side panel. */
+.bento-card {border-radius:21px}
+.bento-profile.is-admin {background:repeating-radial-gradient(ellipse at 125% 150%,transparent 0 27px,#ffffff0e 28px 29px),linear-gradient(150deg,#082d83,#1247b8 62%,#2563e6)}
+.bento-profile__top .role-pill {white-space:nowrap}
+.hours-col:not(.is-today) .hours-col__bar:not(.is-zero){background:color-mix(in srgb,var(--accent) 42%,var(--surface))}
+.hours-col .hours-col__track:hover .hours-col__bar:not(.is-zero){background:var(--accent)}
+.hours-col__bar {width:clamp(12px,1.24vw,19px);border-radius:6px}
+.hours-col__bar.is-zero {box-shadow:none;background:var(--line)}
+.bento-eyebrow,.overview-hero .eyebrow {color:var(--muted)}
+.bento-card .bento-earnings__amount {font-size:clamp(24px,2.2vw,34px);overflow-wrap:anywhere}
+.overview-hero__title {flex:1 1 390px}
+.overview-hero .heading-actions {flex-wrap:wrap}
+.overview-summary__totals {font-variant-numeric:tabular-nums}
+@media(min-width:1025px) and (max-width:1320px) {
+  .bento-card:not(.bento-history) {padding:18px 16px}
+  .z-open .bento-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .z-open .bento-earnings {grid-column:1;grid-row:2}
+  .z-open .bento-details {grid-column:2;grid-row:2}
+  .z-open .bento-queue {grid-column:1/-1;grid-row:3}
+  .z-open .bento-history {grid-column:1/-1;grid-row:4}
+}
+@media(max-width:640px){
+  .overview-hero__title {flex-basis:100%}
+  .overview-hero .heading-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .overview-hero .heading-actions .button {padding-inline:8px;font-size:13px}
+  .role-employee .overview-hero .heading-actions .button.primary {grid-column:1/-1}
+  .overview-hero {gap:16px}
+  .overview-bento-root .overview-filters {gap:8px}
+}
+@media(max-width:640px){
+  .overview-bento-root .overview-filters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .overview-bento-root .overview-filters > select,
+  .overview-bento-root .overview-filters > button {min-width:0;width:100%;max-width:100%;margin:0}
+  .overview-filters .date-range,.role-employee .overview-filters select[aria-label="Filter by project"] {grid-column:1/-1}
+  .overview-filters:not([data-period=custom]) .date-range {display:none}
+  .overview-filters .filter-button {grid-row:1;grid-column:2}
+}
