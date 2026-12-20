@@ -197,7 +197,7 @@ export function Stats({ values }: { values: Row }) {
 export const path = (p: string, tab = 'overview') =>
   '/projects/' + encodeURIComponent(p) + (tab === 'overview' ? '' : '/' + tab);
 export function jump(page: string) {
-  return page === 'Home' ? '/' : page === 'Projects' ? '/projects' : '/work/' + encodeURIComponent(page);
+  return page === 'Overview' ? '/' : page === 'Projects' ? '/projects' : '/work/' + encodeURIComponent(page);
 }
 export const phase = (x: Row) =>
   x.status === 'archived' ? 'Archived' : x.phase === 'Archived' ? 'Active' : x.phase || 'Active';

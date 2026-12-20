@@ -377,7 +377,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
       </div>
 
       {/* Filter Bar */}
-      <div className="filter-row overview-filters">
+      <div className="filter-row overview-filters" data-period={period}>
         <select aria-label="Date period" value={period} onChange={e => applyPeriod(e.target.value)}>
           <option value="today">Today</option>
           <option value="week">This week</option>
@@ -532,7 +532,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
             <AvatarCircle name={user.name} size="lg" />
             <span className={'role-pill ' + (isAdmin ? 'is-admin' : 'is-employee')}>
               {isAdmin ? <ShieldCheck size={13} /> : <Check size={13} />}
-              {isAdmin ? 'Admin Console' : 'Annotator'}
+              {data.super_admin ? 'Super admin' : isAdmin ? 'Admin Console' : 'Annotator'}
             </span>
           </div>
 
@@ -597,7 +597,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
           <div className="bento-profile__identity">
             <h2>{user.name}</h2>
-            <p>{isAdmin ? `Workspace administrator · ${activeMembers.length} active members` : user.email}</p>
+            <p>{isAdmin ? `${data.super_admin ? 'Super administrator' : 'Workspace administrator'} · ${activeMembers.length} active members` : user.email}</p>
           </div>
         </article>
 

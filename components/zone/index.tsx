@@ -1,6 +1,20 @@
 'use client';
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { Bell, ArrowUpRight, Search, Layers, Plus, CalendarDays } from 'lucide-react';
+import {
+  Bell,
+  ArrowUpRight,
+  Search,
+  Layers,
+  Plus,
+  CalendarDays,
+  Users,
+  UserRound,
+  List,
+  LayoutGrid,
+  Megaphone,
+  ArrowRight,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { day, addDays } from '@/lib/core.mjs';
 import { widgets, modules, topics } from '@/lib/wz-common';
 import { api, path, jump, Stats, Table, phase, progress, format, toggle, type Row } from './shared';
@@ -21,12 +35,62 @@ export const zonePages = [
 export function locationPage() {
   const [, base, id, tab] = location.pathname.split('/').map(decodeURIComponent);
   return {
-    page: base === 'projects' ? 'Projects' : base === 'work' ? id : 'Home',
+    page: base === 'projects' ? 'Projects' : base === 'work' ? id : 'Overview',
     p: base === 'projects' ? id || '' : '',
     tab: tab || 'overview',
   };
 }
 type Nav = { data: Row; go: (page: string, p?: string, tab?: string) => void };
+export function CompanyNotice({
+  go,
+  onUnread,
+}: Pick<Nav, 'go'> & { onUnread: (n: number) => void }) {
+  const [notice, setNotice] = useState<{ title: string; count: number } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let reading = false;
+    async function read() {
+      if (reading || document.hidden) return;
+      reading = true;
+      try {
+        const response = await fetch('/api/zone?view=Overview', {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (controller.signal.aborted) return;
+        onUnread(result.notices.filter((n: Row) => n.created > result.seen).length);
+        const required = result.posts.filter((n: Row) => n.required && !n.ack);
+        const post =
+          required[0] ||
+          result.posts.find((n: Row) => n.kind === 'Announcement' && n.pinned && !n.seen);
+        setNotice(post ? { title: post.title, count: required.length } : null);
+      } catch {
+        /* A feed refresh must not block working on the dashboard. */
+      } finally {
+        reading = false;
+      }
+    }
+    void read();
+    const interval = setInterval(read, 60000);
+    window.addEventListener('focus', read);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+      window.removeEventListener('focus', read);
+    };
+  }, [onUnread]);
+  if (!notice) return null;
+  return (
+    <button type="button" className="company-notice" onClick={() => go('Home')}>
+      <Megaphone size={17} />
+      <b>{notice.count ? 'Required reading (' + notice.count + ')' : 'Company announcement'}</b>
+      <span>{notice.title}</span>
+      <ArrowRight size={17} />
+    </button>
+  );
+}
 export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unread: number }) {
   const dialog = useRef<HTMLDialogElement>(null),
     [q, setQ] = useState(''),
@@ -61,7 +125,7 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
     return () => window.removeEventListener('keydown', key);
   }, []);
   const local = [
-    ...pages.map((page) => ({ name: page, page, id: '' })),
+    ...pages.map((page) => ({ name: page === 'Home' ? 'Company home' : page, page, id: '' })),
     ...data.projects
       .filter((x: Row) => !x.deleted_at)
       .map((x: Row) => ({ name: x.name, page: 'Projects', id: x.id })),
@@ -76,7 +140,8 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
     <div className="z-finder">
       <button aria-label="Search workspace" onClick={() => dialog.current?.showModal()}>
         <Search size={16} />
-        <span>Search · Ctrl K</span>
+        <span>Search</span>
+        <kbd>Ctrl K</kbd>
       </button>
       <button aria-label={'Notifications ' + unread} onClick={() => go('Notifications')}>
         <Bell size={17} />
@@ -106,14 +171,19 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
 }
 function Projects({ projects, compact = false }: { projects: Row[]; compact?: boolean }) {
   const [list, setList] = useState(false),
+    [status, setStatus] = useState(''),
     [q, setQ] = useState('');
-  const matches = projects.filter((x) =>
-    [x.name, x.category, phase(x), x.managers].join(' ').toLowerCase().includes(q.toLowerCase()),
+  const matches = projects.filter(
+    (x) =>
+      (!status || status === phase(x)) &&
+      [x.name, x.category, phase(x), x.managers].join(' ').toLowerCase().includes(q.toLowerCase()),
   );
   return (
     <section>
       <div className="z-line">
-        <h2>Projects · {matches.length}</h2>
+        <h2>
+          Projects <span className="count-pill">{matches.length}</span>
+        </h2>
         {compact ? (
           <a href={jump('Projects')}>View all ↗</a>
         ) : (
@@ -124,12 +194,54 @@ function Projects({ projects, compact = false }: { projects: Row[]; compact?: bo
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <button onClick={() => setList(!list)}>{list ? 'Grid' : 'List'}</button>
+            <select
+              aria-label="Filter by project status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="">All statuses</option>
+              {Array.from(new Set(projects.map(phase)))
+                .sort()
+                .map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+            </select>
+            <div className="z-views" role="group" aria-label="Project layout">
+              <button
+                aria-label="Grid view"
+                title="Grid view"
+                aria-pressed={!list}
+                onClick={() => setList(false)}
+              >
+                <LayoutGrid size={17} />
+              </button>
+              <button
+                aria-label="List view"
+                title="List view"
+                aria-pressed={list}
+                onClick={() => setList(true)}
+              >
+                <List size={17} />
+              </button>
+            </div>
           </>
         )}
       </div>
       {!matches.length ? (
-        <p>No projects to display.</p>
+        <div className="z-card z-empty">
+          <Layers size={24} />
+          <h3>{projects.length ? 'No matching projects' : 'No projects yet'}</h3>
+          {projects.length > 0 && (
+            <button
+              onClick={() => {
+                setStatus('');
+                setQ('');
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
       ) : list ? (
         <Table
           columns={[
@@ -160,30 +272,43 @@ function Projects({ projects, compact = false }: { projects: Row[]; compact?: bo
                   className="z-cover"
                   style={{
                     backgroundImage: x.cover
-                      ? 'linear-gradient(90deg,#041a46bb,#041a4622),url(' + JSON.stringify(x.cover) + ')'
-                      : 'linear-gradient(120deg,#102b66,' + x.color + ')',
+                      ? 'linear-gradient(90deg,#041a46bb,#041a4622),url(' +
+                        JSON.stringify(x.cover) +
+                        ')'
+                      : 'radial-gradient(circle at 90% 10%,' +
+                        (x.color || '#457bd1') +
+                        ',transparent 65%), linear-gradient(120deg,#0c3285,#255fce)',
                   }}
                 >
                   <span>{x.icon || <Layers size={18} />}</span>
-                  {phase(x)}
+                  <b>{phase(x)}</b>
                   <ArrowUpRight size={18} />
                 </div>
-                <p>
-                  {x.category || 'Project'} · {x.size} members
-                </p>
-                <h3>{x.name}</h3>
-                <p>
-                  {x.managers || 'Manager unassigned'}
-                  <br />
-                  {x.start || 'Open start'} → {x.due || 'No deadline'}
-                </p>
-                <div className="z-line">
-                  <b>
-                    {units.toFixed(x.target ? 0 : 1)} / {target || '—'} {x.target ? 'approved' : 'hours'}
-                  </b>
-                  {percent === null ? 'No target' : percent + '%'}
+                <div className="z-project-body">
+                  <small>{x.category || 'Project'}</small>
+                  <h3>{x.name}</h3>
+                  <p>
+                    <Users size={15} />
+                    {x.size} {x.size === 1 ? 'member' : 'members'}
+                  </p>
+                  <p>
+                    <UserRound size={15} />
+                    {x.managers || 'No manager assigned'}
+                  </p>
+                  <p>
+                    <CalendarDays size={15} />
+                    {x.start ? x.start + ' – ' : ''}
+                    {x.due || 'No deadline'}
+                  </p>
                 </div>
-                <progress value={percent || 0} max="100" />
+                <div className="z-progress-label">
+                  <span>
+                    {units.toFixed(x.target ? 0 : 1)}
+                    {target ? ' / ' + target : ''} {x.target ? 'approved tasks' : 'hours'}
+                  </span>
+                  <b>{percent === null ? 'No target' : percent + '%'}</b>
+                </div>
+                <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
                 {x.latest && <p>{x.latest}</p>}
               </a>
             );
@@ -287,7 +412,8 @@ export default function Zone({
     [from, setFrom] = useState(page === 'Executive' ? finance.from : addDays(day(), -29)),
     [to, setTo] = useState(page === 'Executive' ? finance.to : day());
   const view = p ? tab : page;
-  const url = '/api/zone?' + new URLSearchParams({ project: p, view, page: String(index), from, to });
+  const url =
+    '/api/zone?' + new URLSearchParams({ project: p, view, page: String(index), from, to });
   const refresh = useCallback(() => setVersion((n) => n + 1), []);
   useEffect(() => {
     let cancelled = false,
@@ -344,7 +470,7 @@ export default function Zone({
       <div className="notice" role="alert">
         {error}
         <button onClick={refresh}>Retry</button>
-        <button onClick={() => go('Home')}>Home</button>
+        <button onClick={() => go('Overview')}>Overview</button>
       </div>
     );
   if (!result)
@@ -395,15 +521,23 @@ export default function Zone({
   return (
     <div className="zone">
       <div className="z-line z-crumb">
-        <a href={jump('Home')}>Workzone</a> /{' '}
+        <a href={jump('Overview')}>Workzone</a> /{' '}
         {p ? (
           <>
             <a href={jump('Projects')}>Projects</a> / {current?.name} / {tab}
           </>
+        ) : page === 'Home' ? (
+          'Company'
+        ) : page === 'Bulk' ? (
+          'Bulk accounts'
         ) : (
           page
         )}
-        <select aria-label="Switch project" value={p} onChange={(e) => go('Projects', e.target.value)}>
+        <select
+          aria-label="Switch project"
+          value={p}
+          onChange={(e) => go('Projects', e.target.value)}
+        >
           <option value="">Switch project</option>
           {projects.map((q) => (
             <option key={q.id} value={q.id}>
@@ -448,13 +582,19 @@ export default function Zone({
                           <a
                             href={
                               '/api/zone?' +
-                              new URLSearchParams({ action: 'file', id: item.id, project: item.scope })
+                              new URLSearchParams({
+                                action: 'file',
+                                id: item.id,
+                                project: item.scope,
+                              })
                             }
                           >
                             {item.filename}
                           </a>
                         )}
-                        <button onClick={() => save('read', { id: item.id, ack: true }, item.scope)}>
+                        <button
+                          onClick={() => save('read', { id: item.id, ack: true }, item.scope)}
+                        >
                           Acknowledge version {item.revision}
                         </button>
                       </div>
@@ -463,8 +603,10 @@ export default function Zone({
               </article>
             )}
             {d.manage && (
-              <details>
-                <summary>Customize Home</summary>
+              <details className="company-config">
+                <summary>
+                  <SlidersHorizontal size={15} /> Customize company page
+                </summary>
                 <Settings key={d.version} {...props} />
               </details>
             )}
@@ -494,7 +636,10 @@ export default function Zone({
                       </article>
                       <article className="z-card">
                         <h2>Recent activity</h2>
-                        <Table rows={d.recent.slice(0, 5)} columns={['video_id', 'date', 'status']} />
+                        <Table
+                          rows={d.recent.slice(0, 5)}
+                          columns={['video_id', 'date', 'status']}
+                        />
                         <a href={jump('Overview')}>My performance ↗</a>
                       </article>
                     </div>
@@ -535,6 +680,7 @@ export default function Zone({
               </button>
               {d.admin && (
                 <button className="z-primary" onClick={() => open('project')}>
+                  <Plus size={16} />
                   Create project
                 </button>
               )}
@@ -583,7 +729,8 @@ export default function Zone({
                     'Pending QA': current.pending,
                     'Daily target': c.daily || '—',
                     'Weekly target': c.weekly || '—',
-                    Progress: progress(current).percent === null ? '—' : progress(current).percent + '%',
+                    Progress:
+                      progress(current).percent === null ? '—' : progress(current).percent + '%',
                   }}
                 />
                 <article className="z-card">
@@ -621,7 +768,9 @@ export default function Zone({
                     )}
                   </div>
                 </article>
-                {visible.includes('announcements') && <Posts {...props} kind="Announcement" compact />}
+                {visible.includes('announcements') && (
+                  <Posts {...props} kind="Announcement" compact />
+                )}
               </>
             )}
             {tabs.includes(view) && (
