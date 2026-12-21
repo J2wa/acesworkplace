@@ -1,6 +1,6 @@
 import { workforce } from './p5-workforce';
 import { pilot } from './p5-local';
-import { verifyExit } from './p5-mail';
+import { liveMailConfig, verifyExit } from './p5-mail';
 import { z } from 'zod';
 import { context, guard, transaction, type Context, type Actor } from './wz-access';
 import { createLinked, linkedStatus, localFoundation } from './wz-handoff';
@@ -85,20 +85,34 @@ export async function foundationPage(c: Context, view: string | null) {
     return metrics ? { metrics } : {};
   }
   const team = c.p && view === 'team';
+  const dirAdmin = !c.p && c.admin && view === 'Directory';
   return {
+    liveMail: Boolean(liveMailConfig()),
     ...(pilot()
       ? {
           workforce: true,
           ...(team && c.manage
             ? {
                 assignments: await c.rows(
-                  `SELECT a.id,a.person,a.role,a.current_offer offer,f.stage,f.passed_test,a.ended
-        FROM p5_assignments a LEFT JOIN p5_current f ON f.assignment=a.id WHERE a.project=?`,
+                  `SELECT a.id,a.person,a.role,a.current_offer offer,f.stage,f.passed_test,a.ended,
+                    p.employee employee_id,u.name employee_name
+                  FROM p5_assignments a
+                  LEFT JOIN p5_current f ON f.assignment=a.id
+                  LEFT JOIN p5_people p ON p.person=a.person AND p.approved_by IS NOT NULL
+                  LEFT JOIN users u ON u.id=p.employee
+                  WHERE a.project=?`,
                   c.p,
+                ),
+                verifiedPeople: await c.rows(
+                  `SELECT p.person,p.employee,u.name
+                  FROM p5_people p
+                  LEFT JOIN users u ON u.id=p.employee
+                  WHERE p.approved_by IS NOT NULL
+                  ORDER BY u.name,p.person`,
                 ),
               }
             : {}),
-          ...(!c.p && c.admin && view === 'Directory'
+          ...(dirAdmin
             ? {
                 pendingLinks: await c.rows(
                   'SELECT person,employee FROM p5_people WHERE approved_by IS NULL',
@@ -108,7 +122,17 @@ export async function foundationPage(c: Context, view: string | null) {
             : {}),
         }
       : {}),
+    ...(dirAdmin
+      ? {
+          appointments: await c.rows(
+            `SELECT handoff,creator,manager,approved_by,approved_at AS created
+            FROM wz_appointments
+            ORDER BY approved_at DESC
+            LIMIT 20`,
+          ),
+        }
+      : {}),
     ...(team && c.manage ? { staffing: await staffing(c) } : {}),
-    ...(c.admin && (team || (!c.p && view === 'Directory')) ? { recovery: await recovery(c) } : {}),
+    ...(c.admin && (team || dirAdmin) ? { recovery: await recovery(c) } : {}),
   };
 }

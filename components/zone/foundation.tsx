@@ -20,9 +20,13 @@ function requestFields({
 function Staffing({ d, save }: Props) {
   const rows: Coverage[] = d.staffing.coverage;
   const [edit, setEdit] = useState<number | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
   const selected = edit === null ? null : rows[edit];
   const write = async (staffing: Need[]) => {
-    if (await save('p2.staffing', { version: d.staffing.version, staffing })) setEdit(null);
+    if (await save('p2.staffing', { version: d.staffing.version, staffing })) {
+      setEdit(null);
+      setConfirmRemove(null);
+    }
   };
   return (
     <article className="z-card">
@@ -34,7 +38,13 @@ function Staffing({ d, save }: Props) {
             {d.workforce ? 'Counts use current assignments.' : 'Counts use local test assignments.'}
           </p>
         </div>
-        <button type="button" onClick={() => setEdit(rows.length)}>
+        <button
+          type="button"
+          onClick={() => {
+            setConfirmRemove(null);
+            setEdit(rows.length);
+          }}
+        >
           Add role
         </button>
       </div>
@@ -44,7 +54,13 @@ function Staffing({ d, save }: Props) {
             <strong>
               {row.role} · {row.language}
             </strong>
-            <button type="button" onClick={() => setEdit(index)}>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmRemove(null);
+                setEdit(index);
+              }}
+            >
               Edit {row.role}
             </button>
           </div>
@@ -136,25 +152,56 @@ function Staffing({ d, save }: Props) {
           </div>
           <div className="z-line">
             <button className="z-primary">Save request</button>
-            <button type="button" onClick={() => setEdit(null)}>
+            <button
+              type="button"
+              onClick={() => {
+                setEdit(null);
+                setConfirmRemove(null);
+              }}
+            >
               Cancel
             </button>
-            {selected && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirm('Remove this request? Existing assignments will remain.'))
-                    void write(rows.filter((_, index) => index !== edit).map(requestFields));
-                }}
-              >
+            {selected && confirmRemove !== edit && (
+              <button type="button" onClick={() => setConfirmRemove(edit)}>
                 Remove request
               </button>
             )}
           </div>
+          {selected && confirmRemove === edit && (
+            <div className="z-block" role="region" aria-label="Confirm removal" style={{ marginTop: 8 }}>
+              <p>Remove this staffing request? Existing assignments will remain.</p>
+              <div className="z-line">
+                <button
+                  type="button"
+                  className="z-primary"
+                  onClick={() => void write(rows.filter((_, index) => index !== edit).map(requestFields))}
+                >
+                  Confirm removal
+                </button>
+                <button type="button" onClick={() => setConfirmRemove(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </form>
       )}
     </article>
   );
+}
+
+function resolveName(list: Row[], id: string): string {
+  const row = list.find((item) => item.id === id);
+  if (!row) return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+  return `${row.name}${row.code ? ` (${row.code})` : ''}`;
+}
+
+function resolveSubject(d: Props['d'], kind: string, subjectId: string): string {
+  if (kind === 'publication') {
+    const post = (d.posts || []).find((p: Row) => p.id === subjectId);
+    return post ? `${post.title} · v${post.revision}` : subjectId;
+  }
+  return resolveName(d.people || [], subjectId);
 }
 
 function Recovery({ d, p, save, now }: Props & { now: number }) {
@@ -169,7 +216,9 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
     <article className="z-card">
       <h2>Recovery queue</h2>
       <p className="z-sub">
-        Admin review only. These requests stay local. No mail or account changes are sent.
+        {d.liveMail
+          ? 'Admin review required. Dispatches connect to the configured ACES Mail bridge.'
+          : 'Admin review only. Running in local simulation mode (no live mail sent).'}
       </p>
       <form
         className="z-line"
@@ -209,10 +258,10 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
       {d.recovery.map((r: Row) => (
         <div className="z-block" key={r.kind + r.subjectId} style={{ overflowWrap: 'anywhere' }}>
           <strong>
-            {r.kind} · {r.subjectId}
+            {r.kind} · {resolveSubject(d, r.kind, r.subjectId)}
           </strong>
           <p>
-            Owner {r.owner} · {Math.max(0, Math.floor((now - r.created) / 60000))} min old
+            Owner {resolveName(d.people || [], r.owner)} · {Math.max(0, Math.floor((now - r.created) / 60000))} min old
           </p>
           <p>Last result · {r.result}</p>
           <p>Next action · {r.next}</p>
@@ -223,7 +272,7 @@ function Recovery({ d, p, save, now }: Props & { now: number }) {
                 save('p5.dispatch', { retryKey: [r.kind, p || 'company', r.subjectId].join(':') })
               }
             >
-              Simulate dispatch
+              {d.liveMail ? 'Dispatch to Mail' : 'Simulate dispatch'}
             </button>
           )}
         </div>
