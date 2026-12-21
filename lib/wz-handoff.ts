@@ -7,26 +7,38 @@ import { statuses } from './wz-common';
 import { handoff, linkIds, type Handoff } from './wz-foundation-contract';
 import { onboarded } from './wz-staffing';
 
-const LOOPBACK = /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/;
+import { isHosted, parsePeerOrigin } from './service-origins';
 
-// The mock owner is a separate file, never a join to a live Leads database.
+// The local mock owner is a separate file, never a join to a live Leads database.
 export function localFoundationStore() {
+  const url = (process.env.TURSO_DATABASE_URL || '').trim();
+  if (!isHosted()) {
+    return /^file:\/[^?#]+\.p2\.db$/.test(url);
+  }
   return (
-    !process.env.VERCEL &&
-    !process.env.VERCEL_ENV &&
-    /^file:\/[^?#]+\.p2\.db$/.test(process.env.TURSO_DATABASE_URL || '')
+    process.env.VERCEL_ENV !== 'preview' &&
+    process.env.WZ_FOUNDATION_ENABLED === '1' &&
+    Boolean(url)
   );
 }
 
 export function localFoundation() {
-  return process.env.WZ_FOUNDATION_LOCAL === '1' && localFoundationStore();
+  const url = (process.env.TURSO_DATABASE_URL || '').trim();
+  if (!isHosted()) {
+    return process.env.WZ_FOUNDATION_LOCAL === '1' && /^file:\/[^?#]+\.p2\.db$/.test(url);
+  }
+  return (
+    process.env.VERCEL_ENV !== 'preview' &&
+    process.env.WZ_FOUNDATION_ENABLED === '1' &&
+    Boolean(url)
+  );
 }
 
 async function leadsSnapshot(ids: z.infer<typeof linkIds>, actorId: string, appointment: boolean) {
   guard(localFoundation());
-  const leadsOrigin = (process.env.LEADS_ORIGIN || '').trim();
+  const leadsOrigin = parsePeerOrigin(process.env.LEADS_ORIGIN);
   const key = (process.env.WZ_LEADS_SERVICE_KEY || '').trim();
-  if (LOOPBACK.test(leadsOrigin) && key.length >= 32) {
+  if (leadsOrigin && key.length >= 32) {
     const body = JSON.stringify({
       at: Date.now(),
       nonce: randomUUID(),
@@ -58,6 +70,7 @@ async function leadsSnapshot(ids: z.infer<typeof linkIds>, actorId: string, appo
     guard(snapshot.success, 'Owner scope invalid.', 503);
     return snapshot.data;
   }
+  guard(!isHosted(), 'Owner scope service not configured.', 503);
   const leads = createClient({ url: process.env.TURSO_DATABASE_URL + '.leads.db' });
   try {
     const snapshot = (

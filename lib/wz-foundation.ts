@@ -1,7 +1,13 @@
 import { workforce } from './p5-workforce';
 import { pilot } from './p5-local';
-import { liveMailConfig, verifyExit } from './p5-mail';
+import {
+  liveMailConfig,
+  notifyMailMembershipRemoved,
+  runDispatchOutsideLock,
+  runVerifyExitOutsideLock,
+} from './p5-mail';
 import { z } from 'zod';
+import { id } from './auth';
 import { context, guard, transaction, type Context, type Actor } from './wz-access';
 import { createLinked, linkedStatus, localFoundation } from './wz-handoff';
 import { staffing, saveStaffing } from './wz-staffing';
@@ -19,8 +25,10 @@ export async function foundationAction(
   guard(localFoundation(), 'Feature disabled.', 404);
   guard(req.method === 'POST', 'POST required.', 405);
   const input = await req.json().catch(() => null);
-  const run = () =>
-    transaction(action !== 'p2.status', async (tx) => {
+  const run = () => {
+    if (action === 'p5.dispatch') return runDispatchOutsideLock(actor, project, input);
+    if (action === 'p5.retry') return runVerifyExitOutsideLock(actor, input);
+    return transaction(action !== 'p2.status', async (tx) => {
       const c = await context(tx, actor, project);
       guard(
         !(await c.first(
@@ -44,6 +52,7 @@ export async function foundationAction(
           return guard(false, 'Unknown operation.', 404);
       }
     });
+  };
   const result = tail.then(run);
   tail = result.then(
     () => {},
@@ -52,10 +61,21 @@ export async function foundationAction(
   try {
     let data = await result;
     if (action === 'p5.exit' && data && 'exitId' in data) {
-      const decision = data;
-      data = await transaction(true, async (tx) =>
-        verifyExit(await context(tx, actor, ''), decision),
-      );
+      data = await runVerifyExitOutsideLock(actor, data);
+    } else if (action === 'p5.end' && data && '_notifyRemoved' in data) {
+      const { _notifyRemoved, ...publicData } = data as {
+        ended: boolean;
+        _notifyRemoved?: { actorId: string; employeeId: string; projectId: string };
+      };
+      if (_notifyRemoved) {
+        await notifyMailMembershipRemoved(
+          _notifyRemoved.actorId,
+          _notifyRemoved.employeeId,
+          _notifyRemoved.projectId,
+          id(),
+        );
+      }
+      data = publicData;
     }
     return Response.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {

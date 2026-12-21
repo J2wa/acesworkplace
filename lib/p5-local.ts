@@ -1,15 +1,24 @@
 // Temporary loopback transport, independent of the pending Batch 1 Careers contract.
 import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 
+import { isHosted, parsePeerOrigin } from './service-origins';
+
 const self = 'workzone';
 const peer = 'careers';
 export function pilot() {
+  const url = (process.env.TURSO_DATABASE_URL || '').trim();
+  if (!isHosted()) {
+    return (
+      process.env.P5_LOCAL === '1' &&
+      process.env.WZ_FOUNDATION_LOCAL === '1' &&
+      /^file:\/[^?#]+\.p2\.db$/.test(url)
+    );
+  }
   return (
-    !process.env.VERCEL &&
-    !process.env.VERCEL_ENV &&
-    process.env.P5_LOCAL === '1' &&
-    process.env.WZ_FOUNDATION_LOCAL === '1' &&
-    /^file:\/[^?#]+\.p2\.db$/.test(process.env.TURSO_DATABASE_URL || '')
+    process.env.VERCEL_ENV !== 'preview' &&
+    process.env.P5_WORKFORCE_ENABLED === '1' &&
+    process.env.WZ_FOUNDATION_ENABLED === '1' &&
+    Boolean(url)
   );
 }
 export function reply(data: unknown, status = 200) {
@@ -47,8 +56,8 @@ function mac(sender: string, body: string) {
 }
 export async function callOwner(payload: unknown) {
   check(pilot(), 404);
-  const base = process.env['P5_' + peer.toUpperCase()];
-  check(base && /^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(base), 503);
+  const base = parsePeerOrigin(process.env['P5_' + peer.toUpperCase()]);
+  check(base, 503);
   const body = JSON.stringify({ audience: peer, at: Date.now(), nonce: randomUUID(), payload });
   const r = await fetch(base + '/api/p5-owner', {
     method: 'POST',

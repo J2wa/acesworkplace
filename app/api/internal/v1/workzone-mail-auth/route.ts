@@ -23,12 +23,32 @@ function verifySig(rawBody: string, sig: string): boolean {
 
 const seenNonces = new Map<string, number>();
 
-function consumeNonce(nonce: string, at: number): boolean {
+async function consumeNonce(nonce: string, at: number): Promise<boolean> {
   const now = Date.now();
-  for (const [k, exp] of seenNonces) if (exp <= now) seenNonces.delete(k);
-  if (seenNonces.has(nonce)) return false;
-  seenNonces.set(nonce, at + 15_000);
-  return true;
+  const expiresAt = at + 15_000;
+  try {
+    const client = getClient();
+    await client.execute(
+      stmt('DELETE FROM wz_service_nonces WHERE scope=? AND expires_at<=?', 'mail-auth', now),
+    );
+    const res = await client.execute(
+      stmt(
+        'INSERT OR IGNORE INTO wz_service_nonces(scope, id, expires_at) VALUES(?,?,?)',
+        'mail-auth',
+        nonce,
+        expiresAt,
+      ),
+    );
+    return Number(res.rowsAffected) === 1;
+  } catch (err) {
+    if (err instanceof Error && /no such table:\s*wz_service_nonces/i.test(err.message)) {
+      for (const [k, exp] of seenNonces) if (exp <= now) seenNonces.delete(k);
+      if (seenNonces.has(nonce)) return false;
+      seenNonces.set(nonce, expiresAt);
+      return true;
+    }
+    return false;
+  }
 }
 
 const requestSchema = z.discriminatedUnion('op', [

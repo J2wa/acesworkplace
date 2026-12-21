@@ -1,25 +1,25 @@
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { id, stmt } from './auth';
-import { guard, type Context } from './wz-access';
+import { context, guard, transaction, type Actor, type Context } from './wz-access';
 import { publication } from './wz-read';
-import { callOwner } from './p5-local';
+import { callOwner, pilot } from './p5-local';
 
-const LOOPBACK = /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/;
+import { isHosted, parsePeerOrigin } from './service-origins';
 
 export function liveMailConfig(): { origin: string; token: string } | null {
-  if (process.env.VERCEL || process.env.VERCEL_ENV) return null;
-  const origin = (process.env.P5_MAIL || '').trim();
+  if (process.env.VERCEL_ENV === 'preview') return null;
+  const origin = parsePeerOrigin(process.env.P5_MAIL);
   const token = (process.env.ACES_MAIL_WORKZONE_SERVICE_TOKEN || '').trim();
-  if (!LOOPBACK.test(origin) || token.length < 24) return null;
+  if (!origin || token.length < 24) return null;
   return { origin, token };
 }
 
 function liveLeadsConfig(): { origin: string; key: string } | null {
-  if (process.env.VERCEL || process.env.VERCEL_ENV) return null;
-  const origin = (process.env.P5_LEADS || '').trim();
+  if (process.env.VERCEL_ENV === 'preview') return null;
+  const origin = parsePeerOrigin(process.env.P5_LEADS);
   const key = (process.env.P4_EXIT_KEY || '').trim();
-  if (!LOOPBACK.test(origin) || key.length < 32) return null;
+  if (!origin || key.length < 32) return null;
   return { origin, key };
 }
 
@@ -77,13 +77,15 @@ async function simulate(
       : null;
   const state =
     forced?.state ??
-    (operation === 'mail.notify'
-      ? 'queued'
-      : operation === 'mailbox.request'
-        ? 'pending'
-        : process.env.WZ_REVOKE_LOCAL === '1' && process.env.P5_MAIL_FAILURE !== '1'
-          ? 'revoked'
-          : 'unconfirmed');
+    (isHosted()
+      ? 'unconfirmed'
+      : operation === 'mail.notify'
+        ? 'queued'
+        : operation === 'mailbox.request'
+          ? 'pending'
+          : process.env.WZ_REVOKE_LOCAL === '1' && process.env.P5_MAIL_FAILURE !== '1'
+            ? 'revoked'
+            : 'unconfirmed');
   await c.tx.execute(
     stmt(
       `INSERT INTO p5_mail_mock VALUES(?,?,?,?,?,?)
@@ -133,7 +135,38 @@ export async function queue(c: Context, key: string, kind: string, subject: stri
     );
   }
 }
-export async function dispatch(c: Context, input: unknown) {
+type PreparedDispatchItem = {
+  key: string;
+  employeeId: string;
+  reviewId: string;
+  ok: boolean;
+  fullName: string;
+  applicantId: string | null;
+};
+
+type PreparedDispatch = {
+  retryKey: string;
+  mailbox: boolean;
+  subject: string;
+  pubVersion: number;
+  mailCfg: { origin: string; token: string } | null;
+  actorId: string;
+  projectId: string;
+  prepared: PreparedDispatchItem[];
+};
+
+type DispatchOutcome = {
+  item: PreparedDispatchItem;
+  state: string;
+  simulateArgs?: {
+    simKey: string;
+    op: 'mailbox.request' | 'mail.notify';
+    payload: Record<string, string | null>;
+    forced?: { state: string; requestId?: string | null };
+  };
+};
+
+async function prepareDispatch(c: Context, input: unknown): Promise<PreparedDispatch> {
   guard(c.admin);
   const { retryKey } = z
     .object({ retryKey: z.string().min(1).max(250) })
@@ -148,7 +181,10 @@ export async function dispatch(c: Context, input: unknown) {
   );
   guard(r);
   const mailbox = r.kind === 'mailbox';
-  guard(process.env[mailbox ? 'WZ_MAILBOX_LOCAL' : 'WZ_NOTIFY_LOCAL'] === '1', 'Disabled.', 409);
+  const dispatchEnabled = mailbox
+    ? process.env.WZ_MAILBOX_LOCAL === '1' || process.env.WZ_MAILBOX_ENABLED === '1'
+    : process.env.WZ_NOTIFY_LOCAL === '1' || process.env.WZ_NOTIFY_ENABLED === '1';
+  guard(dispatchEnabled, 'Disabled.', 409);
   if (!mailbox) await publication(c, String(r.subject));
   const mailCfg = liveMailConfig();
   let pubVersion = 1;
@@ -163,16 +199,7 @@ export async function dispatch(c: Context, input: unknown) {
     "SELECT * FROM p5_dispatch WHERE review=? AND state='waiting'",
     retryKey,
   );
-  // Pre-read all required data and execute outbound HTTP calls BEFORE any c.tx write
-  // so callbacks into Workzone (workzone-mail-auth) never block on SQLite write locks.
-  const prepared: Array<{
-    key: string;
-    employeeId: string;
-    reviewId: string;
-    ok: boolean;
-    fullName: string;
-    applicantId: string | null;
-  }> = [];
+  const prepared: PreparedDispatchItem[] = [];
   for (const d of waitingRows) {
     const employeeId = String(d.employee);
     const ok = Boolean(
@@ -203,31 +230,34 @@ export async function dispatch(c: Context, input: unknown) {
       applicantId,
     });
   }
+  return {
+    retryKey,
+    mailbox,
+    subject: String(r.subject),
+    pubVersion,
+    mailCfg,
+    actorId: c.u.id,
+    projectId: c.p,
+    prepared,
+  };
+}
 
-  const outcomes: Array<{
-    item: (typeof prepared)[number];
-    state: string;
-    simulateArgs?: {
-      simKey: string;
-      op: 'mailbox.request' | 'mail.notify';
-      payload: Record<string, string | null>;
-      forced?: { state: string; requestId?: string | null };
-    };
-  }> = [];
-  for (const item of prepared) {
+async function executeDispatchHttp(plan: PreparedDispatch): Promise<DispatchOutcome[]> {
+  const outcomes: DispatchOutcome[] = [];
+  for (const item of plan.prepared) {
     if (!item.ok) {
       outcomes.push({ item, state: 'cancelled' });
       continue;
     }
-    if (mailCfg) {
-      if (mailbox) {
+    if (plan.mailCfg) {
+      if (plan.mailbox) {
         const desiredAddress = `emp-${item.employeeId.slice(0, 8).toLowerCase()}@acesintelligence.xyz`;
-        const res = await postLiveMail('/api/v1/workzone/mailboxes/provision', c.u.id, {
+        const res = await postLiveMail('/api/v1/workzone/mailboxes/provision', plan.actorId, {
           employeeId: item.employeeId,
           applicantId: item.applicantId,
           fullName: item.fullName,
           desiredAddress,
-          projectId: c.p || 'company',
+          projectId: plan.projectId || 'company',
           adminApprovalId: item.reviewId,
         });
         if (res && res.ok) {
@@ -255,11 +285,11 @@ export async function dispatch(c: Context, input: unknown) {
           outcomes.push({ item, state: 'unconfirmed' });
         }
       } else {
-        const workzonePath = c.p ? `/projects/${c.p}/announcements` : '/';
-        const res = await postLiveMail('/api/v1/workzone/notifications', c.u.id, {
-          publicationId: String(r.subject),
-          publicationVersion: pubVersion,
-          projectId: c.p || 'company',
+        const workzonePath = plan.projectId ? `/projects/${plan.projectId}/announcements` : '/';
+        const res = await postLiveMail('/api/v1/workzone/notifications', plan.actorId, {
+          publicationId: plan.subject,
+          publicationVersion: plan.pubVersion,
+          projectId: plan.projectId || 'company',
           employeeId: item.employeeId,
           workzoneUrl: `https://workzone.acesintelligence.xyz${workzonePath}`,
         });
@@ -273,11 +303,11 @@ export async function dispatch(c: Context, input: unknown) {
             item,
             state: mappedState,
             simulateArgs: {
-              simKey: `notify:${c.p || 'company'}:${r.subject}:${item.employeeId}`,
+              simKey: `notify:${plan.projectId || 'company'}:${plan.subject}:${item.employeeId}`,
               op: 'mail.notify',
               payload: {
-                projectId: c.p || null,
-                postId: String(r.subject),
+                projectId: plan.projectId || null,
+                postId: plan.subject,
                 employeeId: item.employeeId,
               },
               forced: { state: mappedState, requestId: data.notification?.id ?? null },
@@ -291,25 +321,32 @@ export async function dispatch(c: Context, input: unknown) {
       outcomes.push({
         item,
         state: 'simulate',
-        simulateArgs: mailbox
+        simulateArgs: plan.mailbox
           ? {
               simKey: `mailbox:${item.employeeId}:${item.reviewId}`,
               op: 'mailbox.request',
               payload: { employeeId: item.employeeId, reviewId: item.reviewId },
             }
           : {
-              simKey: `notify:${c.p || 'company'}:${r.subject}:${item.employeeId}`,
+              simKey: `notify:${plan.projectId || 'company'}:${plan.subject}:${item.employeeId}`,
               op: 'mail.notify',
               payload: {
-                projectId: c.p || null,
-                postId: String(r.subject),
+                projectId: plan.projectId || null,
+                postId: plan.subject,
                 employeeId: item.employeeId,
               },
             },
       });
     }
   }
+  return outcomes;
+}
 
+async function commitDispatchOutcomes(
+  c: Context,
+  retryKey: string,
+  outcomes: DispatchOutcome[],
+) {
   let sent = 0;
   for (const out of outcomes) {
     let finalState = out.state;
@@ -332,6 +369,41 @@ export async function dispatch(c: Context, input: unknown) {
     stmt("UPDATE wz_recovery SET result='simulated review complete' WHERE retry_key=?", retryKey),
   );
   return { simulated: sent };
+}
+
+export async function dispatch(c: Context, input: unknown) {
+  const plan = await prepareDispatch(c, input);
+  const outcomes = await executeDispatchHttp(plan);
+  return commitDispatchOutcomes(c, plan.retryKey, outcomes);
+}
+
+/**
+ * Runs p5.dispatch in three phases (read tx -> HTTP -> write tx) so Mail's
+ * callback into /api/internal/v1/workzone-mail-auth can record durable nonces
+ * in wz_service_nonces without hitting SQLITE_BUSY against an open write lock.
+ */
+export async function runDispatchOutsideLock(actor: Actor, project: string, input: unknown) {
+  const plan = await transaction(false, async (tx) => {
+    const c = await context(tx, actor, project);
+    guard(
+      !(await c.first(
+        "SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=?",
+        actor.id,
+      )),
+    );
+    guard(pilot(), 'Feature disabled.', 404);
+    guard(
+      await c.first("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'"),
+      'Workforce enforcement triggers are not installed.',
+      503,
+    );
+    return prepareDispatch(c, input);
+  });
+  const outcomes = await executeDispatchHttp(plan);
+  return transaction(true, async (tx) => {
+    const c = await context(tx, actor, project);
+    return commitDispatchOutcomes(c, plan.retryKey, outcomes);
+  });
 }
 export async function exitCompany(c: Context, input: unknown) {
   guard(c.admin && !c.p);
@@ -376,8 +448,23 @@ export async function exitCompany(c: Context, input: unknown) {
   await c.record('company-exit', exitId, { employeeId: e });
   return { exitId };
 }
-// Always run AFTER local revocation commits. A crashed worker leaves durable urgent rows.
-export async function verifyExit(c: Context, input: unknown) {
+type PreparedExitCheck = {
+  exitId: string;
+  actorId: string;
+  employeeId: string;
+  mailCfg: { origin: string; token: string } | null;
+  leadsCfg: { origin: string; key: string } | null;
+  pendingApps: string[];
+};
+
+type ExitCheckResult = {
+  app: string;
+  ok: boolean;
+  liveConfirmed: boolean;
+  simulateMail?: { state: string; requestId: null } | 'default';
+};
+
+async function prepareVerifyExit(c: Context, input: unknown): Promise<PreparedExitCheck> {
   guard(c.admin && !c.p);
   const { exitId } = z.object({ exitId: z.string().uuid() }).strict().parse(input);
   const e = await c.first(
@@ -393,26 +480,29 @@ export async function verifyExit(c: Context, input: unknown) {
     `SELECT app FROM p5_revocations WHERE exit_id=? AND state='urgent' AND app IN ${apps}`,
     exitId,
   );
-  // Execute all outbound revocation calls BEFORE writing to SQLite so callbacks into
-  // Workzone (e.g., Leads exit.status) never contend with an open write lock.
-  const results: Array<{
-    app: string;
-    ok: boolean;
-    liveConfirmed: boolean;
-    simulateMail?: { state: string; requestId: null } | 'default';
-  }> = [];
-  for (const r of pendingRows) {
-    const app = String(r.app);
+  return {
+    exitId,
+    actorId: c.u.id,
+    employeeId,
+    mailCfg,
+    leadsCfg,
+    pendingApps: pendingRows.map((r) => String(r.app)),
+  };
+}
+
+async function executeVerifyExitHttp(plan: PreparedExitCheck): Promise<ExitCheckResult[]> {
+  const results: ExitCheckResult[] = [];
+  for (const app of plan.pendingApps) {
     let ok = false;
     let liveConfirmed = false;
     let simulateMail: { state: string; requestId: null } | 'default' | undefined;
     try {
       if (app === 'mail') {
-        if (mailCfg && process.env.P5_MAIL_FAILURE !== '1') {
-          const res = await postLiveMail('/api/v1/workzone/mailboxes/revoke', c.u.id, {
-            employeeId,
+        if (plan.mailCfg && process.env.P5_MAIL_FAILURE !== '1') {
+          const res = await postLiveMail('/api/v1/workzone/mailboxes/revoke', plan.actorId, {
+            employeeId: plan.employeeId,
             reason: 'company_exit',
-            eventId: exitId,
+            eventId: plan.exitId,
             sequence: 1,
           });
           if (res && res.ok) {
@@ -434,18 +524,18 @@ export async function verifyExit(c: Context, input: unknown) {
           simulateMail = 'default';
         }
       } else if (app === 'leads') {
-        if (leadsCfg) {
+        if (plan.leadsCfg) {
           const raw = JSON.stringify({
             v: 1,
-            id: exitId,
+            id: plan.exitId,
             source: 'workzone',
             type: 'company.exit',
             sequence: 1,
             occurredAt: new Date().toISOString(),
-            recordIds: { staffId: employeeId },
+            recordIds: { staffId: plan.employeeId },
           });
-          const sig = createHmac('sha256', leadsCfg.key).update(raw).digest('hex');
-          const res = await fetch(`${leadsCfg.origin}/api/internal/pilot/workforce`, {
+          const sig = createHmac('sha256', plan.leadsCfg.key).update(raw).digest('hex');
+          const res = await fetch(`${plan.leadsCfg.origin}/api/internal/pilot/workforce`, {
             method: 'POST',
             redirect: 'error',
             cache: 'no-store',
@@ -463,7 +553,14 @@ export async function verifyExit(c: Context, input: unknown) {
           }
         }
       } else {
-        ok = (await callOwner({ op: 'company.exit', employeeId, exitId })).state === 'revoked';
+        ok =
+          (
+            await callOwner({
+              op: 'company.exit',
+              employeeId: plan.employeeId,
+              exitId: plan.exitId,
+            })
+          ).state === 'revoked';
         liveConfirmed = ok;
       }
     } catch {
@@ -471,23 +568,30 @@ export async function verifyExit(c: Context, input: unknown) {
     }
     results.push({ app, ok, liveConfirmed, simulateMail });
   }
+  return results;
+}
 
+async function commitVerifyExitOutcomes(
+  c: Context,
+  plan: PreparedExitCheck,
+  results: ExitCheckResult[],
+) {
   for (const res of results) {
     let ok = res.ok;
     if (res.app === 'mail' && res.simulateMail === 'default') {
       ok =
         (
-          await simulate(c, `revoke:${employeeId}:${exitId}`, 'mail.revoke', {
-            employeeId,
-            exitId,
+          await simulate(c, `revoke:${plan.employeeId}:${plan.exitId}`, 'mail.revoke', {
+            employeeId: plan.employeeId,
+            exitId: plan.exitId,
           })
         ).state === 'revoked';
     } else if (res.app === 'mail' && res.simulateMail && res.simulateMail !== 'default') {
       await simulate(
         c,
-        `revoke:${employeeId}:${exitId}`,
+        `revoke:${plan.employeeId}:${plan.exitId}`,
         'mail.revoke',
-        { employeeId, exitId },
+        { employeeId: plan.employeeId, exitId: plan.exitId },
         res.simulateMail,
       );
     }
@@ -500,16 +604,47 @@ export async function verifyExit(c: Context, input: unknown) {
       stmt(
         'UPDATE p5_revocations SET state=?,attempts=attempts+1 WHERE exit_id=? AND app=?',
         nextState,
-        exitId,
+        plan.exitId,
         res.app,
       ),
     );
   }
   return {
-    exitId,
+    exitId: plan.exitId,
     checks: await c.rows(
       'SELECT app,state,attempts FROM p5_revocations WHERE exit_id=? ORDER BY app',
-      exitId,
+      plan.exitId,
     ),
   };
+}
+
+// Always run AFTER local revocation commits. A crashed worker leaves durable urgent rows.
+export async function verifyExit(c: Context, input: unknown) {
+  const plan = await prepareVerifyExit(c, input);
+  const results = await executeVerifyExitHttp(plan);
+  return commitVerifyExitOutcomes(c, plan, results);
+}
+
+/**
+ * Runs exit verification in three phases (read tx -> HTTP -> write tx) so
+ * Leads' callback into /api/internal/v1/workzone-handoff (exit.status) never
+ * hits SQLITE_BUSY against an open write lock.
+ */
+export async function runVerifyExitOutsideLock(actor: Actor, input: unknown) {
+  const plan = await transaction(false, async (tx) => {
+    const c = await context(tx, actor, '');
+    guard(
+      !(await c.first(
+        "SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=?",
+        actor.id,
+      )),
+    );
+    guard(pilot(), 'Feature disabled.', 404);
+    return prepareVerifyExit(c, input);
+  });
+  const results = await executeVerifyExitHttp(plan);
+  return transaction(true, async (tx) => {
+    const c = await context(tx, actor, '');
+    return commitVerifyExitOutcomes(c, plan, results);
+  });
 }
