@@ -195,6 +195,7 @@ export function Production({
     'reviewer',
     'date',
     'status',
+    ...(d.metrics ? ['decision'] : []),
     ...(hasReviewMeta ? ['score', 'category', 'feedback'] : []),
     'review',
   ];
@@ -432,6 +433,14 @@ export function Production({
           )}
         </div>
 
+        {quality && d.metrics && (
+          <div className="z-block">
+            <strong>Planned volume · {d.metrics.volume} {d.metrics.unit}</strong>
+            <p>QA-approved submissions · {d.metrics.qaApproved}</p>
+            <p>Accepted audio · {d.metrics.audioSeconds == null ? 'Unset' : d.metrics.audioSeconds + ' s'}</p>
+            <p className="z-sub">QA approval leaves task payment status, worked hours and payroll unchanged.</p>
+          </div>
+        )}
         {quality && (d.config.quality || d.config.calibration) && (
           <div className="z-qa-info">
             {d.config.quality && <p>{d.config.quality}</p>}

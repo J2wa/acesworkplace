@@ -1,4 +1,7 @@
+import { pilot } from './p5-local';
 import { z } from 'zod';
+import { localFoundation, localFoundationStore } from './wz-handoff';
+import { foundationAction, foundationPage } from './wz-foundation';
 import { stmt, id, fail } from './auth';
 import { midnight } from './core.mjs';
 import { returnInTransaction } from './return-task';
@@ -187,7 +190,7 @@ async function mutate(c: Context, action: string, input: unknown) {
       );
       await run('INSERT INTO wz_files VALUES(?,?,?)', key, b.file.name, bytes);
     }
-    await record(action, key, { p, family, title: b.title });
+    await record(action, key, { p, family });
   } else if (action === 'read') {
     const b = z.object({ id: uid, ack: z.boolean() }).parse(input);
     await publication(c, b.id);
@@ -453,27 +456,40 @@ async function mutate(c: Context, action: string, input: unknown) {
           'Below the approval threshold.',
           409,
         );
-        const start = midnight(String(t.date));
-        guard(
-          !(await first(
-            "SELECT 1 FROM timesheets WHERE user_id=? AND status IN ('APPROVED','SUBMITTED') AND start_ms<=? AND end_ms>?",
-            t.user_id,
-            start,
-            start,
-          )),
-          'Timesheet locked.',
-          409,
-        );
-        await run(
-          "UPDATE task_entries SET status='APPROVED',version=version+1,updated_at=? WHERE id=?",
-          now,
-          b.task,
-        );
-        await run(
-          "INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",
-          b.task,
-          now,
-        );
+        // Linked projects record QA independently of payable task status.
+        if (
+          localFoundationStore() &&
+          await first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wz_links'") &&
+          await first('SELECT 1 FROM wz_links WHERE project_id=?', p)
+        ) {
+          guard(localFoundation(), 'Linked project QA is disabled.', 409);
+          guard(!await first(
+            "SELECT 1 FROM wz_reviews WHERE task_id=? AND version=? AND decision='Approve'",
+            t.id, t.version,
+          ), 'QA already approved this version.', 409);
+        } else {
+          const start = midnight(String(t.date));
+          guard(
+            !(await first(
+              "SELECT 1 FROM timesheets WHERE user_id=? AND status IN ('APPROVED','SUBMITTED') AND start_ms<=? AND end_ms>?",
+              t.user_id,
+              start,
+              start,
+            )),
+            'Timesheet locked.',
+            409,
+          );
+          await run(
+            "UPDATE task_entries SET status='APPROVED',version=version+1,updated_at=? WHERE id=?",
+            now,
+            b.task,
+          );
+          await run(
+            "INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",
+            b.task,
+            now,
+          );
+        }
       }
     }
     await run(
@@ -507,6 +523,9 @@ export async function workzone(req: Request, u: Actor) {
       .parse(url.searchParams.get('project') || '');
   const write = req.method === 'POST',
     action = url.searchParams.get('action') || '';
+  if (pilot() && write && ['import','reverse','invite','team'].includes(action))
+    guard(false, 'Use the workforce approval flow.', 403);
+  if (action.startsWith('p2.') || action.startsWith('p5.')) return foundationAction(req, u, p, action);
   const input = write ? await req.json() : null;
   if (write && action === 'invite') return Response.json(await invite(u, input.id));
   const owner = await superAdmin(u);
@@ -531,7 +550,9 @@ export async function workzone(req: Request, u: Actor) {
         },
       });
     }
-    const result = write ? await mutate(c, action, input) : { ...(await readZone(c, url)), owner };
+    const result = write
+      ? await mutate(c, action, input)
+      : { ...(await readZone(c, url)), ...(await foundationPage(c, url.searchParams.get('view'))), owner };
     return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } });
   });
 }

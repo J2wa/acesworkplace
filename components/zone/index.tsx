@@ -57,6 +57,8 @@ import {
   type Row,
   type KpiItem,
 } from './shared';
+import { EmployeeLink } from './workforce';
+import { FoundationPanel } from './foundation';
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
 import Importer from './importer';
@@ -1117,6 +1119,7 @@ export default function Zone({
       <fieldset disabled={busy}>
         {page === 'Home' && (
           <>
+            {d.workforce && !d.admin && <EmployeeLink />}
             <header className="z-header-banner">
               <div className="z-accent-bar" aria-hidden="true" />
               <div className="z-greeting-row">
@@ -1538,6 +1541,7 @@ export default function Zone({
             {tabs.includes(view) && (
               <>
                 {view === 'settings' && <Settings key={d.version} {...props} project={current} />}
+                {view === 'team' && <FoundationPanel key={p} {...props} now={now} />}
                 {view === 'team' && <Directory {...props} />}
                 {view === 'announcements' && <Posts {...props} kind="Announcement" />}
                 {view === 'resources' && (
@@ -1608,6 +1612,7 @@ export default function Zone({
           </>
         )}
 
+        {page === 'Directory' && <FoundationPanel {...props} now={now} />}
         {page === 'Directory' && <Directory {...props} />}
         {page === 'Bulk' && d.admin && (
           <Importer
