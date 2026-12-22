@@ -13,6 +13,7 @@ import {
   date,
   short,
   link,
+  webLink,
   superAdmin,
   type Actor,
   type Context,
@@ -65,8 +66,8 @@ const project = template
     hidden: layout(modules),
     target: number,
     tracking: z.boolean(),
-    work: link,
-    assistant: link,
+    work: webLink,
+    assistant: webLink,
     description: copy.max(3000),
     name: short.min(1),
   })

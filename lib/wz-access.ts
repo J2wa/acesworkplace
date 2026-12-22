@@ -19,6 +19,19 @@ export const link = z
       return false;
     }
   }, 'Use a complete HTTPS link without credentials.');
+export const webLink = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((s) => {
+    if (!s) return true;
+    try {
+      const url = new URL(s);
+      return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }, 'Use a complete HTTP or HTTPS link without credentials.');
 export function guard(ok: unknown, message = 'Access denied.', status = 403): asserts ok {
   if (!ok) fail(message, status);
 }

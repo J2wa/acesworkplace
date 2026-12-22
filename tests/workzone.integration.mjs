@@ -121,6 +121,16 @@ try {
   assert.equal((await get(employee, a)).config.client, undefined);
   assert.equal((await get(employee, a)).config.objectives, 'Check audio');
   await post(manager, a, 'settings', { version: 0, data: {} }, 409);
+  await post(manager, a, 'settings', {
+    version: 1,
+    data: { objectives: 'Check audio', fields: 'Language, Tone', client: 'restricted', threshold: 90, work: 'http://work.example.test/tasks', assistant: '' },
+  });
+  const savedLinks = (await db.execute({ sql: 'SELECT work_enabled, work_url, assistant_enabled, assistant_url FROM project_links WHERE project_id=?', args: [a] })).rows[0];
+  assert.equal(savedLinks.work_enabled, 1);
+  assert.equal(savedLinks.work_url, 'http://work.example.test/tasks');
+  assert.equal(savedLinks.assistant_enabled, 0);
+  await post(manager, a, 'settings', { version: 2, data: { work: 'javascript:alert(1)', assistant: '' } }, 400);
+  await post(manager, a, 'settings', { version: 2, data: { work: 'http://user:pass@work.example.test', assistant: '' } }, 400);
   const notice = {
     kind: 'Announcement',
     title: 'New guideline',
