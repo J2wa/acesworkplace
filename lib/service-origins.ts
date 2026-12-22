@@ -84,3 +84,28 @@ export function parsePeerOrigin(raw: string | undefined): string | null {
   }
   return null;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Resolves an optional Leads team_members.id -> Workzone users.id mapping from
+ * WZ_LEADS_STAFF_BINDINGS_JSON. Returns leadsActorId unchanged when unset or
+ * unmapped so existing direct-ID environments and tests keep working.
+ */
+export function resolveLeadsWorkzoneActorId(leadsActorId: string): string {
+  const raw = (process.env.WZ_LEADS_STAFF_BINDINGS_JSON || '').trim();
+  if (!raw) return leadsActorId;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return leadsActorId;
+    }
+    const target = (parsed as Record<string, unknown>)[leadsActorId];
+    if (typeof target === 'string' && UUID_RE.test(target.trim())) {
+      return target.trim();
+    }
+  } catch {
+    // Ignore malformed mapping JSON; keep original actor ID fail-safe.
+  }
+  return leadsActorId;
+}

@@ -6,6 +6,7 @@ import { statuses } from '@/lib/wz-common';
 import { handoff } from '@/lib/wz-foundation-contract';
 import { localFoundation } from '@/lib/wz-handoff';
 import { onboarded } from '@/lib/wz-staffing';
+import { resolveLeadsWorkzoneActorId } from '@/lib/service-origins';
 
 const uuid = z.string().uuid();
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -153,19 +154,20 @@ export async function POST(req: Request) {
   }
 
   if (parsed.op === 'project.access') {
+    const wzActorId = resolveLeadsWorkzoneActorId(parsed.actorId);
     const actor = (
       await client.execute(
         stmt(
           `SELECT id FROM users WHERE id=? AND active=1
            AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=users.id)`,
-          parsed.actorId,
+          wzActorId,
         ),
       )
     ).rows[0];
     if (!actor) return json({ error: 'Forbidden' }, 403);
     if (await hasTable('p5_exit')) {
       const exited = (
-        await client.execute(stmt('SELECT 1 FROM p5_exit WHERE employee=?', parsed.actorId))
+        await client.execute(stmt('SELECT 1 FROM p5_exit WHERE employee=?', wzActorId))
       ).rows[0];
       if (exited) return json({ error: 'Forbidden' }, 403);
     }
@@ -307,12 +309,13 @@ export async function POST(req: Request) {
         Date.now(),
       ),
     ]);
+    const wzActorId = resolveLeadsWorkzoneActorId(parsed.actorId);
     await tx.execute(
       stmt(
         `INSERT INTO audit_log(id,actor_id,entity,entity_id,action,before_json,after_json,created_at)
          VALUES(?,?,'workzone',?,'project-linked',NULL,?,?)`,
         id(),
-        parsed.actorId,
+        wzActorId,
         projectId,
         JSON.stringify({ handoffId: b.handoffId, approverId: String(grant.approved_by) }),
         Date.now(),
