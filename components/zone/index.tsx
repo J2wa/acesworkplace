@@ -62,6 +62,7 @@ import { FoundationPanel } from './foundation';
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
 import Importer from './importer';
+import { GuidelinePdfViewer } from './guideline-pdf';
 import ProjectTaskManager from '../project-task-manager';
 
 const zoneCache = new Map<string, Row>();
@@ -1067,7 +1068,7 @@ export default function Zone({
   const overviewHasDetails = current
     ? ['objectives', 'requirements', 'milestones', 'client', 'workflow', 'fields', 'metrics'].some(
         (k) => !!c[k],
-      )
+      ) || !!d.guideline
     : false;
 
   const mainHomeWidgets = visible.filter((k) => ['My workspace', 'Announcements', 'Resources'].includes(k));
@@ -1510,6 +1511,12 @@ export default function Zone({
                             </section>
                           ),
                       )}
+                      {d.guideline && (
+                        <section className="z-overview-sec z-overview-sec--full">
+                          <h3>Guideline PDF</h3>
+                          <GuidelinePdfViewer projectId={p} guideline={d.guideline} compact />
+                        </section>
+                      )}
                     </div>
                   ) : (
                     <EmptyState
@@ -1546,12 +1553,17 @@ export default function Zone({
                 {view === 'announcements' && <Posts {...props} kind="Announcement" />}
                 {view === 'resources' && (
                   <>
-                    {c.guidelines && (
+                    {(c.guidelines || d.guideline) && (
                       <article className="z-card">
                         <div className="z-card-head">
                           <h2>Guidelines</h2>
                         </div>
-                        <Rich text={c.guidelines} />
+                        {c.guidelines && <Rich text={c.guidelines} />}
+                        {d.guideline && (
+                          <div className={c.guidelines ? 'z-pdf-section-gap' : undefined}>
+                            <GuidelinePdfViewer projectId={p} guideline={d.guideline} />
+                          </div>
+                        )}
                       </article>
                     )}
                     <Posts {...props} kind="Resources" />

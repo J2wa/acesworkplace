@@ -30,6 +30,7 @@ import {
   EmptyState,
 } from './shared';
 import Importer from './importer';
+import { ProjectGuidelineUpload } from './guideline-pdf';
 
 export function Settings(props: Props & { project?: Row }) {
   const { d, p, save, project: x } = props;
@@ -212,6 +213,12 @@ export function Settings(props: Props & { project?: Row }) {
       </article>
       {p && (
         <>
+          <ProjectGuidelineUpload
+            projectId={p}
+            guideline={d.guideline}
+            save={save}
+            refresh={props.refresh}
+          />
           <article className="z-card">
             <div className="z-card-head">
               <h2>Work accounts</h2>

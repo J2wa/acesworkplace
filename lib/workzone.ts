@@ -20,6 +20,12 @@ import {
 import { roles, statuses, kinds, isEvent, topics, modules, widgets } from './wz-common';
 import { processRows, reverse, invite } from './wz-import';
 import { readZone, publication, searchZone } from './wz-read';
+import {
+  ensureProjectGuidelineSchema,
+  readGuidelineUpload,
+  toPdfUint8Array,
+  guidelinePdfResponse,
+} from './wz-guidelines';
 
 const number = z.number().int().min(0).max(1000000000),
   percent = number.max(100);
@@ -512,6 +518,11 @@ async function mutate(c: Context, action: string, input: unknown) {
         p,
       );
     await record(action, b.task, { p, decision: b.decision, score: b.score });
+  } else if (action === 'guideline_remove') {
+    guard(p && manage);
+    const existing = await first('SELECT filename FROM wz_project_guidelines WHERE project_id=?', p);
+    await run('DELETE FROM wz_project_guidelines WHERE project_id=?', p);
+    await record('guideline_remove', p, { filename: existing?.filename ?? null });
   } else fail('Unknown operation.', 404);
   return { saved: true };
 }
@@ -526,6 +537,52 @@ export async function workzone(req: Request, u: Actor) {
   if (pilot() && write && ['import','reverse','invite','team'].includes(action))
     guard(false, 'Use the workforce approval flow.', 403);
   if (action.startsWith('p2.') || action.startsWith('p5.')) return foundationAction(req, u, p, action);
+  await ensureProjectGuidelineSchema();
+  if (write && action === 'guideline') {
+    guard(p, 'Choose a project first.', 400);
+    await transaction(false, async (tx) => {
+      const c = await context(tx, u, p);
+      guard(c.manage);
+    });
+    const { filename, bytes } = await readGuidelineUpload(req);
+    const now = Date.now();
+    return transaction(true, async (tx) => {
+      const c = await context(tx, u, p);
+      guard(c.manage);
+      await tx.execute(
+        stmt(
+          `INSERT INTO wz_project_guidelines(project_id, filename, size_bytes, content, uploaded_by, uploaded_at)
+           VALUES(?, ?, ?, ?, ?, ?)
+           ON CONFLICT(project_id) DO UPDATE SET
+             filename = excluded.filename,
+             size_bytes = excluded.size_bytes,
+             content = excluded.content,
+             uploaded_by = excluded.uploaded_by,
+             uploaded_at = excluded.uploaded_at`,
+          p,
+          filename,
+          bytes.length,
+          bytes,
+          u.id,
+          now,
+        ),
+      );
+      await c.record('guideline_upload', p, { filename, size_bytes: bytes.length });
+      const uploader = await c.first('SELECT name FROM users WHERE id=?', u.id);
+      return Response.json(
+        {
+          saved: true,
+          guideline: {
+            filename,
+            size_bytes: bytes.length,
+            uploaded_at: now,
+            uploaded_by_name: uploader?.name ?? null,
+          },
+        },
+        { headers: { 'Cache-Control': 'private, no-store' } },
+      );
+    });
+  }
   const input = write ? await req.json() : null;
   if (write && action === 'invite') return Response.json(await invite(u, input.id));
   const owner = await superAdmin(u);
@@ -535,6 +592,19 @@ export async function workzone(req: Request, u: Actor) {
       return Response.json(await searchZone(c, url.searchParams.get('q') || ''), {
         headers: { 'Cache-Control': 'private, no-store' },
       });
+    if (!write && action === 'guideline') {
+      guard(p, 'Choose a project first.', 400);
+      const file = await c.first(
+        'SELECT filename, content FROM wz_project_guidelines WHERE project_id=?',
+        p,
+      );
+      guard(file, 'Project guideline PDF unavailable.', 404);
+      return guidelinePdfResponse(
+        toPdfUint8Array(file.content),
+        String(file.filename),
+        url.searchParams.get('download') === '1',
+      );
+    }
     if (!write && action === 'file') {
       const key = uid.parse(url.searchParams.get('id'));
       await publication(c, key);

@@ -3,6 +3,7 @@ import type {Row} from '@/lib/workspace-row';
 import {preparePreview} from './wz-preview';
 import {workforceAccess} from './p5-access';
 import {workzone} from './workzone';
+import {ensureProjectGuidelineSchema} from './wz-guidelines';
 import {superAdmin} from './wz-access';
 import {activate} from './wz-import';
 import {reserved} from './wz-owner.mjs';
@@ -63,6 +64,7 @@ function ensureAllSchemas() {
             ensureWorkAccountDeletion(),
             ensureClaimsSchema(client),
             ensureClaimDetailsSchema(client),
+            ensureProjectGuidelineSchema(),
         ]).catch(error => { schemasReady = undefined; throw error; });
     }
     return schemasReady;

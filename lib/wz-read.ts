@@ -128,13 +128,25 @@ export async function readZone(c: Context, url: URL) {
     );
   }
   if (p) {
-    queries.push({
-      key: 'team',
-      s: stmt(
-        `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}s.photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
-        p,
-      ),
-    });
+    queries.push(
+      {
+        key: 'guideline',
+        s: stmt(
+          `SELECT g.filename, g.size_bytes, g.uploaded_at, u.name AS uploaded_by_name
+           FROM wz_project_guidelines g
+           LEFT JOIN users u ON u.id = g.uploaded_by
+           WHERE g.project_id = ?`,
+          p,
+        ),
+      },
+      {
+        key: 'team',
+        s: stmt(
+          `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}s.photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
+          p,
+        ),
+      },
+    );
     if (manage && view === 'team') {
       queries.push({
         key: 'candidates',
@@ -313,6 +325,7 @@ export async function readZone(c: Context, url: URL) {
     admin,
   };
   if (map.personal) result.personal = map.personal[0];
+  if (p) result.guideline = map.guideline?.[0] ?? null;
   if (map.history) result.history = map.history;
   if (map.receipts) result.receipts = map.receipts;
   if (map.team) result.team = map.team;

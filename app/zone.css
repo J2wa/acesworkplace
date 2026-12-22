@@ -3369,3 +3369,230 @@ a.z-compact-row:hover {
     transition: none;
   }
 }
+
+/* ============================================================================
+   Project Guideline PDF Upload & Preview
+   ============================================================================ */
+.z-overview-sec--full {
+  grid-column: 1 / -1;
+}
+
+.z-pdf-card {
+  display: grid;
+  gap: 14px;
+}
+
+.z-pdf-section-gap {
+  margin-top: 14px;
+}
+
+.z-pdf-current {
+  display: grid;
+  gap: 10px;
+}
+
+.z-pdf-viewer {
+  display: grid;
+  gap: 10px;
+}
+
+.z-pdf-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.z-pdf-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.z-pdf-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--green-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.z-pdf-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.z-pdf-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.z-pdf-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.z-pdf-frame-wrap {
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.z-pdf-preview {
+  display: block;
+  width: 100%;
+  height: 600px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.z-pdf-viewer--compact .z-pdf-preview {
+  height: 520px;
+}
+
+.z-pdf-dropzone {
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 12px;
+  padding: 20px 18px;
+  background: var(--surface-2);
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.z-pdf-dropzone.is-dragging {
+  border-color: var(--accent);
+  background: var(--green-soft);
+}
+
+.z-pdf-dropzone-inner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.z-pdf-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.z-pdf-dropzone-inner strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.zone .z-pdf-browse-link {
+  display: inline;
+  color: var(--blue);
+  font-size: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.zone .z-pdf-browse-link:first-letter {
+  text-transform: none;
+}
+
+.z-pdf-staged {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--green-soft) 35%, var(--surface));
+}
+
+.z-pdf-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.z-pdf-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.zone button.z-btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.zone button.z-btn-danger:hover {
+  filter: brightness(0.94);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.zone button.z-pdf-remove-btn {
+  color: var(--danger);
+}
+
+.zone button.z-pdf-remove-btn:hover {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+
+.z-pdf-feedback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.z-pdf-feedback--ok {
+  color: var(--success, #15803d);
+  font-weight: 550;
+}
+
+@media (max-width: 640px) {
+  .z-pdf-preview,
+  .z-pdf-viewer--compact .z-pdf-preview {
+    height: 420px;
+  }
+
+  .z-pdf-actions {
+    width: 100%;
+  }
+}
+

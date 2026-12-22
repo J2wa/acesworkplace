@@ -155,6 +155,103 @@ try {
   assert.equal(download.status, 200);
   assert.equal(await download.text(), '%PDF-Test');
   await request(employee, 'zone?project=' + b + '&action=file&id=' + doc.id, null, 403);
+  const uploadGuideline = async (who, p, file, expectedStatus = 200) => {
+    const form = new FormData();
+    form.append('file', file);
+    const r = await handle(
+      new Request(base + '/api/zone?project=' + p + '&action=guideline', {
+        method: 'POST',
+        headers: { cookie: who, origin: base },
+        body: form,
+      }),
+    );
+    const body = await r.json();
+    assert.equal(r.status, expectedStatus, 'guideline upload ' + JSON.stringify(body).slice(0, 150));
+    checks++;
+    return body;
+  };
+  const pdfV1 = '%PDF-1.7\n1 0 obj << >> endobj\n%%EOF';
+  const uploadedV1 = await uploadGuideline(
+    manager,
+    a,
+    new File([pdfV1], 'Audio Guide v1.pdf', { type: 'application/pdf' }),
+  );
+  assert.equal(uploadedV1.saved, true);
+  assert.equal(uploadedV1.guideline.filename, 'Audio Guide v1.pdf');
+  assert.equal(uploadedV1.guideline.size_bytes, Buffer.byteLength(pdfV1));
+  for (const v of ['settings', 'resources', 'overview']) {
+    const actor = v === 'settings' ? manager : employee;
+    const res = await get(actor, a, v);
+    assert.equal(res.guideline.filename, 'Audio Guide v1.pdf');
+    assert.equal(res.guideline.size_bytes, Buffer.byteLength(pdfV1));
+    assert.equal(res.guideline.content, undefined);
+    assert(res.guideline.uploaded_at > 0);
+    assert(res.guideline.uploaded_by_name);
+  }
+  const previewPdf = await handle(
+    new Request(base + '/api/zone?project=' + a + '&action=guideline', {
+      headers: { cookie: employee },
+    }),
+  );
+  assert.equal(previewPdf.status, 200);
+  assert.equal(previewPdf.headers.get('content-type'), 'application/pdf');
+  assert.match(previewPdf.headers.get('content-disposition') || '', /^inline;/);
+  assert.equal(await previewPdf.text(), pdfV1);
+  checks++;
+  const downloadPdf = await handle(
+    new Request(base + '/api/zone?project=' + a + '&action=guideline&download=1', {
+      headers: { cookie: employee },
+    }),
+  );
+  assert.equal(downloadPdf.status, 200);
+  assert.match(downloadPdf.headers.get('content-disposition') || '', /^attachment;/);
+  checks++;
+  await request(employee, 'zone?project=' + b + '&action=guideline', null, 403);
+  await uploadGuideline(
+    employee,
+    a,
+    new File([pdfV1], 'nope.pdf', { type: 'application/pdf' }),
+    403,
+  );
+  await post(employee, a, 'guideline_remove', {}, 403);
+  await uploadGuideline(
+    manager,
+    a,
+    new File(['not a pdf'], 'fake.pdf', { type: 'application/pdf' }),
+    400,
+  );
+  await uploadGuideline(
+    manager,
+    a,
+    new File([pdfV1], 'guide.txt', { type: 'text/plain' }),
+    400,
+  );
+  const oversized = new Uint8Array(4 * 1024 * 1024 + 10);
+  oversized.set(Buffer.from('%PDF-'));
+  await uploadGuideline(
+    manager,
+    a,
+    new File([oversized], 'big.pdf', { type: 'application/pdf' }),
+    413,
+  );
+  const pdfV2 = '%PDF-1.7\n%updated\n%%EOF';
+  const uploadedV2 = await uploadGuideline(
+    manager,
+    a,
+    new File([pdfV2], 'Audio Guide v2.pdf', { type: 'application/pdf' }),
+  );
+  assert.equal(uploadedV2.guideline.filename, 'Audio Guide v2.pdf');
+  const previewV2 = await handle(
+    new Request(base + '/api/zone?project=' + a + '&action=guideline', {
+      headers: { cookie: employee },
+    }),
+  );
+  assert.equal(previewV2.status, 200);
+  assert.equal(await previewV2.text(), pdfV2);
+  checks++;
+  await post(manager, a, 'guideline_remove', {});
+  assert.equal((await get(manager, a, 'settings')).guideline, null);
+  await request(employee, 'zone?project=' + a + '&action=guideline', null, 404);
   await post(manager, a, 'template', { name: 'No', config: {} }, 403);
   await post(admin, a, 'template', {
     name: 'Template',
