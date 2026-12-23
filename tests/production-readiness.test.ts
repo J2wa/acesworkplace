@@ -161,6 +161,10 @@ test('releaseP2P5 applies 0021 atomically, defers and installs P5 triggers idemp
     const migs = await db.execute('SELECT name FROM workhub_migrations ORDER BY name');
     assert.deepEqual(migs.rows.map((r) => String(r.name)), [
       '0021_p2_p5_production.sql',
+      '0023_unified_recruitment_marketplace_preview.sql',
+      '0024_returning_employee.sql',
+      '0025_password_reset.sql',
+      '0026_account_detection_index.sql',
       'p5-enforcement-triggers.sql',
     ]);
     const users = await db.execute('SELECT count(*) c FROM users');

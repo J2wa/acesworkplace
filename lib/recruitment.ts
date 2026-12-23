@@ -39,6 +39,26 @@ export const ONBOARDING_STATUS_LABELS: Record<string, string> = {
   cancelled: 'Cancelled',
 };
 
+export const WORKZONE_ACCOUNT_STATUSES = [
+  'no_existing_account',
+  'existing_active_account',
+  'pending_onboarding',
+  'inactive_account',
+  'existing_requires_binding',
+  'ambiguous_or_unavailable',
+] as const;
+
+export type WorkzoneAccountStatus = (typeof WORKZONE_ACCOUNT_STATUSES)[number];
+
+export const WORKZONE_ACCOUNT_STATUS_LABELS: Record<WorkzoneAccountStatus, string> = {
+  no_existing_account: 'No existing account',
+  existing_active_account: 'Existing active account',
+  pending_onboarding: 'Pending onboarding',
+  inactive_account: 'Inactive account',
+  existing_requires_binding: 'Existing account requires identity binding',
+  ambiguous_or_unavailable: 'Ambiguous match / unable to verify',
+};
+
 type CareersApplicantRecord = {
   applicantId: string;
   fullName: string;
@@ -317,7 +337,7 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
 async function reviewableEmployee(person: CareersApplicantRecord) {
   const email = person.email.trim().toLowerCase();
   if (!person.emailVerified || person.banned || person.ambiguousIdentity || reserved(email) ||
-      !person.consent.current || person.consent.state==='withdrawn' || person.applicationStatus!=='shortlisted') return null;
+      !person.consent.current || person.consent.state==='withdrawn') return null;
   const rows = await all(
     `SELECT u.id,u.name,u.email FROM users u
      WHERE lower(trim(u.email))=? AND u.role='EMPLOYEE' AND u.active=1
@@ -332,7 +352,11 @@ async function reviewableEmployee(person: CareersApplicantRecord) {
   return match ? {id:String(match.id),name:String(match.name),email:String(match.email)} : null;
 }
 
-export async function approveEmployeeLink(actor: Actor, input: unknown) {
+export async function approveEmployeeLink(
+  actor: Actor,
+  input: unknown,
+  opts?: { delegatedActorId?: string | null },
+) {
   guard(actor.role==='ADMIN');
   const b=z.object({applicantId:z.string().min(1).max(100).regex(/^[\w-]+$/),
     employeeId:z.string().min(1).max(100), email:z.string().email(),
@@ -341,24 +365,651 @@ export async function approveEmployeeLink(actor: Actor, input: unknown) {
   const {applicant}=await callCareers<{applicant:CareersApplicantRecord}>(
     '/api/v1/workzone/recruitment/applicants/'+encodeURIComponent(b.applicantId),'GET',actor.id);
   const candidate=await reviewableEmployee(applicant);
+  const normalizedEmail = b.email.trim().toLowerCase();
   guard(candidate && applicant.applicantId===b.applicantId && applicant.fullName===b.applicantName &&
-    candidate.id===b.employeeId && candidate.name===b.employeeName && candidate.email===b.email,
+    candidate.id===b.employeeId && candidate.name===b.employeeName && candidate.email.trim().toLowerCase()===normalizedEmail,
     'The identities changed or could not be verified. Refresh Recruitment.',409);
   await transaction(true,async tx=>{
     const inserted=await tx.execute(stmt(
       `INSERT OR IGNORE INTO p5_people(person,employee,approved_by,restricted)
-       SELECT ?,u.id,?,0 FROM users u WHERE u.id=? AND u.email=? AND u.name=? AND u.active=1 AND u.role='EMPLOYEE'
+       SELECT ?,u.id,?,0 FROM users u WHERE u.id=? AND lower(trim(u.email))=lower(trim(?)) AND u.name=? AND u.active=1 AND u.role='EMPLOYEE'
         AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
         AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='ADMIN' AND active=1)
         AND NOT EXISTS(SELECT 1 FROM users other WHERE other.id<>u.id AND lower(trim(other.email))=lower(trim(u.email)))
         AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
         AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE (applicant_id=? OR workzone_user_id=u.id) AND ${ACTIVE_STATUS_SQL})`,
-      b.applicantId,actor.id,b.employeeId,b.email,b.employeeName,actor.id,b.applicantId));
+      b.applicantId,actor.id,b.employeeId,normalizedEmail,b.employeeName,actor.id,b.applicantId));
     guard(inserted.rowsAffected===1,'An account is already linked or unavailable.',409);
-    await tx.execute(audit(actor,'recruitment_link',b.applicantId,'employee_link_approved',null,{employeeId:b.employeeId}));
+    await tx.execute(audit(actor,'recruitment_link',b.applicantId,'employee_link_approved',null,{
+      employeeId:b.employeeId,
+      ...(opts?.delegatedActorId ? { delegatedActorId: opts.delegatedActorId } : {}),
+    }));
   });
   return {linked:true};
+}
+
+export async function approveEmployeeLinkFromService(
+  delegatedActorId: string | null,
+  input: unknown,
+) {
+  await ensureUnifiedSchema();
+  const adminId = await resolveInvitingAdminId(delegatedActorId);
+  const adminRow = await one(
+    `SELECT id, role, email FROM users WHERE id=? AND role='ADMIN' AND active=1 LIMIT 1`,
+    adminId,
+  );
+  guard(adminRow, 'No active Workzone administrator is available to approve this link.', 503);
+  return approveEmployeeLink(
+    {
+      id: String(adminRow.id),
+      role: String(adminRow.role),
+      email: String(adminRow.email),
+    },
+    input,
+    { delegatedActorId },
+  );
+}
+
+const accountDetectionInputSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        key: z.string().trim().min(1).max(160),
+        applicantId: z
+          .string()
+          .trim()
+          .regex(/^[a-zA-Z0-9_-]{1,100}$/)
+          .nullable()
+          .optional(),
+        email: z.string().max(254).nullable().optional(),
+        careersAmbiguousIdentity: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+  mode: z.enum(['auto', 'manual', 'batch']).optional().default('auto'),
+  source: z.enum(['applications', 'talent_bench', 'recruiter_contacts']).optional(),
+});
+
+export type DetectedWorkzoneAccountSummary = {
+  workzoneUserId: string;
+  displayName: string;
+  maskedEmail: string;
+  accountActive: boolean;
+  hasLoginCredentials: boolean;
+  role: 'EMPLOYEE';
+  onboardingStatus: string | null;
+  onboardingId: string | null;
+  assignedProjectCount: number;
+  assignedProjects: Array<{ projectId: string; name: string; role: string }>;
+  signedContractCount: number;
+  unsignedContractCount: number;
+  linkReviewEligible: boolean;
+};
+
+export type DetectedWorkzoneAccountItem = {
+  key: string;
+  applicantId: string | null;
+  status: WorkzoneAccountStatus;
+  statusLabel: string;
+  reasonCode: string;
+  verifiedBinding: boolean;
+  canOnboardNew: boolean;
+  canReviewExisting: boolean;
+  workzoneAccount: DetectedWorkzoneAccountSummary | null;
+};
+
+function makeEmptyAccountCounts(): Record<WorkzoneAccountStatus, number> {
+  return {
+    no_existing_account: 0,
+    existing_active_account: 0,
+    pending_onboarding: 0,
+    inactive_account: 0,
+    existing_requires_binding: 0,
+    ambiguous_or_unavailable: 0,
+  };
+}
+
+function minimalWorkzoneSummary(
+  row: {
+    id: string;
+    name: string;
+    email: string;
+    active: boolean;
+    hasLogin: boolean;
+    onboardingStatus: string | null;
+    onboardingId: string | null;
+    linkReviewEligible: boolean;
+  },
+): DetectedWorkzoneAccountSummary {
+  return {
+    workzoneUserId: row.id,
+    displayName: row.name,
+    maskedEmail: maskEmail(row.email),
+    accountActive: row.active,
+    hasLoginCredentials: row.hasLogin,
+    role: 'EMPLOYEE',
+    onboardingStatus: row.onboardingStatus,
+    onboardingId: row.onboardingId,
+    assignedProjectCount: 0,
+    assignedProjects: [],
+    signedContractCount: 0,
+    unsignedContractCount: 0,
+    linkReviewEligible: row.linkReviewEligible,
+  };
+}
+
+export async function detectWorkzoneAccountsBatch(
+  delegatedActorId: string | null,
+  rawInput: unknown,
+) {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  const parsed = accountDetectionInputSchema.parse(rawInput);
+  const batchId = id();
+  const results: DetectedWorkzoneAccountItem[] = [];
+  const counts = makeEmptyAccountCounts();
+
+  const totalTemplateRow = await one(`SELECT count(*) AS n FROM contract_templates`);
+  const totalTemplates = Number(totalTemplateRow?.n ?? 0);
+
+  for (const item of parsed.items) {
+    const applicantId = item.applicantId ?? null;
+    const rawEmail = typeof item.email === 'string' ? item.email.trim().toLowerCase() : '';
+    const emailCheck = rawEmail ? z.string().email().safeParse(rawEmail) : null;
+    const normalizedEmail = emailCheck?.success ? rawEmail : '';
+
+    const push = (
+      status: WorkzoneAccountStatus,
+      reasonCode: string,
+      opts: {
+        verifiedBinding?: boolean;
+        canOnboardNew?: boolean;
+        canReviewExisting?: boolean;
+        workzoneAccount?: DetectedWorkzoneAccountSummary | null;
+      } = {},
+    ) => {
+      counts[status]++;
+      results.push({
+        key: item.key,
+        applicantId,
+        status,
+        statusLabel: WORKZONE_ACCOUNT_STATUS_LABELS[status],
+        reasonCode,
+        verifiedBinding: Boolean(opts.verifiedBinding),
+        canOnboardNew: Boolean(opts.canOnboardNew),
+        canReviewExisting: Boolean(opts.canReviewExisting),
+        workzoneAccount: opts.workzoneAccount ?? null,
+      });
+    };
+
+    if (item.careersAmbiguousIdentity === true) {
+      push('ambiguous_or_unavailable', 'careers_ambiguous_identity');
+      continue;
+    }
+
+    if ((rawEmail && !normalizedEmail) || (!applicantId && !normalizedEmail)) {
+      push('ambiguous_or_unavailable', 'invalid_lookup_input');
+      continue;
+    }
+
+    let resolved = false;
+
+    if (applicantId) {
+      const binding = await one(
+        `SELECT p.employee, p.approved_by, p.restricted, u.name, u.email, u.role, u.active,
+                (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL) AS has_login,
+                EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id) AS deleted,
+                EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id) AS exited
+         FROM p5_people p
+         JOIN users u ON u.id = p.employee
+         WHERE p.person = ?
+         LIMIT 1`,
+        applicantId,
+      );
+
+      const activeObByApplicant = await one(
+        `SELECT id, status, identity_resolution
+         FROM wz_recruitment_onboardings
+         WHERE applicant_id = ? AND ${ACTIVE_STATUS_SQL}
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        applicantId,
+      );
+
+      if (binding) {
+        resolved = true;
+        const bindingEmail = String(binding.email).trim().toLowerCase();
+        const bindingUserId = String(binding.employee);
+        const bindingName = String(binding.name);
+        const bindingActive = Number(binding.active) === 1;
+        const bindingHasLogin = Number(binding.has_login) === 1;
+        const bindingRestricted = Number(binding.restricted) === 1;
+        const bindingDeleted = Number(binding.deleted) === 1;
+        const bindingExited = Number(binding.exited) === 1;
+
+        if (String(binding.role) !== 'EMPLOYEE' || reserved(bindingEmail)) {
+          push('ambiguous_or_unavailable', 'reserved_or_admin_account');
+          continue;
+        }
+
+        if (!binding.approved_by) {
+          push('existing_requires_binding', 'pending_identity_link_approval', {
+            verifiedBinding: false,
+            canOnboardNew: false,
+            canReviewExisting: true,
+            workzoneAccount: minimalWorkzoneSummary({
+              id: bindingUserId,
+              name: bindingName,
+              email: bindingEmail,
+              active: bindingActive && !bindingDeleted && !bindingExited,
+              hasLogin: bindingHasLogin,
+              onboardingStatus: activeObByApplicant ? String(activeObByApplicant.status) : null,
+              onboardingId: activeObByApplicant ? String(activeObByApplicant.id) : null,
+              linkReviewEligible: false,
+            }),
+          });
+          continue;
+        }
+
+        if (normalizedEmail && normalizedEmail !== bindingEmail) {
+          push('ambiguous_or_unavailable', 'verified_binding_email_mismatch', {
+            verifiedBinding: true,
+            canOnboardNew: false,
+            canReviewExisting: false,
+            workzoneAccount: null,
+          });
+          continue;
+        }
+
+        if (!bindingActive || bindingDeleted || bindingExited) {
+          const reasonCode = bindingDeleted
+            ? 'deleted_user'
+            : bindingExited
+              ? 'exited_employee'
+              : 'inactive_user';
+          push('inactive_account', reasonCode, {
+            verifiedBinding: true,
+            canOnboardNew: false,
+            canReviewExisting: true,
+            workzoneAccount: minimalWorkzoneSummary({
+              id: bindingUserId,
+              name: bindingName,
+              email: bindingEmail,
+              active: false,
+              hasLogin: bindingHasLogin,
+              onboardingStatus: activeObByApplicant ? String(activeObByApplicant.status) : null,
+              onboardingId: activeObByApplicant ? String(activeObByApplicant.id) : null,
+              linkReviewEligible: false,
+            }),
+          });
+          continue;
+        }
+
+        const activeOb =
+          activeObByApplicant ??
+          (await one(
+            `SELECT id, status, identity_resolution
+             FROM wz_recruitment_onboardings
+             WHERE workzone_user_id = ? AND ${ACTIVE_STATUS_SQL}
+             ORDER BY updated_at DESC
+             LIMIT 1`,
+            bindingUserId,
+          ));
+
+        if (
+          activeOb &&
+          (String(activeOb.identity_resolution) === 'new_pending_account' ||
+            bindingRestricted ||
+            !bindingHasLogin)
+        ) {
+          push('pending_onboarding', `active_onboarding_${String(activeOb.status)}`, {
+            verifiedBinding: true,
+            canOnboardNew: false,
+            canReviewExisting: true,
+            workzoneAccount: minimalWorkzoneSummary({
+              id: bindingUserId,
+              name: bindingName,
+              email: bindingEmail,
+              active: true,
+              hasLogin: bindingHasLogin,
+              onboardingStatus: String(activeOb.status),
+              onboardingId: String(activeOb.id),
+              linkReviewEligible: false,
+            }),
+          });
+          continue;
+        }
+
+        if (bindingRestricted || !bindingHasLogin) {
+          const latestOb = await one(
+            `SELECT id, status FROM wz_recruitment_onboardings
+             WHERE workzone_user_id = ?
+             ORDER BY updated_at DESC
+             LIMIT 1`,
+            bindingUserId,
+          );
+          if (latestOb && TERMINAL_OR_FAILED.has(String(latestOb.status))) {
+            push('inactive_account', 'onboarding_incomplete_inactive', {
+              verifiedBinding: true,
+              canOnboardNew: false,
+              canReviewExisting: true,
+              workzoneAccount: minimalWorkzoneSummary({
+                id: bindingUserId,
+                name: bindingName,
+                email: bindingEmail,
+                active: true,
+                hasLogin: bindingHasLogin,
+                onboardingStatus: String(latestOb.status),
+                onboardingId: String(latestOb.id),
+                linkReviewEligible: false,
+              }),
+            });
+          } else {
+            push('pending_onboarding', 'pending_account_setup', {
+              verifiedBinding: true,
+              canOnboardNew: false,
+              canReviewExisting: true,
+              workzoneAccount: minimalWorkzoneSummary({
+                id: bindingUserId,
+                name: bindingName,
+                email: bindingEmail,
+                active: true,
+                hasLogin: bindingHasLogin,
+                onboardingStatus: latestOb ? String(latestOb.status) : null,
+                onboardingId: latestOb ? String(latestOb.id) : null,
+                linkReviewEligible: false,
+              }),
+            });
+          }
+          continue;
+        }
+
+        const projectRows = await all(
+          `SELECT pa.project_id, p.name, coalesce(r.role, 'Contributor') AS role
+           FROM project_assignments pa
+           JOIN projects p ON p.id = pa.project_id
+           LEFT JOIN wz_roles r ON r.project_id = pa.project_id AND r.user_id = pa.user_id
+           WHERE pa.user_id = ?
+             AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='projects' AND d.entity_id=p.id)
+           ORDER BY p.name ASC`,
+          bindingUserId,
+        );
+        const signedRow = await one(
+          `SELECT count(DISTINCT ca.template_id) AS n
+           FROM contract_assignments ca
+           JOIN contract_signatures cs ON cs.assignment_id = ca.id
+           JOIN contract_templates t ON t.id = ca.template_id
+           WHERE ca.user_id = ?`,
+          bindingUserId,
+        );
+        const signedContractCount = Number(signedRow?.n ?? 0);
+        const unsignedContractCount = Math.max(0, totalTemplates - signedContractCount);
+
+        push('existing_active_account', 'verified_active_employee', {
+          verifiedBinding: true,
+          canOnboardNew: false,
+          canReviewExisting: true,
+          workzoneAccount: {
+            workzoneUserId: bindingUserId,
+            displayName: bindingName,
+            maskedEmail: maskEmail(bindingEmail),
+            accountActive: true,
+            hasLoginCredentials: true,
+            role: 'EMPLOYEE',
+            onboardingStatus: activeOb ? String(activeOb.status) : null,
+            onboardingId: activeOb ? String(activeOb.id) : null,
+            assignedProjectCount: projectRows.length,
+            assignedProjects: projectRows.map((p) => ({
+              projectId: String(p.project_id),
+              name: String(p.name),
+              role: String(p.role),
+            })),
+            signedContractCount,
+            unsignedContractCount,
+            linkReviewEligible: false,
+          },
+        });
+        continue;
+      }
+
+      if (activeObByApplicant) {
+        resolved = true;
+        push('pending_onboarding', `active_onboarding_${String(activeObByApplicant.status)}`, {
+          verifiedBinding: false,
+          canOnboardNew: false,
+          canReviewExisting: true,
+          workzoneAccount: null,
+        });
+        continue;
+      }
+    }
+
+    if (resolved) continue;
+
+    if (!normalizedEmail) {
+      push('ambiguous_or_unavailable', 'missing_email');
+      continue;
+    }
+
+    if (reserved(normalizedEmail)) {
+      push('ambiguous_or_unavailable', 'reserved_or_admin_account');
+      continue;
+    }
+
+    const matches = await all(
+      `SELECT u.id, u.name, u.email, u.role, u.active,
+              (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL) AS has_login,
+              EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id) AS deleted,
+              EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id) AS exited,
+              p.person AS bound_person,
+              p.approved_by AS bound_approved_by,
+              p.restricted AS bound_restricted
+       FROM users u
+       LEFT JOIN p5_people p ON p.employee = u.id
+       WHERE lower(trim(u.email)) = ?`,
+      normalizedEmail,
+    );
+
+    if (matches.length === 0) {
+      const emailOb = await one(
+        `SELECT id, status FROM wz_recruitment_onboardings
+         WHERE lower(trim(applicant_email)) = ? AND ${ACTIVE_STATUS_SQL}
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        normalizedEmail,
+      );
+      if (emailOb) {
+        push('pending_onboarding', 'active_onboarding_email_match', {
+          verifiedBinding: false,
+          canOnboardNew: false,
+          canReviewExisting: true,
+          workzoneAccount: null,
+        });
+      } else {
+        push('no_existing_account', 'no_match', {
+          verifiedBinding: false,
+          canOnboardNew: true,
+          canReviewExisting: false,
+          workzoneAccount: null,
+        });
+      }
+      continue;
+    }
+
+    if (matches.length > 1) {
+      push('ambiguous_or_unavailable', 'multiple_email_matches');
+      continue;
+    }
+
+    const u = matches[0];
+    const userId = String(u.id);
+    const userName = String(u.name);
+    const userEmail = String(u.email).trim().toLowerCase();
+    const userActive = Number(u.active) === 1;
+    const userHasLogin = Number(u.has_login) === 1;
+    const userDeleted = Number(u.deleted) === 1;
+    const userExited = Number(u.exited) === 1;
+    const boundPerson = u.bound_person ? String(u.bound_person) : null;
+    const boundRestricted = Number(u.bound_restricted ?? 0) === 1;
+
+    if (String(u.role) !== 'EMPLOYEE') {
+      push('ambiguous_or_unavailable', 'reserved_or_admin_account');
+      continue;
+    }
+
+    if (boundPerson && applicantId && boundPerson !== applicantId) {
+      push('ambiguous_or_unavailable', 'bound_to_different_applicant');
+      continue;
+    }
+
+    if (!userActive || userDeleted || userExited) {
+      const reasonCode = userDeleted
+        ? 'deleted_user'
+        : userExited
+          ? 'exited_employee'
+          : 'inactive_user';
+      push('inactive_account', reasonCode, {
+        verifiedBinding: false,
+        canOnboardNew: false,
+        canReviewExisting: true,
+        workzoneAccount: minimalWorkzoneSummary({
+          id: userId,
+          name: userName,
+          email: userEmail,
+          active: false,
+          hasLogin: userHasLogin,
+          onboardingStatus: null,
+          onboardingId: null,
+          linkReviewEligible: false,
+        }),
+      });
+      continue;
+    }
+
+    const activeOb = await one(
+      `SELECT id, status, identity_resolution
+       FROM wz_recruitment_onboardings
+       WHERE workzone_user_id = ? AND ${ACTIVE_STATUS_SQL}
+       ORDER BY updated_at DESC
+       LIMIT 1`,
+      userId,
+    );
+
+    if (
+      activeOb &&
+      (String(activeOb.identity_resolution) === 'new_pending_account' ||
+        !userHasLogin ||
+        boundRestricted)
+    ) {
+      push('pending_onboarding', `active_onboarding_${String(activeOb.status)}`, {
+        verifiedBinding: false,
+        canOnboardNew: false,
+        canReviewExisting: true,
+        workzoneAccount: minimalWorkzoneSummary({
+          id: userId,
+          name: userName,
+          email: userEmail,
+          active: true,
+          hasLogin: userHasLogin,
+          onboardingStatus: String(activeOb.status),
+          onboardingId: String(activeOb.id),
+          linkReviewEligible: false,
+        }),
+      });
+      continue;
+    }
+
+    if (!userHasLogin || boundRestricted) {
+      const latestOb = await one(
+        `SELECT id, status FROM wz_recruitment_onboardings
+         WHERE workzone_user_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+        userId,
+      );
+      if (latestOb && TERMINAL_OR_FAILED.has(String(latestOb.status))) {
+        push('inactive_account', 'onboarding_incomplete_inactive', {
+          verifiedBinding: false,
+          canOnboardNew: false,
+          canReviewExisting: true,
+          workzoneAccount: minimalWorkzoneSummary({
+            id: userId,
+            name: userName,
+            email: userEmail,
+            active: true,
+            hasLogin: userHasLogin,
+            onboardingStatus: String(latestOb.status),
+            onboardingId: String(latestOb.id),
+            linkReviewEligible: false,
+          }),
+        });
+      } else {
+        push('pending_onboarding', 'pending_account_setup', {
+          verifiedBinding: false,
+          canOnboardNew: false,
+          canReviewExisting: true,
+          workzoneAccount: minimalWorkzoneSummary({
+            id: userId,
+            name: userName,
+            email: userEmail,
+            active: true,
+            hasLogin: userHasLogin,
+            onboardingStatus: latestOb ? String(latestOb.status) : null,
+            onboardingId: latestOb ? String(latestOb.id) : null,
+            linkReviewEligible: false,
+          }),
+        });
+      }
+      continue;
+    }
+
+    push('existing_requires_binding', 'unlinked_email_match', {
+      verifiedBinding: false,
+      canOnboardNew: false,
+      canReviewExisting: true,
+      workzoneAccount: minimalWorkzoneSummary({
+        id: userId,
+        name: userName,
+        email: userEmail,
+        active: true,
+        hasLogin: true,
+        onboardingStatus: activeOb ? String(activeOb.status) : null,
+        onboardingId: null,
+        linkReviewEligible: Boolean(applicantId && !boundPerson && !activeOb),
+      }),
+    });
+  }
+
+  const auditAdmin = await one(
+    `SELECT id FROM users WHERE role='ADMIN' AND active=1 ORDER BY created_at ASC LIMIT 1`,
+  );
+  await stmt(
+    `INSERT INTO audit_log(id,actor_id,entity,entity_id,action,before_json,after_json,created_at)
+     VALUES(?,?,?,?,?,?,?,?)`,
+    id(),
+    auditAdmin ? String(auditAdmin.id) : null,
+    'recruitment_account_detection',
+    batchId,
+    'account_status_batch_checked',
+    null,
+    JSON.stringify({
+      delegatedActorId,
+      mode: parsed.mode,
+      source: parsed.source ?? null,
+      requestedCount: parsed.items.length,
+      counts,
+    }),
+    Date.now(),
+  ).run();
+
+  return {
+    batchId,
+    checkedAt: new Date().toISOString(),
+    counts,
+    items: results,
+  };
 }
 
 export async function listActiveRecruitmentProjects() {
@@ -829,6 +1480,22 @@ async function resolveInvitingAdminId(preferredId: string | null | undefined): P
   fail('No active Workzone administrator is available to record this onboarding.', 503);
 }
 
+async function writeTransactionWithRetry<T>(
+  fn: Parameters<typeof transaction<T>>[1],
+): Promise<T> {
+  const delays = [25, 50, 75];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transaction(true, fn);
+    } catch (err) {
+      const msg = String((err as Error)?.message || '');
+      const isBusy = msg.includes('SQLITE_BUSY') || msg.toLowerCase().includes('database is locked');
+      if (!isBusy || attempt >= delays.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
+
 export async function confirmOnboardingBatch(
   actorId: string,
   rawInput: unknown,
@@ -885,7 +1552,7 @@ export async function confirmOnboardingBatch(
     let conflict = false;
 
     try {
-      await transaction(true, async (tx) => {
+      await writeTransactionWithRetry(async (tx) => {
         const dup = (
           await tx.execute(
             stmt(
@@ -900,6 +1567,24 @@ export async function confirmOnboardingBatch(
         }
 
         if (item.resolution === 'new_pending_account') {
+          const normalizedNewEmail = item.email.trim().toLowerCase();
+          const existingEmail = (
+            await tx.execute(
+              stmt(
+                `SELECT 1 FROM users WHERE lower(trim(email)) = ? LIMIT 1`,
+                normalizedNewEmail,
+              ),
+            )
+          ).rows[0];
+          const existingBinding = (
+            await tx.execute(
+              stmt(`SELECT 1 FROM p5_people WHERE person = ? LIMIT 1`, item.applicantId),
+            )
+          ).rows[0];
+          if (existingEmail || existingBinding) {
+            conflict = true;
+            return;
+          }
           createdUserId = id();
           await tx.execute(
             stmt(
@@ -907,7 +1592,7 @@ export async function confirmOnboardingBatch(
                VALUES(?,?,?,'EMPLOYEE',1,NULL,NULL,?)`,
               createdUserId,
               item.fullName,
-              item.email.toLowerCase(),
+              normalizedNewEmail,
               now,
             ),
           );

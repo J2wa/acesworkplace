@@ -140,6 +140,10 @@ export const UNIFIED_SCHEMA_STATEMENTS = [
     started_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_users_email_normalized
+    ON users(lower(trim(email)))`,
+  `CREATE INDEX IF NOT EXISTS idx_wz_onboarding_email_normalized
+    ON wz_recruitment_onboardings(lower(trim(applicant_email)))`,
 ];
 
 let ready: Promise<unknown> | undefined;
