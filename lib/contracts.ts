@@ -21,7 +21,7 @@ export const CONTRACT_SCHEMA=[
 ];
 let ready:Promise<unknown>|undefined;
 export async function ensureContracts(){await(ready??=getClient().batch(CONTRACT_SCHEMA,'write').catch(e=>{ready=undefined;throw e;}));}
-export type OnboardingRequirements = { requires_password_change: boolean; requires_contract_signature: boolean };
+export type OnboardingRequirements = { requires_password_change: boolean; requires_contract_signature: boolean; recruitment_pending?: boolean };
 
 export async function employeeOnboarding(user: { id: string; role: string }): Promise<OnboardingRequirements> {
  if (user.role !== 'EMPLOYEE') return { requires_password_change: false, requires_contract_signature: false };
@@ -80,8 +80,9 @@ export async function renderContract(a:Row,address:string,signature?:{method:str
  }
  return doc.save();
 }
-export async function contractRoute(req:Request,u:Row & {id:string;role:string},path:string):Promise<Response>{
+export async function contractRoute(req:Request,u:Row & {id:string;role:string},path:string,opts?:{readOnly?:boolean}):Promise<Response>{
  await ensureContracts();const method=req.method;
+ if(opts?.readOnly && method!=='GET') fail('Employee Preview is read-only. Exit preview to make changes.',403);
  if(path==='users/bulk'&&method==='POST'){
   if(u.role!=='ADMIN')fail('Administrator access required.',403);
   const b=z.object({users:z.array(z.object({name:z.string().trim().min(1).max(150),email:z.string().trim().email().max(254).transform(s=>s.toLowerCase())}).strict()).min(1).max(50),initial_password:z.string().min(12).max(128)}).strict().parse(await input(req));
@@ -103,7 +104,8 @@ export async function contractRoute(req:Request,u:Row & {id:string;role:string},
   await assignAll();return json({saved:true,template_id:templateId});
  }
  if(path==='contracts'&&method==='GET'){
-  await assignAll();const contracts=await all(`SELECT a.id,a.user_id,t.title,t.sha256,u.name,u.email,a.assigned_at,s.signed_at,s.method,s.document_sha256 FROM contract_assignments a JOIN contract_templates t ON t.id=a.template_id JOIN users u ON u.id=a.user_id LEFT JOIN contract_signatures s ON s.assignment_id=a.id WHERE ${u.role==='ADMIN'?'1=1':'a.user_id=?'} ORDER BY u.name,a.assigned_at DESC`,...(u.role==='ADMIN'?[]:[u.id]));
+  if(!opts?.readOnly) await assignAll();
+  const contracts=await all(`SELECT a.id,a.user_id,t.title,t.sha256,u.name,u.email,a.assigned_at,s.signed_at,s.method,s.document_sha256 FROM contract_assignments a JOIN contract_templates t ON t.id=a.template_id JOIN users u ON u.id=a.user_id LEFT JOIN contract_signatures s ON s.assignment_id=a.id WHERE ${u.role==='ADMIN'?'1=1':'a.user_id=?'} ORDER BY u.name,a.assigned_at DESC`,...(u.role==='ADMIN'?[]:[u.id]));
   return json({contracts,consent:CONSENT,requires_password_change:(await employeeOnboarding(u)).requires_password_change,template_published:!!(await one('SELECT id FROM contract_templates LIMIT 1'))});
  }
  if(path==='contracts/preview'&&method==='POST'){
@@ -123,6 +125,8 @@ export async function contractRoute(req:Request,u:Row & {id:string;role:string},
   }
   const now=Date.now(),bytes=await renderContract(a,b.address,{method:b.method,image:b.signature_png,time:now}),hash=digest(bytes);
   await getClient().batch([stmt('INSERT INTO contract_signatures VALUES(?,?,?,?,?,?,?,?,?)',a.id,u.name,u.email,b.address,b.method,CONSENT,now,hash,Buffer.from(bytes).toString('base64')),audit(u,'contract_signatures',a.id,'signed',null,{template_sha256:a.sha256,document_sha256:hash,method:b.method,signed_at:now})],'write');
+  const { onContractSignedForOnboarding } = await import('./recruitment');
+  await onContractSignedForOnboarding(u.id).catch(()=>undefined);
   return json({signed:true,document_sha256:hash,signed_at:now});
  }
  if(path==='contracts/document'&&method==='GET'){

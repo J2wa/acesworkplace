@@ -9,9 +9,11 @@ import {workspaceRange,taskQuery} from './workspace-query';
 import {enrichTaskHours} from './workspace-aggregation';
 import type {Row} from '@/lib/workspace-row';
 type SnapshotRows = Row[];
-export async function snapshot(u: {id:string;role:string;email?:string}, q?: URLSearchParams) {
+export async function snapshot(u: {id:string;role:string;email?:string}, q?: URLSearchParams, opts?: { readOnly?: boolean }) {
   const client = getClient();
-  await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
+  if (!opts?.readOnly) {
+    await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
+  }
   const range = workspaceRange(q), lightTasks = q?.get('view') === 'tasks';
   const where = u.role === 'ADMIN' ? '' : ' WHERE t.user_id=?', args = u.role === 'ADMIN' ? [] : [u.id];
   const timeRange = lightTasks ? 't.end_ms IS NULL' : range ? '(t.end_ms IS NULL OR (t.start_ms<? AND t.end_ms>?) OR (t.start_ms<? AND t.end_ms>?))' : '1=1';
@@ -72,7 +74,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   };
 
   let rows = await runRead();
-  if (rows.due.length) {
+  if (rows.due.length && !opts?.readOnly) {
     await claimsTransaction(async () => {});
     rows = await runRead();
   }
