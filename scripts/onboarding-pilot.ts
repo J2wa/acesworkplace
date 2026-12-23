@@ -13,12 +13,14 @@ const peer = 'https://careers.acesintelligence.xyz';
 const random = () => randomBytes(48).toString('hex');
 const mailSecret = send ? process.env.WORKZONE_ONBOARDING_RELAY_SECRET : random();
 const service = send ? process.env.CAREERS_WORKZONE_SERVICE_TOKEN : random();
-const email = send ? process.env.WORKZONE_ONBOARDING_PILOT_TO : 'qa@example.test';
+// Keep the test identity separate from the recipient (who may be the reserved owner).
+const email = 'synthetic-recruit@example.test';
+const recipient = send ? process.env.WORKZONE_ONBOARDING_PILOT_TO : 'qa@example.test';
 if (send) {
   assert.ok(process.env.VERCEL_ENV==='production' && process.env.WORKZONE_ONBOARDING_MAIL_MODE==='mock');
   assert.ok(process.env.CAREERS_ORIGIN===peer && new URL(process.env.APP_URL ?? '').origin===ORIGIN);
 }
-assert.ok(mailSecret && mailSecret.length>=43 && service && service.length>=24 && email);
+assert.ok(mailSecret && mailSecret.length>=43 && service && service.length>=24 && recipient);
 const dir = mkdtempSync(join(tmpdir(),'onboarding-pilot-'));
 const dbUrl = 'file:'+join(dir,'isolated.p2.db');
 process.env = { NODE_ENV:'test', P5_LOCAL:'1', WZ_FOUNDATION_LOCAL:'1', PATH:process.env.PATH, HOME:process.env.HOME, TURSO_DATABASE_URL:dbUrl,
@@ -49,7 +51,12 @@ globalThis.fetch=async (input,init)=>{
   key=createHmac('sha256',mailSecret).update('link/v1:'+payload.mailId+':'+payload.nonce).digest('hex');
   assert.ok(!String(init.body).includes(key));
   if(!send) return Response.json({id:crypto.randomUUID()});
-  const response=await network(input,init);
+  // Override the mail envelope only. The isolated employee keeps the synthetic address.
+  // The Careers pilot endpoint independently requires its single configured recipient.
+  const body=JSON.stringify({...payload,email:recipient});
+  const headers=new Headers(init.headers);
+  headers.set('x-aces-mail-proof',createHmac('sha256',mailSecret).update('request/v1:'+body).digest('hex'));
+  const response=await network(input,{...init,headers,body});
   const result=await response.clone().json().catch(()=>({}));
   const state=['delivered','clicked','opened','accepted','status_unavailable','bounced','failed','suppressed','complained','mismatch'].includes(result.delivery)?result.delivery:'unconfirmed';
   console.log('Resend pilot status',response.status,Number(result.providerStatus)||0,state,'body match',result.linkVerified===true);
