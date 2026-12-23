@@ -2,6 +2,7 @@ import {fieldNames} from './wz-common';
 import type {Row} from '@/lib/workspace-row';
 import {preparePreview} from './wz-preview';
 import {workforceAccess} from './p5-access';
+import {pilot as workforceEnabled} from './p5-local';
 import {workzone} from './workzone';
 import {ensureProjectGuidelineSchema} from './wz-guidelines';
 import {superAdmin} from './wz-access';
@@ -439,6 +440,7 @@ export async function handle(req: Request) {
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
         if (path === 'workspace' && method === 'GET') {
             const caps = {
+                workforceManagedProjects: !preview && realUser.role === 'ADMIN' && workforceEnabled(),
                 unifiedRecruitment: !preview && realUser.role === 'ADMIN' && isUnifiedRecruitmentEnabled(),
                 projectMarketplace: isProjectMarketplaceEnabled(),
                 employeePreview: !preview && isEmployeePreviewEnabled() && Boolean(await superAdmin(realUser)),
@@ -789,7 +791,19 @@ export async function handle(req: Request) {
         }
         if (path === 'projects' && method === 'POST') {
             admin(u);
-            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: z.array(uid) }).parse(await req.json());
+            const managed = workforceEnabled();
+            const input = await req.json();
+            // Older editors resend a snapshot of the roster. Accept existing IDs, never apply
+            // the snapshot as a replacement, and reject attempts to grant access through it.
+            if (managed && input?.employee_ids !== undefined) {
+                const roster = z.object({id:uid.optional(),employee_ids:z.array(uid)}).parse(input);
+                if (roster.employee_ids.length && (!roster.id || await one(
+                    `SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (
+                       SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=requested.value
+                     ) LIMIT 1`, JSON.stringify(roster.employee_ids), roster.id
+                ))) fail('Add employees through Project assignments after workforce approval. Refresh this form if the team has changed.', 403);
+            }
+            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: managed ? z.array(uid).optional() : z.array(uid) }).parse(input);
             const eid = b.id ?? id(), old = await one('SELECT p.*,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=?', eid);
             if (b.id && await one("SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?", b.id)) fail('Restore this deleted record before editing it.',409);
             if (b.id && !old)
@@ -799,7 +813,12 @@ export async function handle(req: Request) {
             const links=resolveProjectLinks(b,old);
             const employeeApproval = b.employee_approval_enabled ?? old?.employee_approval_enabled ?? 0;
             const timeTracking = b.time_tracking_enabled ?? old?.time_tracking_enabled ?? 0;
-            const ss = [stmt('INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,status=excluded.status,hourly_target=excluded.hourly_target,rate_cents=excluded.rate_cents,color=excluded.color,pay_basis=excluded.pay_basis,spreadsheet_id=excluded.spreadsheet_id', eid, b.name, b.description, b.status, b.hourly_target, b.rate_cents, b.color, b.pay_basis, b.spreadsheet_id), stmt('DELETE FROM project_assignments WHERE project_id=? AND user_id NOT IN (SELECT value FROM json_each(?))',eid,JSON.stringify(b.employee_ids)), ...b.employee_ids.map(w => stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', eid, w)), stmt('INSERT INTO project_time_tracking(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, timeTracking), audit(u, 'projects', eid, old ? 'updated' : 'created', old, { ...b, employee_approval_enabled: employeeApproval, time_tracking_enabled: timeTracking })];
+            // Only the legacy, non-workforce mode may change assignments here.
+            const rosterWrites = !managed && b.employee_ids ? [
+                stmt('DELETE FROM project_assignments WHERE project_id=? AND user_id NOT IN (SELECT value FROM json_each(?))', eid, JSON.stringify(b.employee_ids)),
+                ...b.employee_ids.map(w => stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', eid, w)),
+            ] : [];
+            const ss = [stmt('INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,status=excluded.status,hourly_target=excluded.hourly_target,rate_cents=excluded.rate_cents,color=excluded.color,pay_basis=excluded.pay_basis,spreadsheet_id=excluded.spreadsheet_id', eid, b.name, b.description, b.status, b.hourly_target, b.rate_cents, b.color, b.pay_basis, b.spreadsheet_id), ...rosterWrites, stmt('INSERT INTO project_time_tracking(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, timeTracking), audit(u, 'projects', eid, old ? 'updated' : 'created', old, { ...b, employee_ids: managed ? undefined : b.employee_ids, employee_approval_enabled: employeeApproval, time_tracking_enabled: timeTracking })];
             ss.push(stmt('INSERT INTO project_employee_approval(project_id,enabled) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled', eid, employeeApproval));
             ss.push(stmt('INSERT INTO project_task_claiming(project_id,enabled,deadline_hours,max_active) VALUES(?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled,deadline_hours=excluded.deadline_hours,max_active=excluded.max_active',eid,claiming.enabled,claiming.deadline_hours,claiming.max_active));
             ss.push(audit(u,'project_task_claiming',eid,'updated',priorClaim,claiming));
