@@ -20,12 +20,13 @@ if (send) {
 }
 assert.ok(mailSecret && mailSecret.length>=43 && service && service.length>=24 && email);
 const dir = mkdtempSync(join(tmpdir(),'onboarding-pilot-'));
-const dbUrl = 'file:'+join(dir,'isolated.db');
-process.env = { PATH:process.env.PATH, HOME:process.env.HOME, TURSO_DATABASE_URL:dbUrl,
+const dbUrl = 'file:'+join(dir,'isolated.p2.db');
+process.env = { NODE_ENV:'test', P5_LOCAL:'1', WZ_FOUNDATION_LOCAL:'1', PATH:process.env.PATH, HOME:process.env.HOME, TURSO_DATABASE_URL:dbUrl,
   APP_URL:ORIGIN, CAREERS_ORIGIN:peer, CAREERS_WORKZONE_SERVICE_TOKEN:service,
   WORKZONE_ONBOARDING_RELAY_SECRET:mailSecret, WORKZONE_UNIFIED_RECRUITMENT_ENABLED:'true',
   WORKZONE_ONBOARDING_MAIL_MODE:'live' };
-execFileSync('node',['scripts/migrate.mjs'],{env:{PATH:process.env.PATH,TURSO_DATABASE_URL:dbUrl}});
+execFileSync('node',['scripts/migrate.mjs'],{env:{NODE_ENV:'test',PATH:process.env.PATH,TURSO_DATABASE_URL:dbUrl}});
+execFileSync('node',['scripts/enable-p5-triggers.mjs'],{env:{NODE_ENV:'test',PATH:process.env.PATH,TURSO_DATABASE_URL:dbUrl}});
 const applicant = {applicantId:'pilot-candidate',applicationId:'pilot-application',email,
   fullName:'Synthetic Pilot',banned:false,applicationStatus:'shortlisted',consent:{current:true,state:'opted_in'},
   emailVerified:false,ambiguousIdentity:false,appliedRole:'Tester'};
@@ -110,6 +111,7 @@ async function verify() {
     for(let n=0;n<23;n++)pdf.addPage([596,842]);
     await client.execute({sql:"INSERT INTO contract_templates VALUES(?,?,?,?,?,?)",args:[
       'test-contract','TEST ONLY',Buffer.from(await pdf.save()).toString('base64'),TEMPLATE_HASH,'admin-1',now]});
+    await client.execute("INSERT INTO wz_links (handoff,opportunity,project_id,creator,digest,terms,created) VALUES ('test','test','proj-target','admin-1','test','{}',1)");
     const admin=await cookieFor('admin-1');
     const input={applicantIds:[applicant.applicantId],targetProjectId:'proj-target',targetProjectRole:'Contributor'};
     const preview=await call('recruitment/onboard/preview','POST',admin,input);
@@ -145,6 +147,15 @@ async function verify() {
     assert.ok(waiting.data.onboarding?.recruitment_pending && !waiting.data.onboarding.requires_contract_signature);
     assert.equal((await call('tasks','GET',employee)).status,403);
     assert.equal((await client.execute('SELECT * FROM project_assignments')).rows.length,0);
+    // Preserve production workforce controls, including manager and test eligibility.
+    assert.equal((await activate()).status,409);
+    await client.batch([
+      "INSERT INTO wz_staffing(project_id,version,needs) VALUES('proj-target',1,'[]')",
+      "INSERT INTO p5_assignments(id,person,project,role,current_offer,manager) VALUES('assignment','pilot-candidate','proj-target','Contributor','offer','admin-1')",
+      "INSERT INTO p5_offers VALUES('offer','assignment',1,1,'{}','digest','admin-1',1,2,'2000-01-01','2099-12-31',1,'test')",
+      "INSERT INTO p5_decisions VALUES('offer','test-receipt','pilot-candidate',1,'sign',NULL,'digest','proj-target','assignment',1)",
+      "INSERT INTO p5_tests VALUES('pilot-candidate','proj-target','test','admin-1',1)"
+    ],'write');
     assert.equal((await activate()).status,200);
     const active=await call('workspace','GET',employee);
     assert.ok(active.status===200 && !active.data.onboarding?.recruitment_pending);

@@ -474,6 +474,11 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
   await ensureUnifiedSchema();
   const b = previewInputSchema.parse(rawInput);
   const project = await resolveTargetProject(b.targetProjectId);
+  if (project && await one("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'")) {
+    guard(b.targetProjectRole === 'Contributor', 'Select Contributor for a workforce-managed assignment.', 409);
+    guard(await one("SELECT 1 FROM wz_links WHERE project_id=?", project.id),
+      'Choose a workforce-linked project or select account onboarding only. Project assignment requires an approved workforce offer.', 409);
+  }
   const uniqueIds = [...new Set(b.applicantIds)].sort();
 
   const items = [];
@@ -1431,6 +1436,17 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
         )
       ).rows[0];
       guard(project, 'Target project is no longer active.', 409);
+
+      // Do not grant membership outside the existing workforce approval process.
+      const enforcement = (await tx.execute(stmt("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'"))).rows[0];
+      if (enforcement) {
+        const eligible = (await tx.execute(stmt(
+          'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=? AND person_id=?',
+          ob.target_project_id, ob.workzone_user_id, ob.applicant_id,
+        ))).rows[0];
+        guard(eligible, 'Complete the workforce offer, qualification test and manager approval before assigning this project.', 409);
+        guard(ob.target_project_role === 'Contributor', 'Workforce assignments require the Contributor role.', 409);
+      }
 
       // Enforce marketplace capacity atomically if the target project is managed as an opening.
       const opening = (

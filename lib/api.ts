@@ -300,6 +300,11 @@ export async function handle(req: Request) {
             return json({saved:true});
         }
         if (!preview) {
+            // A restricted recruit needs their own signing checklist, never the workspace snapshot.
+            if (path==='workspace' && method==='GET' && u.role==='EMPLOYEE' &&
+                await hasBlockingRecruitmentOnboarding(u.id)) {
+                return json({user:u,onboarding:{...await employeeOnboarding(u),recruitment_pending:true}});
+            }
             await workforceAccess(u,path,req);
         }
         if (path === 'users/bulk' || path === 'contracts' || path.startsWith('contracts/')) {
@@ -322,7 +327,7 @@ export async function handle(req: Request) {
         let onboardingPreview: { requires_password_change: boolean; requires_contract_signature: boolean; recruitment_pending?: boolean } | null = null;
         if (u.role === 'EMPLOYEE' && preview?.mode !== 'generic') {
             const onboarding = await employeeOnboarding(u);
-            const recruitmentPending = await hasBlockingRecruitmentOnboarding(u.id, { readOnly: Boolean(preview) });
+            const recruitmentPending = !preview && path==='workspace' && method==='GET' ? false : await hasBlockingRecruitmentOnboarding(u.id, { readOnly: Boolean(preview) });
             if (onboarding.requires_password_change || onboarding.requires_contract_signature || recruitmentPending) {
                 if (preview) {
                     onboardingPreview = { ...onboarding, recruitment_pending: recruitmentPending };
