@@ -7,6 +7,43 @@ import {ensureProjectGuidelineSchema} from './wz-guidelines';
 import {superAdmin} from './wz-access';
 import {activate} from './wz-import';
 import {reserved} from './wz-owner.mjs';
+import {featureDisabled, isEmployeePreviewEnabled, isProjectMarketplaceEnabled, isUnifiedRecruitmentEnabled} from './feature-flags';
+import {ensureUnifiedSchema} from './unified-schema';
+import {
+  activateOnboarding,
+  completeOnboardingToken,
+  confirmOnboardingBatch,
+  hasBlockingRecruitmentOnboarding,
+  inspectOnboardingToken,
+  listActiveRecruitmentProjects,
+  listCareersApplicantsForAdmin,
+  listWorkzoneOnboardings,
+  previewOnboardingBatch,
+  reconcileOnboardings,
+  resendOnboardingLink,
+  revokeOnboarding,
+  verifyCareersServiceRequest,
+} from './recruitment';
+import {
+  applyToInternalProject,
+  listAdminOpenings,
+  listAvailableProjectsForUser,
+  listMyProjectApplications,
+  listProjectApplicantsForAdmin,
+  reviewMarketplaceApplications,
+  upsertProjectOpening,
+  withdrawInternalApplication,
+} from './marketplace';
+import {
+  enterPreview,
+  exitPreview,
+  genericPreviewContracts,
+  genericPreviewMarketplace,
+  genericPreviewSnapshot,
+  genericPreviewZone,
+  getActivePreview,
+  listPreviewEmployees,
+} from './employee-preview';
 import { payoutProfile, paymentProof } from './payment-details';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
@@ -65,6 +102,7 @@ function ensureAllSchemas() {
             ensureClaimsSchema(client),
             ensureClaimDetailsSchema(client),
             ensureProjectGuidelineSchema(),
+            ensureUnifiedSchema(),
         ]).catch(error => { schemasReady = undefined; throw error; });
     }
     return schemasReady;
@@ -113,6 +151,29 @@ export async function handle(req: Request) {
         }
         const googleEnabled=!!(config('GOOGLE_CLIENT_ID')&&config('GOOGLE_CLIENT_SECRET')&&config('APP_URL')&&config('GOOGLE_LOGIN_ENABLED')==='true');
         if(path==='auth/activate' && method==='POST')return json(await activate(await req.json()));
+        if(path==='recruitment/onboard/inspect' && method==='POST'){
+            if(!isUnifiedRecruitmentEnabled())return featureDisabled('unified_recruitment');
+            return json(await inspectOnboardingToken(await req.json()));
+        }
+        if(path==='recruitment/onboard/complete' && method==='POST'){
+            if(!isUnifiedRecruitmentEnabled())return featureDisabled('unified_recruitment');
+            return await completeOnboardingToken(req, await req.json());
+        }
+        if(path.startsWith('v1/recruitment/')){
+            if(!isUnifiedRecruitmentEnabled())return featureDisabled('unified_recruitment');
+            const svc=verifyCareersServiceRequest(req);
+            if(!svc.ok)return svc.response;
+            if(path==='v1/recruitment/projects' && method==='GET'){
+                return json({projects:await listActiveRecruitmentProjects()});
+            }
+            if(path==='v1/recruitment/onboard/preview' && method==='POST'){
+                return json(await previewOnboardingBatch(svc.delegatedActorId || 'careers-service', await req.json()));
+            }
+            if(path==='v1/recruitment/onboard/confirm' && method==='POST'){
+                return json(await confirmOnboardingBatch(svc.delegatedActorId || 'careers-service', await req.json(), {fromService:true}));
+            }
+            fail('Route not found.',404);
+        }
         if(process.env.VERCEL_ENV==='preview' && ['admin/database-health','sync','auth/setup','accounts/credentials'].includes(path))fail('Unavailable in isolated previews.',403);
         if (path === 'auth/me') {
             const u = await session(req);
@@ -179,14 +240,43 @@ export async function handle(req: Request) {
             response.headers.set('Location', '/');
             return new Response(null, { status: 302, headers: response.headers });
         }
-        const u = await session(req, !(path==='zone'&&method==='GET') && !['sync','presence','admin/presence'].includes(path) && !((path === 'workspace' || (path === 'tasks' && method === 'GET')) && new URL(req.url).searchParams.get('background') === '1'));
-        if (!u)
+        const realUser = await session(req, !(path==='zone'&&method==='GET') && !['sync','presence','admin/presence'].includes(path) && !((path === 'workspace' || (path === 'tasks' && method === 'GET')) && new URL(req.url).searchParams.get('background') === '1'));
+        if (!realUser)
             fail('Your session has expired. Please sign in.', 401);
+        if (path === 'auth/logout' && method === 'POST') {
+            await stmt('DELETE FROM sessions WHERE token_hash=?', await sha(cookie(req, 'aces_session'))).run();
+            return new Response('{}', { headers: { 'Set-Cookie': setCookie(req, 'aces_session', '', 0) } });
+        }
+        if (path === 'preview/employees' && method === 'GET') {
+            return json(await listPreviewEmployees(realUser));
+        }
+        if (path === 'preview/enter' && method === 'POST') {
+            return json(await enterPreview(req, realUser, await req.json()));
+        }
+        if (path === 'preview/exit' && method === 'POST') {
+            return json(await exitPreview(req, realUser));
+        }
+        const preview = await getActivePreview(req, realUser);
+        if (preview && !['GET', 'HEAD'].includes(method)) {
+            return json({ error: 'Employee Preview is read-only. Exit preview to make changes.', code: 'preview_read_only' }, 403);
+        }
+        const u = preview ? preview.effectiveUser : realUser;
+        if (preview && (path.startsWith('admin/') || path.startsWith('recruitment/') || path.startsWith('marketplace/admin/'))) {
+            fail('Access denied in Employee Preview.', 403);
+        }
+        if (preview && path === 'zone' && new URL(req.url).searchParams.get('view') === 'Executive') {
+            fail('Access denied in Employee Preview.', 403);
+        }
+        if (preview && path === 'audit' && !new URL(req.url).searchParams.get('task')) {
+            fail('Access denied in Employee Preview.', 403);
+        }
         if (path === 'admin/database-health' && method === 'GET') {
             admin(u);
             return json(await databaseHealth());
         }
-        await ensureAllSchemas();
+        if (!preview) {
+            await ensureAllSchemas();
+        }
         if (path === 'admin/project-archive/export' && method === 'POST') {
             admin(u);
             const b=z.object({ids:z.array(uid).min(1).max(1000)}).parse(await req.json());
@@ -205,16 +295,20 @@ export async function handle(req: Request) {
             return json(b.entity==='accounts' ? await changeWorkAccountDeletion(u,b.id,b.action) : await changeDeletion(u,b.entity,b.id,b.action));
         }
         if (path === 'admin/presence' && method === 'GET') { admin(u); return json(await presenceList()); }
-        if (path === 'auth/logout' && method === 'POST') {
-            await stmt('DELETE FROM sessions WHERE token_hash=?', await sha(cookie(req, 'aces_session'))).run();
-            return new Response('{}', { headers: { 'Set-Cookie': setCookie(req, 'aces_session', '', 0) } });
-        }
         if (path === 'auth/sessions/revoke-others' && method === 'POST') {
             await stmt('DELETE FROM sessions WHERE user_id=? AND token_hash!=?', u.id, await sha(cookie(req, 'aces_session'))).run();
             return json({saved:true});
         }
-        await workforceAccess(u,path,req);
-        if (path === 'users/bulk' || path === 'contracts' || path.startsWith('contracts/')) return await contractRoute(req,u,path);
+        if (!preview) {
+            await workforceAccess(u,path,req);
+        }
+        if (path === 'users/bulk' || path === 'contracts' || path.startsWith('contracts/')) {
+            if (preview?.mode === 'generic') {
+                if (path === 'contracts' && method === 'GET') return json(genericPreviewContracts());
+                fail('Not available in synthetic preview.', 404);
+            }
+            return await contractRoute(req,u,path,{readOnly:Boolean(preview)});
+        }
         if (path === 'auth/password' && method === 'POST') {
             await ensureContracts();
             const b = z.object({ current_password: z.string(), password }).parse(await req.json()), record = await one('SELECT password_hash FROM users WHERE id=?', u.id);
@@ -225,20 +319,139 @@ export async function handle(req: Request) {
             await DB().batch([stmt('UPDATE users SET password_hash=? WHERE id=?', await hashPassword(b.password), u.id), stmt('INSERT INTO user_onboarding(user_id,require_password_change) VALUES(?,0) ON CONFLICT(user_id) DO UPDATE SET require_password_change=0',u.id), stmt('DELETE FROM sessions WHERE user_id=?', u.id), audit(u, 'users', u.id, 'password_changed', null, null)]);
             return loginResponse(req, u);
         }
-        if (u.role === 'EMPLOYEE') {
+        let onboardingPreview: { requires_password_change: boolean; requires_contract_signature: boolean; recruitment_pending?: boolean } | null = null;
+        if (u.role === 'EMPLOYEE' && preview?.mode !== 'generic') {
             const onboarding = await employeeOnboarding(u);
-            if (onboarding.requires_password_change || onboarding.requires_contract_signature) {
-                if (path === 'workspace' && method === 'GET') return json({ user: u, onboarding });
-                fail('Complete your employee onboarding before opening the workspace.', 403);
+            const recruitmentPending = await hasBlockingRecruitmentOnboarding(u.id, { readOnly: Boolean(preview) });
+            if (onboarding.requires_password_change || onboarding.requires_contract_signature || recruitmentPending) {
+                if (preview) {
+                    onboardingPreview = { ...onboarding, recruitment_pending: recruitmentPending };
+                } else {
+                    if (path === 'workspace' && method === 'GET') return json({ user: u, onboarding: recruitmentPending ? { ...onboarding, recruitment_pending: true } : onboarding });
+                    fail(
+                        recruitmentPending && !onboarding.requires_password_change && !onboarding.requires_contract_signature
+                            ? 'Onboarding complete. Awaiting final administrator activation before workspace access.'
+                            : 'Complete your employee onboarding before opening the workspace.',
+                        403,
+                    );
+                }
             }
         }
-        if(path==='zone')return await workzone(req,u);
-        if (path === 'profile/payout') return await payoutProfile(req, u);
+        if (path.startsWith('recruitment/')) {
+            if (!isUnifiedRecruitmentEnabled()) return featureDisabled('unified_recruitment');
+            admin(u);
+            if (path === 'recruitment/applicants' && method === 'GET') {
+                return json(await listCareersApplicantsForAdmin(u, new URL(req.url).searchParams));
+            }
+            if (path === 'recruitment/onboardings' && method === 'GET') {
+                return json(await listWorkzoneOnboardings());
+            }
+            if (path === 'recruitment/onboard/preview' && method === 'POST') {
+                return json(await previewOnboardingBatch(u.id, await req.json()));
+            }
+            if (path === 'recruitment/onboard/confirm' && method === 'POST') {
+                return json(await confirmOnboardingBatch(u.id, await req.json()));
+            }
+            if (path === 'recruitment/onboard/activate' && method === 'POST') {
+                return json(await activateOnboarding(u, await req.json()));
+            }
+            if (path === 'recruitment/onboard/revoke' && method === 'POST') {
+                return json(await revokeOnboarding(u, await req.json()));
+            }
+            if (path === 'recruitment/onboard/resend' && method === 'POST') {
+                return json(await resendOnboardingLink(u, await req.json()));
+            }
+            if (path === 'recruitment/onboard/reconcile' && method === 'POST') {
+                return json(await reconcileOnboardings(u));
+            }
+            fail('Route not found.', 404);
+        }
+        if (path.startsWith('marketplace/')) {
+            if (!isProjectMarketplaceEnabled()) return featureDisabled('project_marketplace');
+            if (path.startsWith('marketplace/admin/')) {
+                admin(u);
+                if (path === 'marketplace/admin/openings' && method === 'GET') {
+                    return json(await listAdminOpenings());
+                }
+                if (path === 'marketplace/admin/openings' && method === 'POST') {
+                    return json(await upsertProjectOpening(u, await req.json()));
+                }
+                if (path === 'marketplace/admin/applicants' && method === 'GET') {
+                    const projectId = new URL(req.url).searchParams.get('project_id') || '';
+                    return json(await listProjectApplicantsForAdmin(projectId));
+                }
+                if (path === 'marketplace/admin/review' && method === 'POST') {
+                    return json(await reviewMarketplaceApplications(u, await req.json()));
+                }
+                fail('Route not found.', 404);
+            }
+            if (preview?.mode === 'generic') {
+                const syn = genericPreviewMarketplace();
+                if (path === 'marketplace/projects' && method === 'GET') return json({ projects: syn.projects });
+                if (path === 'marketplace/applications' && method === 'GET') return json({ applications: syn.applications });
+                fail('Not available in synthetic preview.', 404);
+            }
+            if (path === 'marketplace/projects' && method === 'GET') {
+                return json(await listAvailableProjectsForUser(u));
+            }
+            if (path === 'marketplace/applications' && method === 'GET') {
+                return json(await listMyProjectApplications(u));
+            }
+            if (path === 'marketplace/apply' && method === 'POST') {
+                return json(await applyToInternalProject(u, await req.json()));
+            }
+            if (path === 'marketplace/withdraw' && method === 'POST') {
+                return json(await withdrawInternalApplication(u, await req.json()));
+            }
+            fail('Route not found.', 404);
+        }
+        if (path === 'zone') {
+            if (preview?.mode === 'generic') {
+                return json(genericPreviewZone(new URL(req.url).searchParams.get('view')));
+            }
+            return await workzone(req, u);
+        }
+        if (path === 'profile/payout') {
+            if (preview?.mode === 'generic') return json({ configured: false, methods: [] });
+            return await payoutProfile(req, u);
+        }
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
-        if (path === 'workspace' && method === 'GET')
-            return json(await snapshot(u, new URL(req.url).searchParams));
-        if (path === 'tasks' && method === 'GET') return json(await taskPage(u, new URL(req.url).searchParams));
+        if (path === 'workspace' && method === 'GET') {
+            const caps = {
+                unifiedRecruitment: !preview && realUser.role === 'ADMIN' && isUnifiedRecruitmentEnabled(),
+                projectMarketplace: isProjectMarketplaceEnabled(),
+                employeePreview: !preview && isEmployeePreviewEnabled() && Boolean(await superAdmin(realUser)),
+            };
+            if (preview?.mode === 'generic') {
+                return json(genericPreviewSnapshot(realUser, caps));
+            }
+            const snap = await snapshot(u, new URL(req.url).searchParams, { readOnly: Boolean(preview) });
+            return json({
+                ...snap,
+                capabilities: caps,
+                ...(preview
+                    ? {
+                        super_admin: false,
+                        employee_preview: {
+                            active: true,
+                            mode: preview.mode,
+                            targetUser: { id: u.id, name: u.name, email: u.email, role: u.role },
+                            realAdmin: { id: realUser.id, name: realUser.name, email: realUser.email },
+                        },
+                        ...(onboardingPreview ? { onboarding_preview: onboardingPreview } : {}),
+                    }
+                    : {}),
+            });
+        }
+        if (path === 'tasks' && method === 'GET') {
+            if (preview?.mode === 'generic') {
+                const syn = genericPreviewSnapshot(realUser, { unifiedRecruitment: false, projectMarketplace: isProjectMarketplaceEnabled(), employeePreview: false });
+                return json({ tasks: syn.tasks, times: syn.times, summaries: {}, total: syn.tasks.length, page: 0, limit: 25 });
+            }
+            return json(await taskPage(u, new URL(req.url).searchParams));
+        }
         if (path === 'tasks/archive' && method === 'GET') {
+            if (preview?.mode === 'generic') return json({ tasks: [], total: 0, limit: 25 });
             const page = z.coerce.number().int().min(0).max(1000000).parse(new URL(req.url).searchParams.get('page') ?? 0);
             return json(await employeeTaskArchive(u,page));
         }

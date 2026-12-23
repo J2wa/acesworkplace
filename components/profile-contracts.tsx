@@ -82,11 +82,14 @@ export function EmployeeOnboarding({ user, requirements, onReload, onSignOut, si
   }
  }
 
+ const recruitmentPending = Boolean(requirements.recruitment_pending);
  const subtitle = needsPassword && needsSignature
   ? 'Update your password, then review and sign your agreement to open Workplace.'
   : needsPassword
    ? 'Choose a personal password to open Workplace.'
-   : 'Review and sign your agreement to open Workplace.';
+   : needsSignature
+    ? 'Review and sign your agreement to open Workplace.'
+    : 'Your verification and agreements are complete. Awaiting final administrator activation.';
 
  return (
   <AuthShell
@@ -101,7 +104,7 @@ export function EmployeeOnboarding({ user, requirements, onReload, onSignOut, si
     />
    }
    eyebrow="EMPLOYEE ONBOARDING"
-   title="Complete your employee onboarding"
+   title={recruitmentPending && !needsPassword && !needsSignature ? 'Awaiting final activation' : 'Complete your employee onboarding'}
    subtitle={subtitle}
    footer={
     <div className="auth-onboarding-footer">
@@ -121,6 +124,20 @@ export function EmployeeOnboarding({ user, requirements, onReload, onSignOut, si
    }
   >
    <div className="auth-onboarding-stack">
+    {recruitmentPending && !needsPassword && !needsSignature && (
+     <section className="auth-onboarding-section">
+      <div className="auth-alert is-success" role="status">
+       <CheckCircle2 size={16} aria-hidden="true" />
+       <span>Verification and agreements complete — awaiting final administrator activation before workspace and project access are unlocked.</span>
+      </div>
+      <div style={{ marginTop: 12 }}>
+       <button className="button primary" type="button" onClick={() => void onReload()}>
+        Check activation status
+        <ArrowRight size={15} aria-hidden="true" />
+       </button>
+      </div>
+     </section>
+    )}
     {needsPassword && (
      <section className="auth-onboarding-section">
       <h2>Update your password</h2>

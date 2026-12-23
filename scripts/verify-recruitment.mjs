@@ -1,0 +1,14 @@
+import { execFileSync } from 'node:child_process';
+
+// Synthetic DBs and a loopback mail/service fixture only.
+if (process.env.VERCEL_ENV === 'preview') {
+  execFileSync(process.execPath, [
+    '--import', 'tsx', '--test', '--test-concurrency=1',
+    'tests/employee-preview.test.ts',
+    'tests/marketplace.test.ts',
+    'tests/unified-recruitment.test.ts',
+  ], {
+    stdio: 'inherit',
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test' },
+  });
+}

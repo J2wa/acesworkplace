@@ -1,0 +1,1716 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { z } from 'zod';
+import {
+  all,
+  audit,
+  config,
+  constantEqual,
+  id,
+  loginResponse,
+  one,
+  sha,
+  stmt,
+  hashPassword,
+  fail,
+} from './auth';
+import { employeeOnboarding, ensureContracts } from './contracts';
+import { getClient } from './database';
+import { isLiveOnboardingMailEnabled, isUnifiedRecruitmentEnabled } from './feature-flags';
+import { parsePeerOrigin } from './service-origins';
+import { ensureUnifiedSchema } from './unified-schema';
+import { type Actor, guard, transaction } from './wz-access';
+import { reserved } from './wz-owner.mjs';
+
+const ONBOARDING_TOKEN_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
+const ACTIVE_STATUS_SQL = `status NOT IN ('expired','failed','withdrawn','cancelled')`;
+const PROJECT_ROLES = ['Contributor', 'Lead', 'QA', 'Manager'] as const;
+const TERMINAL_OR_FAILED = new Set(['expired', 'failed', 'withdrawn', 'cancelled']);
+
+export const ONBOARDING_STATUS_LABELS: Record<string, string> = {
+  shortlisted: 'Shortlisted',
+  onboarding_invited: 'Onboarding invited',
+  email_verified: 'Email verified',
+  contract_pending: 'Contract pending',
+  ready_for_activation: 'Ready for activation',
+  active_assigned: 'Active / Assigned',
+  expired: 'Expired',
+  failed: 'Failed',
+  withdrawn: 'Withdrawn',
+  cancelled: 'Cancelled',
+};
+
+type CareersApplicantRecord = {
+  applicantId: string;
+  fullName: string;
+  email: string;
+  appliedRole: string | null;
+  applicationId: string | null;
+  applicationStatus: string | null;
+  submittedAt: string | null;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
+  banned: boolean;
+  consent: {
+    state: string;
+    current: boolean;
+    privacyNoticeVersion: string | null;
+    decidedAt: string | null;
+    withdrawnAt: string | null;
+  };
+  availability: {
+    timeZone: string | null;
+    availableHoursPerWeek: number | null;
+    confirmedAt: string | null;
+    vetting: string;
+    skills: string[];
+    languages: string[];
+  };
+  ambiguousIdentity: boolean;
+  onboarding: Record<string, unknown> | null;
+  blockers: string[];
+  eligibleForOnboarding: boolean;
+};
+
+export function maskEmail(email: string): string {
+  const [local = '', domain = ''] = email.split('@');
+  if (!domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${'*'.repeat(Math.max(2, Math.min(6, local.length - visible.length)))}@${domain}`;
+}
+
+export function verifyCareersServiceRequest(req: Request): {
+  ok: true;
+  delegatedActorId: string | null;
+} | { ok: false; response: Response } {
+  const configured = process.env.WORKZONE_CAREERS_SERVICE_TOKEN?.trim();
+  if (!configured || configured.length < 24) {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: 'Careers recruitment service is not configured.', code: 'service_unconfigured' },
+        { status: 503, headers: { 'Cache-Control': 'private, no-store' } },
+      ),
+    };
+  }
+  const serviceHeader = (req.headers.get('x-aces-service') || '').trim().toLowerCase();
+  if (serviceHeader !== 'careers') {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: 'Unauthorized service caller.', code: 'invalid_service_identity' },
+        { status: 403, headers: { 'Cache-Control': 'private, no-store' } },
+      ),
+    };
+  }
+  const authHeader = req.headers.get('authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: 'Service authentication required.', code: 'missing_service_token' },
+        { status: 401, headers: { 'Cache-Control': 'private, no-store' } },
+      ),
+    };
+  }
+  const presented = authHeader.slice('Bearer '.length).trim();
+  const digestA = createHash('sha256').update(presented).digest('hex');
+  const digestB = createHash('sha256').update(configured).digest('hex');
+  if (!presented || !constantEqual(digestA, digestB)) {
+    return {
+      ok: false,
+      response: Response.json(
+        { error: 'Invalid service credentials.', code: 'invalid_service_token' },
+        { status: 401, headers: { 'Cache-Control': 'private, no-store' } },
+      ),
+    };
+  }
+  const rawActor = (req.headers.get('x-aces-actor-id') || '').trim();
+  const delegatedActorId = /^[a-zA-Z0-9_-]{2,80}$/.test(rawActor) ? rawActor : null;
+  return { ok: true, delegatedActorId };
+}
+
+function careersConfig() {
+  const origin = parsePeerOrigin(process.env.CAREERS_ORIGIN);
+  const token = process.env.CAREERS_WORKZONE_SERVICE_TOKEN?.trim() || '';
+  if (!origin || token.length < 24) {
+    fail('Careers recruitment integration is not configured.', 503);
+  }
+  return { origin, token };
+}
+
+async function callCareers<T>(
+  path: string,
+  method: 'GET' | 'POST',
+  actorId: string,
+  body?: unknown,
+): Promise<T> {
+  const { origin, token } = careersConfig();
+  let res: Response;
+  try {
+    res = await fetch(`${origin}${path}`, {
+      method,
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        'x-aces-service': 'workzone',
+        'x-aces-actor-id': actorId,
+        Authorization: `Bearer ${token}`,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+  } catch {
+    fail('ACES Careers service is currently unavailable. Please retry.', 503);
+  }
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    fail(
+      data?.error || 'ACES Careers rejected the request.',
+      res.status === 404 ? 404 : res.status === 403 ? 403 : 503,
+    );
+  }
+  return data;
+}
+
+type IdentityResolution =
+  | {
+      resolution: 'new_pending_account';
+      existingWorkzoneUserId: null;
+      existingOnboardingStatus: string | null;
+      blockers: string[];
+    }
+  | {
+      resolution: 'existing_verified_link';
+      existingWorkzoneUserId: string;
+      existingWorkzoneEmail: string;
+      existingOnboardingStatus: string | null;
+      blockers: string[];
+    }
+  | {
+      resolution: 'conflict_ambiguous';
+      existingWorkzoneUserId: string | null;
+      existingOnboardingStatus: string | null;
+      blockers: string[];
+    }
+  | {
+      resolution: 'blocked';
+      existingWorkzoneUserId: string | null;
+      existingOnboardingStatus: string | null;
+      blockers: string[];
+    };
+
+async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Promise<IdentityResolution> {
+  const blockers: string[] = [];
+  if (applicant.banned) blockers.push('account_banned');
+  if (applicant.consent.state === 'withdrawn') {
+    blockers.push('consent_withdrawn');
+  } else if (!applicant.consent.current) {
+    blockers.push('consent_missing_or_legacy');
+  }
+  if (applicant.ambiguousIdentity) blockers.push('ambiguous_identity');
+  if (applicant.applicationStatus !== 'shortlisted') blockers.push('not_shortlisted');
+
+  const activeOnboarding = await one(
+    `SELECT id, status FROM wz_recruitment_onboardings WHERE applicant_id=? AND ${ACTIVE_STATUS_SQL} LIMIT 1`,
+    applicant.applicantId,
+  );
+  if (activeOnboarding) {
+    blockers.push('duplicate_active_onboarding');
+  }
+
+  // Check established verified identity binding first.
+  const binding = await one(
+    `SELECT p.employee, p.approved_by, u.email, u.role, u.active,
+            EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id) AS deleted,
+            EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id) AS exited
+     FROM p5_people p
+     JOIN users u ON u.id = p.employee
+     WHERE p.person = ?
+     LIMIT 1`,
+    applicant.applicantId,
+  );
+
+  if (binding) {
+    if (!binding.approved_by) {
+      blockers.push('pending_identity_link_approval');
+      return {
+        resolution: 'conflict_ambiguous',
+        existingWorkzoneUserId: String(binding.employee),
+        existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+        blockers,
+      };
+    }
+    if (
+      Number(binding.active) !== 1 ||
+      Number(binding.deleted) === 1 ||
+      Number(binding.exited) === 1 ||
+      String(binding.role) !== 'EMPLOYEE'
+    ) {
+      blockers.push('linked_account_unavailable');
+      return {
+        resolution: 'blocked',
+        existingWorkzoneUserId: String(binding.employee),
+        existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+        blockers,
+      };
+    }
+    return {
+      resolution: blockers.length === 0 ? 'existing_verified_link' : 'blocked',
+      existingWorkzoneUserId: String(binding.employee),
+      existingWorkzoneEmail: String(binding.email),
+      existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+      blockers,
+    };
+  }
+
+  // Never silently link or merge accounts solely because email strings match!
+  const normalizedEmail = applicant.email.trim().toLowerCase();
+  if (reserved(normalizedEmail)) {
+    blockers.push('reserved_or_admin_email_conflict');
+    return {
+      resolution: 'conflict_ambiguous',
+      existingWorkzoneUserId: null,
+      existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+      blockers,
+    };
+  }
+
+  const emailMatch = await one(
+    `SELECT id, role, active FROM users WHERE lower(trim(email)) = ? LIMIT 1`,
+    normalizedEmail,
+  );
+  if (emailMatch) {
+    blockers.push(
+      String(emailMatch.role) === 'ADMIN'
+        ? 'reserved_or_admin_email_conflict'
+        : 'existing_email_unlinked_requires_binding',
+    );
+    return {
+      resolution: 'conflict_ambiguous',
+      existingWorkzoneUserId: String(emailMatch.id),
+      existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+      blockers,
+    };
+  }
+
+  if (blockers.length > 0) {
+    return {
+      resolution: 'blocked',
+      existingWorkzoneUserId: null,
+      existingOnboardingStatus: activeOnboarding ? String(activeOnboarding.status) : null,
+      blockers,
+    };
+  }
+
+  return {
+    resolution: 'new_pending_account',
+    existingWorkzoneUserId: null,
+    existingOnboardingStatus: null,
+    blockers: [],
+  };
+}
+
+export async function listActiveRecruitmentProjects() {
+  await ensureUnifiedSchema();
+  return all(
+    `SELECT p.id, p.name, p.status,
+            json_extract(s.data, '$.category') AS category
+     FROM projects p
+     LEFT JOIN wz_spaces s ON s.scope = p.id
+     WHERE p.status = 'active'
+       AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='projects' AND d.entity_id=p.id)
+     ORDER BY p.name ASC`,
+  );
+}
+
+export async function listCareersApplicantsForAdmin(actor: Actor, sp: URLSearchParams) {
+  await ensureUnifiedSchema();
+  const qs = new URLSearchParams();
+  for (const key of [
+    'search',
+    'applicationStatus',
+    'consentState',
+    'emailVerified',
+    'onboardingStatus',
+    'sort',
+    'page',
+    'limit',
+  ]) {
+    const val = sp.get(key);
+    if (val) qs.set(key, val);
+  }
+  const careers = await callCareers<{
+    total: number;
+    page: number;
+    limit: number;
+    items: CareersApplicantRecord[];
+  }>(`/api/v1/workzone/recruitment/applicants?${qs.toString()}`, 'GET', actor.id);
+
+  const enriched = await Promise.all(
+    careers.items.map(async (item) => {
+      const resolved = await resolveApplicantIdentity(item);
+      return {
+        ...item,
+        workzoneResolution: resolved.resolution,
+        existingWorkzoneUserId: resolved.existingWorkzoneUserId,
+        workzoneBlockers: resolved.blockers,
+        canSelectForOnboarding:
+          resolved.resolution === 'new_pending_account' ||
+          resolved.resolution === 'existing_verified_link',
+      };
+    }),
+  );
+
+  return {
+    total: careers.total,
+    page: careers.page,
+    limit: careers.limit,
+    items: enriched,
+    projects: await listActiveRecruitmentProjects(),
+  };
+}
+
+export async function listWorkzoneOnboardings() {
+  await ensureUnifiedSchema();
+  const rows = await all(
+    `SELECT o.*,
+            u.name AS workzone_user_name,
+            u.email AS workzone_user_email,
+            (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL) AS has_credentials,
+            (SELECT count(*) FROM contract_templates t
+              WHERE NOT EXISTS (
+                SELECT 1 FROM contract_assignments ca
+                JOIN contract_signatures cs ON cs.assignment_id = ca.id
+                WHERE ca.template_id = t.id AND ca.user_id = o.workzone_user_id
+              )) AS unsigned_contracts,
+            (SELECT state FROM wz_onboarding_mail_outbox m
+              WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_state,
+            (SELECT delivery_mode FROM wz_onboarding_mail_outbox m
+              WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_mode,
+            (SELECT mock_link_preview FROM wz_onboarding_mail_outbox m
+              WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS mock_link_preview,
+            (SELECT count(*) FROM wz_onboarding_events_outbox e
+              WHERE e.onboarding_id = o.id AND e.state IN ('pending','failed')) AS pending_sync_events
+     FROM wz_recruitment_onboardings o
+     JOIN users u ON u.id = o.workzone_user_id
+     ORDER BY o.updated_at DESC
+     LIMIT 100`,
+  );
+  return {
+    items: rows.map((r) => ({
+      ...r,
+      // Only expose mock link previews in non-hosted local mock environments.
+      mock_link_preview:
+        !process.env.VERCEL && !isLiveOnboardingMailEnabled() ? r.mock_link_preview : null,
+      unsigned_contracts: Number(r.unsigned_contracts ?? 0),
+      has_credentials: Number(r.has_credentials ?? 0) === 1,
+      pending_sync_events: Number(r.pending_sync_events ?? 0),
+      label: ONBOARDING_STATUS_LABELS[String(r.status)] || String(r.status),
+    })),
+  };
+}
+
+const previewInputSchema = z
+  .object({
+    applicantIds: z.array(z.string().trim().min(1).max(100)).min(1).max(25),
+    targetProjectId: z.string().trim().min(1).max(100).nullable().optional(),
+    targetProjectRole: z.enum(PROJECT_ROLES).optional().default('Contributor'),
+    applicationMap: z.record(z.string(), z.string().max(120)).optional(),
+  })
+  .strict();
+
+const confirmInputSchema = previewInputSchema.extend({
+  previewHash: z.string().regex(/^[a-f0-9]{64}$/),
+  confirmed: z.literal(true),
+});
+
+async function resolveTargetProject(projectId: string | null | undefined) {
+  if (!projectId) return null;
+  const project = await one(
+    `SELECT id, name, status FROM projects
+     WHERE id = ? AND status = 'active'
+       AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='projects' AND d.entity_id=projects.id)`,
+    projectId,
+  );
+  if (!project) fail('Select an active, non-deleted target project.', 400);
+  return { id: String(project.id), name: String(project.name) };
+}
+
+function buildPreviewHash(
+  actorId: string,
+  targetProjectId: string | null,
+  targetProjectRole: string,
+  items: { applicantId: string; email: string; resolution: string; existingWorkzoneUserId: string | null }[],
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        actorId,
+        targetProjectId,
+        targetProjectRole,
+        items.map((i) => [i.applicantId, i.email, i.resolution, i.existingWorkzoneUserId]),
+      ]),
+    )
+    .digest('hex');
+}
+
+// Hosted mock delivery cannot hand a candidate a usable link. Keep previews
+// available, but never create an inaccessible account or revoke a working link.
+function canIssueInvitation(): boolean {
+  if (process.env.VERCEL_ENV !== 'production') return true;
+  return Boolean(isLiveOnboardingMailEnabled() && config('RESEND_API_KEY') &&
+    config('INVITATION_FROM') && onboardingBaseUrl().startsWith('https://'));
+}
+
+function requireInvitationDelivery() {
+  if (!canIssueInvitation()) fail('Invitation delivery is paused. No account or link was changed.', 409);
+}
+
+export async function previewOnboardingBatch(actorId: string, rawInput: unknown) {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  const b = previewInputSchema.parse(rawInput);
+  const project = await resolveTargetProject(b.targetProjectId);
+  const uniqueIds = [...new Set(b.applicantIds)].sort();
+
+  const items = [];
+  for (const applicantId of uniqueIds) {
+    if (applicantId.includes('@')) fail('Use stable applicant IDs only.', 400);
+    let record: CareersApplicantRecord;
+    try {
+      const resp = await callCareers<{ applicant: CareersApplicantRecord }>(
+        `/api/v1/workzone/recruitment/applicants/${encodeURIComponent(applicantId)}`,
+        'GET',
+        actorId,
+      );
+      record = resp.applicant;
+    } catch {
+      items.push({
+        applicantId,
+        fullName: 'Unavailable',
+        email: '',
+        eligible: false,
+        resolution: 'blocked' as const,
+        existingWorkzoneUserId: null,
+        emailVerified: false,
+        consentCurrent: false,
+        blockers: ['careers_record_unavailable'],
+        applicationId: null,
+        appliedRole: null,
+      });
+      continue;
+    }
+    const resolved = await resolveApplicantIdentity(record);
+    const eligible =
+      resolved.resolution === 'new_pending_account' ||
+      resolved.resolution === 'existing_verified_link';
+    items.push({
+      applicantId: record.applicantId,
+      fullName: record.fullName,
+      email: record.email,
+      eligible,
+      resolution: resolved.resolution,
+      existingWorkzoneUserId: resolved.existingWorkzoneUserId,
+      emailVerified: record.emailVerified,
+      consentCurrent: record.consent.current,
+      blockers: resolved.blockers,
+      applicationId: b.applicationMap?.[applicantId] ?? record.applicationId,
+      appliedRole: record.appliedRole,
+    });
+  }
+
+  const eligibleItems = items.filter((i) => i.eligible);
+  const previewHash = buildPreviewHash(
+    actorId,
+    project?.id ?? null,
+    b.targetProjectRole,
+    eligibleItems,
+  );
+
+  return {
+    previewHash,
+    canIssueInvitation: canIssueInvitation(),
+    targetProjectId: project?.id ?? null,
+    targetProjectName: project?.name ?? null,
+    targetProjectRole: b.targetProjectRole,
+    eligibleCount: eligibleItems.length,
+    blockedCount: items.length - eligibleItems.length,
+    items,
+  };
+}
+
+function onboardingBaseUrl(): string {
+  const raw = config('APP_URL') || 'http://localhost:3000';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return 'http://localhost:3000';
+  }
+}
+
+async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, linkUrl: string) {
+  const live = isLiveOnboardingMailEnabled();
+  const key = config('RESEND_API_KEY');
+  const from = config('INVITATION_FROM');
+  const now = Date.now();
+  if (!live) {
+    await stmt(
+      `UPDATE wz_onboarding_mail_outbox
+       SET state='mock_sent', attempts=attempts+1, updated_at=?
+       WHERE id=? AND state='queued'`,
+      now,
+      mailRowId,
+    ).run();
+    return { state: 'mock_sent' as const };
+  }
+  if (!key || !from || !linkUrl.startsWith('https://')) {
+    await stmt(
+      `UPDATE wz_onboarding_mail_outbox
+       SET state='failed', attempts=attempts+1, last_error='mail_unconfigured', updated_at=?
+       WHERE id=?`,
+      now,
+      mailRowId,
+    ).run();
+    return { state: 'failed' as const, error: 'mail_unconfigured' };
+  }
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': `workzone-onboard/${mailRowId}`,
+      },
+      body: JSON.stringify({
+        from,
+        to: [recipientEmail],
+        subject: 'Complete your ACES Workzone onboarding',
+        text: `Welcome to ACES Workzone. Open this single-use link within 48 hours to confirm your email and finish onboarding. Never share this link.\n\n${linkUrl}`,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) {
+      await stmt(
+        `UPDATE wz_onboarding_mail_outbox
+         SET state='failed', attempts=attempts+1, last_error=?, updated_at=?
+         WHERE id=?`,
+        `http_${res.status}`,
+        Date.now(),
+        mailRowId,
+      ).run();
+      return { state: 'failed' as const, error: `http_${res.status}` };
+    }
+    const payload = (await res.json().catch(() => ({}))) as { id?: string };
+    await stmt(
+      `UPDATE wz_onboarding_mail_outbox
+       SET state='sent', provider_id=?, attempts=attempts+1, last_error=NULL, updated_at=?
+       WHERE id=?`,
+      payload.id ?? null,
+      Date.now(),
+      mailRowId,
+    ).run();
+    return { state: 'sent' as const };
+  } catch {
+    await stmt(
+      `UPDATE wz_onboarding_mail_outbox
+       SET state='failed', attempts=attempts+1, last_error='network_error', updated_at=?
+       WHERE id=?`,
+      Date.now(),
+      mailRowId,
+    ).run();
+    return { state: 'failed' as const, error: 'network_error' };
+  }
+}
+
+export async function flushOnboardingEventsOutbox(actorId: string, limit = 25) {
+  await ensureUnifiedSchema();
+  const rows = await all(
+    `SELECT * FROM wz_onboarding_events_outbox
+     WHERE state IN ('pending','failed')
+     ORDER BY created_at ASC, sequence ASC
+     LIMIT ?`,
+    limit,
+  );
+  let delivered = 0;
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(String(row.payload_json));
+      await callCareers('/api/v1/workzone/recruitment/events', 'POST', actorId, {
+        schemaVersion: '1.0',
+        id: String(row.id),
+        source: 'aces-workzone',
+        type: String(row.event_type),
+        recordIds: {
+          applicantId: String(row.applicant_id),
+          onboardingId: String(row.onboarding_id),
+          workzoneUserId: payload.workzoneUserId ?? null,
+          projectId: payload.projectId ?? null,
+          applicationId: payload.applicationId ?? null,
+        },
+        sequence: Number(row.sequence),
+        occurredAt: new Date(Number(row.created_at)).toISOString(),
+        payload: {
+          onboardingState: payload.onboardingState,
+          statusReason: payload.statusReason ?? '',
+          targetProjectName: payload.targetProjectName ?? null,
+          targetProjectRole: payload.targetProjectRole ?? null,
+          ...(payload.emailVerifiedViaLink !== undefined
+            ? { emailVerifiedViaLink: Boolean(payload.emailVerifiedViaLink) }
+            : {}),
+          ...(payload.verifiedEmail ? { verifiedEmail: String(payload.verifiedEmail) } : {}),
+        },
+      });
+      await stmt(
+        `UPDATE wz_onboarding_events_outbox SET state='delivered', attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?`,
+        Date.now(),
+        row.id,
+      ).run();
+      delivered++;
+    } catch {
+      await stmt(
+        `UPDATE wz_onboarding_events_outbox SET state='failed', attempts=attempts+1, last_error='careers_sync_unavailable', updated_at=? WHERE id=?`,
+        Date.now(),
+        row.id,
+      ).run();
+      failed++;
+    }
+  }
+  return { attempted: rows.length, delivered, failed };
+}
+
+async function resolveInvitingAdminId(preferredId: string | null | undefined): Promise<string> {
+  if (preferredId) {
+    const match = await one(
+      "SELECT id FROM users WHERE id=? AND role='ADMIN' AND active=1 LIMIT 1",
+      preferredId,
+    );
+    if (match) return String(match.id);
+  }
+  const owner = await one(
+    "SELECT u.id FROM wz_owner o JOIN users u ON u.id=o.user_id WHERE u.role='ADMIN' AND u.active=1 LIMIT 1",
+  );
+  if (owner) return String(owner.id);
+  const anyAdmin = await one("SELECT id FROM users WHERE role='ADMIN' AND active=1 LIMIT 1");
+  if (anyAdmin) return String(anyAdmin.id);
+  fail('No active Workzone administrator is available to record this onboarding.', 503);
+}
+
+export async function confirmOnboardingBatch(
+  actorId: string,
+  rawInput: unknown,
+  opts?: { fromService?: boolean },
+) {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  requireInvitationDelivery();
+  const b = confirmInputSchema.parse(rawInput);
+  const preview = await previewOnboardingBatch(actorId, {
+    applicantIds: b.applicantIds,
+    targetProjectId: b.targetProjectId,
+    targetProjectRole: b.targetProjectRole,
+    applicationMap: b.applicationMap,
+  });
+  if (preview.previewHash !== b.previewHash) {
+    fail('Candidate eligibility or target details changed. Review a fresh preview before confirming.', 409);
+  }
+  const invitingAdminId = opts?.fromService ? await resolveInvitingAdminId(actorId) : actorId;
+  const auditActor = { id: invitingAdminId };
+  const live = isLiveOnboardingMailEnabled();
+  const baseUrl = onboardingBaseUrl();
+
+  const results: Array<{
+    applicantId: string;
+    onboardingId?: string;
+    workzoneUserId?: string;
+    resolution: string;
+    mailState?: string;
+    status: string;
+    mockLink?: string;
+  }> = [];
+
+  for (const item of preview.items) {
+    if (!item.eligible) {
+      results.push({
+        applicantId: item.applicantId,
+        resolution: item.resolution,
+        status: 'skipped',
+      });
+      continue;
+    }
+
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = await sha(rawToken);
+    const linkUrl = `${baseUrl}/onboard#${rawToken}`;
+    const now = Date.now();
+    const onboardingId = id();
+    const mailId = id();
+    const eventId = `evt_${id()}`;
+
+    let createdUserId = item.existingWorkzoneUserId;
+    let conflict = false;
+
+    try {
+      await transaction(true, async (tx) => {
+        const dup = (
+          await tx.execute(
+            stmt(
+              `SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND ${ACTIVE_STATUS_SQL} LIMIT 1`,
+              item.applicantId,
+            ),
+          )
+        ).rows[0];
+        if (dup) {
+          conflict = true;
+          return;
+        }
+
+        if (item.resolution === 'new_pending_account') {
+          createdUserId = id();
+          await tx.execute(
+            stmt(
+              `INSERT INTO users(id,name,email,role,active,password_hash,google_sub,created_at)
+               VALUES(?,?,?,'EMPLOYEE',1,NULL,NULL,?)`,
+              createdUserId,
+              item.fullName,
+              item.email.toLowerCase(),
+              now,
+            ),
+          );
+          await tx.execute(
+            stmt('INSERT INTO user_onboarding(user_id,require_password_change) VALUES(?,1)', createdUserId),
+          );
+          await tx.execute(
+            stmt('INSERT OR IGNORE INTO wz_staff(user_id,employment) VALUES(?,?)', createdUserId, 'Contractor'),
+          );
+          await tx.execute(
+            stmt(
+              'INSERT INTO p5_people(person,employee,approved_by,restricted) VALUES(?,?,?,1)',
+              item.applicantId,
+              createdUserId,
+              invitingAdminId,
+            ),
+          );
+        } else {
+          // Existing verified link: NEVER reset credentials, change role, or duplicate user.
+          guard(createdUserId, 'Missing linked Workzone account.', 409);
+        }
+
+        // Ensure current contract templates are assigned (never auto-signed).
+        await tx.execute(
+          stmt(
+            `INSERT OR IGNORE INTO contract_assignments(id,template_id,user_id,assigned_at)
+             SELECT lower(hex(randomblob(16))),t.id,?,? FROM contract_templates t`,
+            createdUserId,
+            now,
+          ),
+        );
+
+        await tx.execute(
+          stmt(
+            `INSERT INTO wz_recruitment_onboardings(
+              id, applicant_id, application_id, workzone_user_id, identity_resolution,
+              status, status_reason, target_project_id, target_project_name, target_project_role,
+              consent_verified, careers_email_verified_at, email_verified_at, email_verification_source,
+              applicant_email, applicant_name, applied_role, invited_by, activated_by, activated_at,
+              sync_sequence, created_at, updated_at
+            ) VALUES(?,?,?,?,?,'onboarding_invited',?,?,?,?,1,?,NULL,NULL,?,?,?,?,NULL,NULL,1,?,?)`,
+            onboardingId,
+            item.applicantId,
+            item.applicationId ?? null,
+            createdUserId,
+            item.resolution,
+            'Single-use onboarding invitation issued. Email proof required.',
+            preview.targetProjectId,
+            preview.targetProjectName,
+            preview.targetProjectId ? preview.targetProjectRole : null,
+            item.emailVerified ? now : null,
+            item.email.toLowerCase(),
+            item.fullName,
+            item.appliedRole ?? null,
+            invitingAdminId,
+            now,
+            now,
+          ),
+        );
+
+        await tx.execute(
+          stmt(
+            `INSERT INTO wz_onboarding_tokens(id,onboarding_id,token_hash,expires_at,consumed_at,revoked_at,created_at)
+             VALUES(?,?,?,?,NULL,NULL,?)`,
+            id(),
+            onboardingId,
+            tokenHash,
+            now + ONBOARDING_TOKEN_TTL_MS,
+            now,
+          ),
+        );
+
+        await tx.execute(
+          stmt(
+            `INSERT INTO wz_onboarding_mail_outbox(
+              id,onboarding_id,recipient_email,subject,delivery_mode,state,mock_link_preview,
+              provider_id,attempts,last_error,created_at,updated_at
+            ) VALUES(?,?,?,'Complete your ACES Workzone onboarding',?,'queued',?,NULL,0,NULL,?,?)`,
+            mailId,
+            onboardingId,
+            item.email.toLowerCase(),
+            live ? 'live' : 'mock',
+            !live && !process.env.VERCEL ? linkUrl : null,
+            now,
+            now,
+          ),
+        );
+
+        await tx.execute(
+          stmt(
+            `INSERT INTO wz_onboarding_events_outbox(
+              id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+            ) VALUES(?,?,?,'workzone.onboarding.invited',1,?,'pending',0,NULL,?,?)`,
+            eventId,
+            onboardingId,
+            item.applicantId,
+            JSON.stringify({
+              workzoneUserId: createdUserId,
+              projectId: preview.targetProjectId,
+              applicationId: item.applicationId ?? null,
+              onboardingState: 'onboarding_invited',
+              statusReason: 'Invitation issued; awaiting candidate mailbox proof.',
+              targetProjectName: preview.targetProjectName,
+              targetProjectRole: preview.targetProjectId ? preview.targetProjectRole : null,
+            }),
+            now,
+            now,
+          ),
+        );
+
+        // Audit log intentionally omits raw tokens, onboarding links, and passwords.
+        await tx.execute(
+          audit(auditActor, 'recruitment_onboarding', onboardingId, 'onboarding_invited', null, {
+            applicantId: item.applicantId,
+            workzoneUserId: createdUserId,
+            identityResolution: item.resolution,
+            targetProjectId: preview.targetProjectId,
+            targetProjectRole: preview.targetProjectId ? preview.targetProjectRole : null,
+          }),
+        );
+      });
+    } catch (err) {
+      if (String((err as Error)?.message || '').includes('UNIQUE constraint failed')) {
+        conflict = true;
+      } else {
+        throw err;
+      }
+    }
+
+    if (conflict) {
+      results.push({
+        applicantId: item.applicantId,
+        resolution: item.resolution,
+        status: 'duplicate_skipped',
+      });
+      continue;
+    }
+
+    const delivery = await deliverOnboardingMail(mailId, item.email.toLowerCase(), linkUrl);
+    results.push({
+      applicantId: item.applicantId,
+      onboardingId,
+      workzoneUserId: createdUserId!,
+      resolution: item.resolution,
+      mailState: delivery.state,
+      status: delivery.state === 'failed' ? 'invited_mail_failed' : 'onboarding_invited',
+      ...(!live && !process.env.VERCEL ? { mockLink: linkUrl } : {}),
+    });
+  }
+
+  const sync = await flushOnboardingEventsOutbox(actorId);
+  return {
+    invited: results.filter((r) => r.status === 'onboarding_invited' || r.status === 'invited_mail_failed').length,
+    results,
+    sync,
+  };
+}
+
+export async function inspectOnboardingToken(rawInput: unknown) {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  const { key } = z
+    .object({ key: z.string().regex(/^[a-f0-9]{64}$/) })
+    .strict()
+    .parse(rawInput);
+
+  const tokenHash = await sha(key);
+  const row = await one(
+    `SELECT t.id AS token_id, t.expires_at, t.consumed_at, t.revoked_at,
+            o.id AS onboarding_id, o.status, o.applicant_name, o.applicant_email,
+            o.identity_resolution, o.target_project_name, o.target_project_role,
+            o.workzone_user_id, o.careers_email_verified_at,
+            u.password_hash IS NULL AS needs_password, u.google_sub IS NOT NULL AS has_google
+     FROM wz_onboarding_tokens t
+     JOIN wz_recruitment_onboardings o ON o.id = t.onboarding_id
+     JOIN users u ON u.id = o.workzone_user_id
+     WHERE t.token_hash = ?
+     LIMIT 1`,
+    tokenHash,
+  );
+  if (!row) fail('This onboarding link is invalid.', 404);
+  if (row.revoked_at) fail('This onboarding link was revoked. Contact recruitment for a new link.', 410);
+  if (row.consumed_at) fail('This onboarding link has already been used.', 409);
+  if (TERMINAL_OR_FAILED.has(String(row.status))) {
+    fail('This onboarding request is no longer active.', 410);
+  }
+  if (Number(row.expires_at) <= Date.now()) {
+    await stmt(
+      `UPDATE wz_recruitment_onboardings
+       SET status='expired', status_reason='Onboarding link expired.', updated_at=?
+       WHERE id=? AND status='onboarding_invited'`,
+      Date.now(),
+      row.onboarding_id,
+    ).run();
+    fail('This onboarding link has expired. Request a fresh link from recruitment.', 410);
+  }
+
+  const reqs = await employeeOnboarding({
+    id: String(row.workzone_user_id),
+    role: 'EMPLOYEE',
+  });
+
+  return {
+    valid: true,
+    onboardingId: String(row.onboarding_id),
+    name: String(row.applicant_name),
+    maskedEmail: maskEmail(String(row.applicant_email)),
+    identityResolution: String(row.identity_resolution),
+    needsPassword: Number(row.needs_password) === 1 && Number(row.has_google) === 0,
+    canReuseCareersVerification:
+      row.identity_resolution === 'existing_verified_link' &&
+      row.careers_email_verified_at != null,
+    requiresContractSignature: reqs.requires_contract_signature,
+    targetProjectName: row.target_project_name ? String(row.target_project_name) : null,
+    targetProjectRole: row.target_project_role ? String(row.target_project_role) : null,
+    expiresAt: Number(row.expires_at),
+  };
+}
+
+export async function completeOnboardingToken(req: Request, rawInput: unknown): Promise<Response> {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  const b = z
+    .object({
+      key: z.string().regex(/^[a-f0-9]{64}$/),
+      confirmEmailOwnership: z.literal(true),
+      password: z.string().min(12, 'Use at least 12 characters.').max(128).optional(),
+    })
+    .strict()
+    .parse(rawInput);
+
+  const tokenHash = await sha(b.key);
+  const now = Date.now();
+  const passwordHash = b.password ? await hashPassword(b.password) : null;
+
+  const outcome = await transaction(true, async (tx) => {
+    const consumed = (
+      await tx.execute(
+        stmt(
+          `UPDATE wz_onboarding_tokens
+           SET consumed_at = ?
+           WHERE token_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+           RETURNING id, onboarding_id`,
+          now,
+          tokenHash,
+          now,
+        ),
+      )
+    ).rows[0];
+    guard(consumed, 'This onboarding link is invalid, expired, revoked, or already used.', 409);
+
+    const ob = (
+      await tx.execute(
+        stmt(
+          `SELECT o.*, u.name, u.email, u.role, u.active, u.password_hash, u.google_sub
+           FROM wz_recruitment_onboardings o
+           JOIN users u ON u.id = o.workzone_user_id
+           WHERE o.id = ?
+           LIMIT 1`,
+          consumed.onboarding_id,
+        ),
+      )
+    ).rows[0];
+    guard(ob && !TERMINAL_OR_FAILED.has(String(ob.status)), 'Onboarding request is no longer active.', 410);
+    guard(Number(ob.active) === 1, 'Account is inactive.', 403);
+
+    const needsPassword = !ob.password_hash && !ob.google_sub;
+    if (needsPassword && !passwordHash) {
+      fail('Choose a personal password (at least 12 characters) to finish setup.', 400);
+    }
+    if (!needsPassword && b.password) {
+      fail('Existing accounts keep their current password.', 400);
+    }
+
+    if (needsPassword && passwordHash) {
+      await tx.execute(
+        stmt('UPDATE users SET password_hash=? WHERE id=? AND password_hash IS NULL', passwordHash, ob.workzone_user_id),
+      );
+      await tx.execute(
+        stmt(
+          'INSERT INTO user_onboarding(user_id,require_password_change) VALUES(?,0) ON CONFLICT(user_id) DO UPDATE SET require_password_change=0',
+          ob.workzone_user_id,
+        ),
+      );
+    }
+
+    // Check whether contracts still require personal review & signature.
+    const unsigned = Number(
+      (
+        await tx.execute(
+          stmt(
+            `SELECT count(*) AS n FROM contract_templates t
+             WHERE NOT EXISTS(
+               SELECT 1 FROM contract_assignments ca
+               JOIN contract_signatures cs ON cs.assignment_id = ca.id
+               WHERE ca.template_id = t.id AND ca.user_id = ?
+             )`,
+            ob.workzone_user_id,
+          ),
+        )
+      ).rows[0]?.n ?? 0,
+    );
+
+    const nextStatus = unsigned > 0 ? 'contract_pending' : 'ready_for_activation';
+    const nextReason =
+      unsigned > 0
+        ? 'Email verified. Awaiting personal review and signature of required contract.'
+        : 'Email verified and agreements complete. Ready for final admin activation.';
+    const verificationSource =
+      ob.identity_resolution === 'existing_verified_link' && ob.careers_email_verified_at != null
+        ? 'careers_verified_binding'
+        : 'onboarding_link_proof';
+
+    const seqVerified = Number(ob.sync_sequence) + 1;
+    const seqNext = seqVerified + 1;
+
+    await tx.execute(
+      stmt(
+        `UPDATE wz_recruitment_onboardings
+         SET status=?, status_reason=?, email_verified_at=coalesce(email_verified_at,?),
+             email_verification_source=?, sync_sequence=?, updated_at=?
+         WHERE id=?`,
+        nextStatus,
+        nextReason,
+        now,
+        verificationSource,
+        seqNext,
+        now,
+        ob.id,
+      ),
+    );
+
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_events_outbox(
+          id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+        ) VALUES(?,?,?,'workzone.onboarding.email_verified',?,?,'pending',0,NULL,?,?)`,
+        `evt_${id()}`,
+        ob.id,
+        ob.applicant_id,
+        seqVerified,
+        JSON.stringify({
+          workzoneUserId: ob.workzone_user_id,
+          projectId: ob.target_project_id,
+          applicationId: ob.application_id,
+          onboardingState: 'email_verified',
+          statusReason: 'Candidate proved mailbox control via single-use onboarding link.',
+          targetProjectName: ob.target_project_name,
+          targetProjectRole: ob.target_project_role,
+          emailVerifiedViaLink: true,
+          verifiedEmail: String(ob.applicant_email).toLowerCase(),
+        }),
+        now,
+        now,
+      ),
+    );
+
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_events_outbox(
+          id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,'pending',0,NULL,?,?)`,
+        `evt_${id()}`,
+        ob.id,
+        ob.applicant_id,
+        nextStatus === 'contract_pending'
+          ? 'workzone.onboarding.contract_pending'
+          : 'workzone.onboarding.ready_for_activation',
+        seqNext,
+        JSON.stringify({
+          workzoneUserId: ob.workzone_user_id,
+          projectId: ob.target_project_id,
+          applicationId: ob.application_id,
+          onboardingState: nextStatus,
+          statusReason: nextReason,
+          targetProjectName: ob.target_project_name,
+          targetProjectRole: ob.target_project_role,
+        }),
+        now,
+        now,
+      ),
+    );
+
+    await tx.execute(
+      audit(
+        { id: String(ob.workzone_user_id) },
+        'recruitment_onboarding',
+        String(ob.id),
+        'email_verified_onboarding_completed',
+        null,
+        {
+          nextStatus,
+          verificationSource,
+          passwordCreated: needsPassword,
+        },
+      ),
+    );
+
+    return {
+      onboardingId: String(ob.id),
+      nextStatus,
+      needsPassword,
+      requiresContractSignature: unsigned > 0,
+      user: {
+        id: String(ob.workzone_user_id),
+        name: String(ob.name),
+        email: String(ob.email),
+        role: String(ob.role),
+      },
+      invitedBy: String(ob.invited_by),
+    };
+  });
+
+  await flushOnboardingEventsOutbox(outcome.invitedBy).catch(() => undefined);
+
+  if (outcome.needsPassword) {
+    // Brand-new account set its own password; sign them in directly to review/sign contracts.
+    const baseRes = await loginResponse(req, outcome.user);
+    const body = (await baseRes.json()) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({
+        ...body,
+        onboardingId: outcome.onboardingId,
+        status: outcome.nextStatus,
+        requiresContractSignature: outcome.requiresContractSignature,
+      }),
+      { status: 200, headers: baseRes.headers },
+    );
+  }
+
+  return Response.json(
+    {
+      completed: true,
+      onboardingId: outcome.onboardingId,
+      status: outcome.nextStatus,
+      requiresContractSignature: outcome.requiresContractSignature,
+      message: 'Verification complete. Sign in with your existing Workzone password to continue.',
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } },
+  );
+}
+
+/**
+ * Called by `lib/contracts.ts` after a contractor signs a contract.
+ * Advances any `contract_pending` onboarding record to `ready_for_activation`
+ * once all required contract templates have been signed.
+ */
+export async function onContractSignedForOnboarding(userId: string) {
+  if (!isUnifiedRecruitmentEnabled()) return;
+  await ensureUnifiedSchema();
+  const pending = await all(
+    `SELECT * FROM wz_recruitment_onboardings
+     WHERE workzone_user_id = ? AND status = 'contract_pending'`,
+    userId,
+  );
+  if (!pending.length) return;
+
+  const unsigned = Number(
+    (
+      await one(
+        `SELECT count(*) AS n FROM contract_templates t
+         WHERE NOT EXISTS(
+           SELECT 1 FROM contract_assignments ca
+           JOIN contract_signatures cs ON cs.assignment_id = ca.id
+           WHERE ca.template_id = t.id AND ca.user_id = ?
+         )`,
+        userId,
+      )
+    )?.n ?? 0,
+  );
+  if (unsigned > 0) return;
+
+  const now = Date.now();
+  for (const ob of pending) {
+    const nextSeq = Number(ob.sync_sequence) + 1;
+    await getClient().batch(
+      [
+        stmt(
+          `UPDATE wz_recruitment_onboardings
+           SET status='ready_for_activation',
+               status_reason='Required contracts signed personally. Ready for admin activation.',
+               sync_sequence=?, updated_at=?
+           WHERE id=? AND status='contract_pending'`,
+          nextSeq,
+          now,
+          ob.id,
+        ),
+        stmt(
+          `INSERT INTO wz_onboarding_events_outbox(
+            id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+          ) VALUES(?,?,?,'workzone.onboarding.ready_for_activation',?,?,'pending',0,NULL,?,?)`,
+          `evt_${id()}`,
+          ob.id,
+          ob.applicant_id,
+          nextSeq,
+          JSON.stringify({
+            workzoneUserId: userId,
+            projectId: ob.target_project_id,
+            applicationId: ob.application_id,
+            onboardingState: 'ready_for_activation',
+            statusReason: 'Contract signed personally. Awaiting final admin activation.',
+            targetProjectName: ob.target_project_name,
+            targetProjectRole: ob.target_project_role,
+          }),
+          now,
+          now,
+        ),
+      ],
+      'write',
+    );
+    await flushOnboardingEventsOutbox(String(ob.invited_by)).catch(() => undefined);
+  }
+}
+
+export async function activateOnboarding(actor: Actor, rawInput: unknown) {
+  await ensureContracts();
+  await ensureUnifiedSchema();
+  const { onboardingId } = z.object({ onboardingId: z.string().uuid() }).strict().parse(rawInput);
+
+  const ob = await one(
+    `SELECT * FROM wz_recruitment_onboardings WHERE id = ? LIMIT 1`,
+    onboardingId,
+  );
+  guard(ob, 'Onboarding record not found.', 404);
+  if (String(ob.status) === 'active_assigned') {
+    return { activated: true, alreadyActive: true, onboardingId };
+  }
+  guard(
+    String(ob.status) === 'ready_for_activation',
+    'All onboarding gates (email proof, password setup, and contract signature) must pass before activation.',
+    409,
+  );
+  guard(ob.email_verified_at != null, 'Candidate email verification is required.', 409);
+  guard(Number(ob.consent_verified) === 1, 'Talent-pool consent is required.', 409);
+
+  // Re-verify live Careers consent & ban state (fail closed).
+  const careers = await callCareers<{ applicant: CareersApplicantRecord }>(
+    `/api/v1/workzone/recruitment/applicants/${encodeURIComponent(String(ob.applicant_id))}`,
+    'GET',
+    actor.id,
+  );
+  guard(!careers.applicant.banned, 'Applicant account is blocked in Careers.', 409);
+  guard(careers.applicant.consent.current, 'Applicant consent is withdrawn or outdated in Careers.', 409);
+
+  const now = Date.now();
+  await transaction(true, async (tx) => {
+    const userRow = (
+      await tx.execute(
+        stmt(
+          `SELECT id, role, active, password_hash, google_sub,
+                  EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=users.id) AS deleted,
+                  EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=users.id) AS exited
+           FROM users WHERE id = ? LIMIT 1`,
+          ob.workzone_user_id,
+        ),
+      )
+    ).rows[0];
+    guard(
+      userRow &&
+        Number(userRow.active) === 1 &&
+        Number(userRow.deleted) === 0 &&
+        Number(userRow.exited) === 0 &&
+        String(userRow.role) === 'EMPLOYEE' &&
+        (userRow.password_hash || userRow.google_sub),
+      'Candidate account is not ready for activation.',
+      409,
+    );
+
+    const unsigned = Number(
+      (
+        await tx.execute(
+          stmt(
+            `SELECT count(*) AS n FROM contract_templates t
+             WHERE NOT EXISTS(
+               SELECT 1 FROM contract_assignments ca
+               JOIN contract_signatures cs ON cs.assignment_id = ca.id
+               WHERE ca.template_id = t.id AND ca.user_id = ?
+             )`,
+            ob.workzone_user_id,
+          ),
+        )
+      ).rows[0]?.n ?? 0,
+    );
+    guard(unsigned === 0, 'Unsigned required contracts block activation.', 409);
+
+    if (ob.target_project_id) {
+      const project = (
+        await tx.execute(
+          stmt(
+            `SELECT id, name FROM projects WHERE id=? AND status='active'
+               AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='projects' AND d.entity_id=projects.id)`,
+            ob.target_project_id,
+          ),
+        )
+      ).rows[0];
+      guard(project, 'Target project is no longer active.', 409);
+
+      // Enforce marketplace capacity atomically if the target project is managed as an opening.
+      const opening = (
+        await tx.execute(
+          stmt('SELECT total_slots FROM wz_project_openings WHERE project_id=? AND is_open=1', ob.target_project_id),
+        )
+      ).rows[0];
+      const alreadyAssigned = (
+        await tx.execute(
+          stmt('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', ob.target_project_id, ob.workzone_user_id),
+        )
+      ).rows[0];
+      if (opening && !alreadyAssigned && Number(opening.total_slots) > 0) {
+        const filled = Number(
+          (
+            await tx.execute(
+              stmt(
+                `SELECT count(*) AS n FROM wz_project_applications WHERE project_id=? AND status='accepted'`,
+                ob.target_project_id,
+              ),
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        guard(filled < Number(opening.total_slots), 'Target project has no remaining open slots.', 409);
+      }
+
+      await tx.execute(
+        stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', ob.target_project_id, ob.workzone_user_id),
+      );
+      await tx.execute(
+        stmt(
+          'INSERT OR IGNORE INTO wz_roles(project_id,user_id,role,can_approve) VALUES(?,?,?,0)',
+          ob.target_project_id,
+          ob.workzone_user_id,
+          String(ob.target_project_role || 'Contributor'),
+        ),
+      );
+    }
+
+    await tx.execute(
+      stmt('UPDATE p5_people SET restricted=0 WHERE person=? AND employee=?', ob.applicant_id, ob.workzone_user_id),
+    );
+
+    const nextSeq = Number(ob.sync_sequence) + 1;
+    await tx.execute(
+      stmt(
+        `UPDATE wz_recruitment_onboardings
+         SET status='active_assigned',
+             status_reason='Activated after verification, contract signature, and admin approval.',
+             activated_by=?, activated_at=?, sync_sequence=?, updated_at=?
+         WHERE id=? AND status='ready_for_activation'`,
+        actor.id,
+        now,
+        nextSeq,
+        now,
+        onboardingId,
+      ),
+    );
+
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_events_outbox(
+          id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+        ) VALUES(?,?,?,'workzone.onboarding.activated',?,?,'pending',0,NULL,?,?)`,
+        `evt_${id()}`,
+        onboardingId,
+        ob.applicant_id,
+        nextSeq,
+        JSON.stringify({
+          workzoneUserId: ob.workzone_user_id,
+          projectId: ob.target_project_id,
+          applicationId: ob.application_id,
+          onboardingState: 'active_assigned',
+          statusReason: 'Account activated and approved assignment granted.',
+          targetProjectName: ob.target_project_name,
+          targetProjectRole: ob.target_project_role,
+        }),
+        now,
+        now,
+      ),
+    );
+
+    await tx.execute(
+      audit(actor, 'recruitment_onboarding', onboardingId, 'onboarding_activated', null, {
+        applicantId: ob.applicant_id,
+        workzoneUserId: ob.workzone_user_id,
+        targetProjectId: ob.target_project_id,
+        targetProjectRole: ob.target_project_role,
+      }),
+    );
+  });
+
+  const sync = await flushOnboardingEventsOutbox(actor.id);
+  return { activated: true, onboardingId, sync };
+}
+
+export async function revokeOnboarding(actor: Actor, rawInput: unknown) {
+  await ensureUnifiedSchema();
+  const b = z
+    .object({
+      onboardingId: z.string().uuid(),
+      reason: z.string().trim().max(300).optional().default('Cancelled by administrator.'),
+      kind: z.enum(['cancelled', 'withdrawn']).optional().default('cancelled'),
+    })
+    .strict()
+    .parse(rawInput);
+
+  const now = Date.now();
+  await transaction(true, async (tx) => {
+    const ob = (
+      await tx.execute(stmt('SELECT * FROM wz_recruitment_onboardings WHERE id=? LIMIT 1', b.onboardingId))
+    ).rows[0];
+    guard(ob, 'Onboarding record not found.', 404);
+    guard(String(ob.status) !== 'active_assigned', 'Activated onboarding cannot be revoked here.', 409);
+
+    const nextSeq = Number(ob.sync_sequence) + 1;
+    await tx.execute(
+      stmt('UPDATE wz_onboarding_tokens SET revoked_at=coalesce(revoked_at,?) WHERE onboarding_id=? AND consumed_at IS NULL', now, b.onboardingId),
+    );
+    await tx.execute(
+      stmt(`UPDATE wz_onboarding_mail_outbox SET state='cancelled', updated_at=? WHERE onboarding_id=? AND state='queued'`, now, b.onboardingId),
+    );
+    await tx.execute(
+      stmt(
+        `UPDATE wz_recruitment_onboardings SET status=?, status_reason=?, sync_sequence=?, updated_at=? WHERE id=?`,
+        b.kind,
+        b.reason,
+        nextSeq,
+        now,
+        b.onboardingId,
+      ),
+    );
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_events_outbox(
+          id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,'pending',0,NULL,?,?)`,
+        `evt_${id()}`,
+        b.onboardingId,
+        ob.applicant_id,
+        b.kind === 'withdrawn' ? 'workzone.onboarding.withdrawn' : 'workzone.onboarding.cancelled',
+        nextSeq,
+        JSON.stringify({
+          workzoneUserId: ob.workzone_user_id,
+          projectId: ob.target_project_id,
+          applicationId: ob.application_id,
+          onboardingState: b.kind,
+          statusReason: b.reason,
+          targetProjectName: ob.target_project_name,
+          targetProjectRole: ob.target_project_role,
+        }),
+        now,
+        now,
+      ),
+    );
+    await tx.execute(
+      audit(actor, 'recruitment_onboarding', b.onboardingId, `onboarding_${b.kind}`, null, {
+        reason: b.reason,
+      }),
+    );
+  });
+
+  const sync = await flushOnboardingEventsOutbox(actor.id);
+  return { revoked: true, status: b.kind, sync };
+}
+
+export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
+  requireInvitationDelivery();
+  await ensureUnifiedSchema();
+  const { onboardingId } = z.object({ onboardingId: z.string().uuid() }).strict().parse(rawInput);
+
+  const ob = await one('SELECT * FROM wz_recruitment_onboardings WHERE id=? LIMIT 1', onboardingId);
+  guard(ob, 'Onboarding record not found.', 404);
+  guard(
+    ['onboarding_invited', 'expired', 'failed'].includes(String(ob.status)),
+    'Only invited, expired, or failed onboarding links can be rotated.',
+    409,
+  );
+
+  const rawToken = randomBytes(32).toString('hex');
+  const tokenHash = await sha(rawToken);
+  const linkUrl = `${onboardingBaseUrl()}/onboard#${rawToken}`;
+  const mailId = id();
+  const live = isLiveOnboardingMailEnabled();
+  const now = Date.now();
+
+  await transaction(true, async (tx) => {
+    await tx.execute(
+      stmt('UPDATE wz_onboarding_tokens SET revoked_at=coalesce(revoked_at,?) WHERE onboarding_id=? AND consumed_at IS NULL', now, onboardingId),
+    );
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_tokens(id,onboarding_id,token_hash,expires_at,consumed_at,revoked_at,created_at)
+         VALUES(?,?,?,?,NULL,NULL,?)`,
+        id(),
+        onboardingId,
+        tokenHash,
+        now + ONBOARDING_TOKEN_TTL_MS,
+        now,
+      ),
+    );
+    await tx.execute(
+      stmt(
+        `INSERT INTO wz_onboarding_mail_outbox(
+          id,onboarding_id,recipient_email,subject,delivery_mode,state,mock_link_preview,
+          provider_id,attempts,last_error,created_at,updated_at
+        ) VALUES(?,?,?,'Complete your ACES Workzone onboarding',?,'queued',?,NULL,0,NULL,?,?)`,
+        mailId,
+        onboardingId,
+        String(ob.applicant_email).toLowerCase(),
+        live ? 'live' : 'mock',
+        !live && !process.env.VERCEL ? linkUrl : null,
+        now,
+        now,
+      ),
+    );
+    if (String(ob.status) !== 'onboarding_invited') {
+      const nextSeq = Number(ob.sync_sequence) + 1;
+      await tx.execute(
+        stmt(
+          `UPDATE wz_recruitment_onboardings
+           SET status='onboarding_invited', status_reason='Fresh single-use onboarding link issued.', sync_sequence=?, updated_at=?
+           WHERE id=?`,
+          nextSeq,
+          now,
+          onboardingId,
+        ),
+      );
+      await tx.execute(
+        stmt(
+          `INSERT INTO wz_onboarding_events_outbox(
+            id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+          ) VALUES(?,?,?,'workzone.onboarding.invited',?,?,'pending',0,NULL,?,?)`,
+          `evt_${id()}`,
+          onboardingId,
+          ob.applicant_id,
+          nextSeq,
+          JSON.stringify({
+            workzoneUserId: ob.workzone_user_id,
+            projectId: ob.target_project_id,
+            applicationId: ob.application_id,
+            onboardingState: 'onboarding_invited',
+            statusReason: 'Fresh onboarding link issued.',
+            targetProjectName: ob.target_project_name,
+            targetProjectRole: ob.target_project_role,
+          }),
+          now,
+          now,
+        ),
+      );
+    }
+    await tx.execute(
+      audit(actor, 'recruitment_onboarding', onboardingId, 'onboarding_link_rotated', null, {
+        applicantId: ob.applicant_id,
+      }),
+    );
+  });
+
+  const delivery = await deliverOnboardingMail(mailId, String(ob.applicant_email).toLowerCase(), linkUrl);
+  const sync = await flushOnboardingEventsOutbox(actor.id);
+  return {
+    resent: true,
+    mailState: delivery.state,
+    sync,
+    ...(!live && !process.env.VERCEL ? { mockLink: linkUrl } : {}),
+  };
+}
+
+export async function reconcileOnboardings(actor: Actor) {
+  await ensureUnifiedSchema();
+  const now = Date.now();
+  const expiredRows = await all(
+    `SELECT o.id, o.applicant_id, o.workzone_user_id, o.target_project_id, o.application_id,
+            o.target_project_name, o.target_project_role, o.sync_sequence
+     FROM wz_recruitment_onboardings o
+     WHERE o.status = 'onboarding_invited'
+       AND NOT EXISTS (
+         SELECT 1 FROM wz_onboarding_tokens t
+         WHERE t.onboarding_id = o.id AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > ?
+       )`,
+    now,
+  );
+  for (const row of expiredRows) {
+    const nextSeq = Number(row.sync_sequence) + 1;
+    await getClient().batch(
+      [
+        stmt(
+          `UPDATE wz_recruitment_onboardings
+           SET status='expired', status_reason='Invitation token expired without completion.', sync_sequence=?, updated_at=?
+           WHERE id=? AND status='onboarding_invited'`,
+          nextSeq,
+          now,
+          row.id,
+        ),
+        stmt(
+          `INSERT INTO wz_onboarding_events_outbox(
+            id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+          ) VALUES(?,?,?,'workzone.onboarding.expired',?,?,'pending',0,NULL,?,?)`,
+          `evt_${id()}`,
+          row.id,
+          row.applicant_id,
+          nextSeq,
+          JSON.stringify({
+            workzoneUserId: row.workzone_user_id,
+            projectId: row.target_project_id,
+            applicationId: row.application_id,
+            onboardingState: 'expired',
+            statusReason: 'Invitation token expired without completion.',
+            targetProjectName: row.target_project_name,
+            targetProjectRole: row.target_project_role,
+          }),
+          now,
+          now,
+        ),
+      ],
+      'write',
+    );
+  }
+  const sync = await flushOnboardingEventsOutbox(actor.id, 50);
+  return { expiredMarked: expiredRows.length, sync };
+}
+
+/**
+ * Returns true if the employee currently has a pending recruitment onboarding
+ * record that must block workspace/project access until activation gates pass.
+ */
+export async function hasBlockingRecruitmentOnboarding(
+  userId: string,
+  opts?: { readOnly?: boolean },
+): Promise<boolean> {
+  if (!isUnifiedRecruitmentEnabled()) return false;
+  if (!opts?.readOnly) {
+    await ensureUnifiedSchema();
+  }
+  const row = await one(
+      `SELECT 1 FROM wz_recruitment_onboardings
+       WHERE workzone_user_id = ?
+         AND status IN ('shortlisted','onboarding_invited','email_verified','contract_pending','ready_for_activation')
+       LIMIT 1`,
+      userId,
+    );
+  return Boolean(row);
+}
