@@ -49,6 +49,13 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     /^CREATE (?:UNIQUE )?(TABLE|INDEX|VIEW|TRIGGER) IF NOT EXISTS ((?:wz_|p5_|idx_wz_)\w+)\b/,
     '0021 migration',
   );
+  const unifiedName = '0023_unified_recruitment_marketplace_preview.sql';
+  const unified = parseSqlFile(
+    '../drizzle/' + unifiedName,
+    /^CREATE (?:UNIQUE )?(TABLE|INDEX) IF NOT EXISTS ((?:wz_|idx_wz_)\w+)\b/,
+    '0023 migration',
+  );
+  if (unified.objects.length !== 15) throw new Error('Incomplete 0023 migration');
   const triggers = includeTriggers
     ? parseSqlFile(
         '../scripts/p5-enforcement-triggers.sql',
@@ -57,8 +64,8 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       )
     : null;
 
-  const expectedObjects = [...mig0021.objects, ...(triggers ? triggers.objects : [])];
-  const allStatements = [...mig0021.statements, ...(triggers ? triggers.statements : [])];
+  const expectedObjects = [...mig0021.objects, ...unified.objects, ...(triggers ? triggers.objects : [])];
+  const allStatements = [...mig0021.statements, ...unified.statements, ...(triggers ? triggers.statements : [])];
   const now = Date.now();
 
   const tx = await db.transaction('write');
@@ -73,6 +80,15 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       sql: 'INSERT OR IGNORE INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
       args: ['0021_p2_p5_production.sql', mig0021.checksum, now],
     });
+    await tx.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
+      args: [unifiedName, unified.checksum, now],
+    });
+    const recorded = await tx.execute({
+      sql: 'SELECT checksum FROM workhub_migrations WHERE name=?',
+      args: [unifiedName],
+    });
+    if (recorded.rows[0]?.checksum !== unified.checksum) throw new Error('Applied migration changed: ' + unifiedName);
     if (triggers) {
       await tx.execute({
         sql: 'INSERT OR IGNORE INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
@@ -120,6 +136,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
     try {
       await releaseP2P5(db, { includeTriggers });
+      console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');
       console.log(
         'P2/P5 schema objects and historical totals verified (0021_p2_p5_production.sql; p5_triggers=' +
           (includeTriggers ? 'installed' : 'deferred') +

@@ -313,6 +313,21 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     assert.equal(previewRes.data.eligibleCount, 2);
     assert.equal(previewRes.data.blockedCount, 1);
 
+    process.env.VERCEL_ENV = 'production';
+    try {
+      const paused = await call('recruitment/onboard/confirm', 'POST', adminCookie, {
+        applicantIds: ['cand-new', 'cand-existing', 'cand-conflict'],
+        targetProjectId: 'proj-target',
+        targetProjectRole: 'Contributor',
+        previewHash: previewRes.data.previewHash,
+        confirmed: true,
+      });
+      assert.equal(paused.status, 409);
+      assert.equal((await client.execute('SELECT id FROM wz_recruitment_onboardings')).rows.length, 0);
+    } finally {
+      delete process.env.VERCEL_ENV;
+    }
+
     const confirmRes = await call('recruitment/onboard/confirm', 'POST', adminCookie, {
       applicantIds: ['cand-new', 'cand-existing', 'cand-conflict'],
       targetProjectId: 'proj-target',

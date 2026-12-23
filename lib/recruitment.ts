@@ -455,6 +455,18 @@ function buildPreviewHash(
     .digest('hex');
 }
 
+// Hosted mock delivery cannot hand a candidate a usable link. Keep previews
+// available, but never create an inaccessible account or revoke a working link.
+function canIssueInvitation(): boolean {
+  if (process.env.VERCEL_ENV !== 'production') return true;
+  return Boolean(isLiveOnboardingMailEnabled() && config('RESEND_API_KEY') &&
+    config('INVITATION_FROM') && onboardingBaseUrl().startsWith('https://'));
+}
+
+function requireInvitationDelivery() {
+  if (!canIssueInvitation()) fail('Invitation delivery is paused. No account or link was changed.', 409);
+}
+
 export async function previewOnboardingBatch(actorId: string, rawInput: unknown) {
   await ensureContracts();
   await ensureUnifiedSchema();
@@ -518,6 +530,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
 
   return {
     previewHash,
+    canIssueInvitation: canIssueInvitation(),
     targetProjectId: project?.id ?? null,
     targetProjectName: project?.name ?? null,
     targetProjectRole: b.targetProjectRole,
@@ -691,6 +704,7 @@ export async function confirmOnboardingBatch(
 ) {
   await ensureContracts();
   await ensureUnifiedSchema();
+  requireInvitationDelivery();
   const b = confirmInputSchema.parse(rawInput);
   const preview = await previewOnboardingBatch(actorId, {
     applicantIds: b.applicantIds,
@@ -1524,6 +1538,7 @@ export async function revokeOnboarding(actor: Actor, rawInput: unknown) {
 }
 
 export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
+  requireInvitationDelivery();
   await ensureUnifiedSchema();
   const { onboardingId } = z.object({ onboardingId: z.string().uuid() }).strict().parse(rawInput);
 
@@ -1690,16 +1705,12 @@ export async function hasBlockingRecruitmentOnboarding(
   if (!opts?.readOnly) {
     await ensureUnifiedSchema();
   }
-  try {
-    const row = await one(
+  const row = await one(
       `SELECT 1 FROM wz_recruitment_onboardings
        WHERE workzone_user_id = ?
          AND status IN ('shortlisted','onboarding_invited','email_verified','contract_pending','ready_for_activation')
        LIMIT 1`,
       userId,
     );
-    return Boolean(row);
-  } catch {
-    return false;
-  }
+  return Boolean(row);
 }

@@ -62,6 +62,7 @@ type OnboardingRow = {
 
 type PreviewResult = {
   previewHash: string;
+  canIssueInvitation: boolean;
   targetProjectId: string | null;
   targetProjectName: string | null;
   targetProjectRole: string;
@@ -708,10 +709,10 @@ export default function RecruitmentPanel({
                 <button
                   type="button"
                   className="button primary"
-                  disabled={busy || preview.eligibleCount === 0}
+                  disabled={busy || !preview.canIssueInvitation || preview.eligibleCount === 0}
                   onClick={() => void confirmBatch()}
                 >
-                  {busy ? 'Sending…' : `Confirm & Invite (${preview.eligibleCount})`}
+                  {!preview.canIssueInvitation ? 'Preview only · Invitations paused' : busy ? 'Sending…' : `Confirm & Invite (${preview.eligibleCount})`}
                 </button>
               )}
             </div>
