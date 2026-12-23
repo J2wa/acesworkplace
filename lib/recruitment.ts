@@ -22,7 +22,7 @@ import { type Actor, guard, transaction } from './wz-access';
 import { reserved } from './wz-owner.mjs';
 
 const ONBOARDING_TOKEN_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
-const ACTIVE_STATUS_SQL = `status NOT IN ('expired','failed','withdrawn','cancelled')`;
+const ACTIVE_STATUS_SQL = `status NOT IN ('active_assigned','expired','failed','withdrawn','cancelled')`;
 const PROJECT_ROLES = ['Contributor', 'Lead', 'QA', 'Manager'] as const;
 const TERMINAL_OR_FAILED = new Set(['expired', 'failed', 'withdrawn', 'cancelled']);
 
@@ -221,7 +221,8 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
 
   // Check established verified identity binding first.
   const binding = await one(
-    `SELECT p.employee, p.approved_by, u.email, u.role, u.active,
+    `SELECT p.employee, p.approved_by, p.restricted, u.email, u.role, u.active,
+            (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL) AS has_login,
             EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id) AS deleted,
             EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id) AS exited
      FROM p5_people p
@@ -242,7 +243,8 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
       };
     }
     if (
-      Number(binding.active) !== 1 ||
+      Number(binding.active) !== 1 || Number(binding.restricted) !== 0 || !Number(binding.has_login) ||
+      reserved(String(binding.email)) || String(binding.email).trim().toLowerCase() !== applicant.email.trim().toLowerCase() ||
       Number(binding.deleted) === 1 ||
       Number(binding.exited) === 1 ||
       String(binding.role) !== 'EMPLOYEE'
@@ -311,6 +313,54 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
   };
 }
 
+// A matching address only permits an administrator to review the pair.
+async function reviewableEmployee(person: CareersApplicantRecord) {
+  const email = person.email.trim().toLowerCase();
+  if (!person.emailVerified || person.banned || person.ambiguousIdentity || reserved(email) ||
+      !person.consent.current || person.consent.state==='withdrawn' || person.applicationStatus!=='shortlisted') return null;
+  const rows = await all(
+    `SELECT u.id,u.name,u.email FROM users u
+     WHERE lower(trim(u.email))=? AND u.role='EMPLOYEE' AND u.active=1
+       AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
+       AND NOT EXISTS(SELECT 1 FROM users other WHERE other.id<>u.id AND lower(trim(other.email))=lower(trim(u.email)))
+       AND NOT EXISTS(SELECT 1 FROM p5_people WHERE person=? OR employee=u.id)
+       AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+       AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
+       AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE (applicant_id=? OR workzone_user_id=u.id) AND ${ACTIVE_STATUS_SQL})`,
+    email,person.applicantId,person.applicantId);
+  const match = rows[0];
+  return match ? {id:String(match.id),name:String(match.name),email:String(match.email)} : null;
+}
+
+export async function approveEmployeeLink(actor: Actor, input: unknown) {
+  guard(actor.role==='ADMIN');
+  const b=z.object({applicantId:z.string().min(1).max(100).regex(/^[\w-]+$/),
+    employeeId:z.string().min(1).max(100), email:z.string().email(),
+    employeeName:z.string().max(250), applicantName:z.string().max(250), confirmed:z.literal(true)}).strict().parse(input);
+  await ensureUnifiedSchema();
+  const {applicant}=await callCareers<{applicant:CareersApplicantRecord}>(
+    '/api/v1/workzone/recruitment/applicants/'+encodeURIComponent(b.applicantId),'GET',actor.id);
+  const candidate=await reviewableEmployee(applicant);
+  guard(candidate && applicant.applicantId===b.applicantId && applicant.fullName===b.applicantName &&
+    candidate.id===b.employeeId && candidate.name===b.employeeName && candidate.email===b.email,
+    'The identities changed or could not be verified. Refresh Recruitment.',409);
+  await transaction(true,async tx=>{
+    const inserted=await tx.execute(stmt(
+      `INSERT OR IGNORE INTO p5_people(person,employee,approved_by,restricted)
+       SELECT ?,u.id,?,0 FROM users u WHERE u.id=? AND u.email=? AND u.name=? AND u.active=1 AND u.role='EMPLOYEE'
+        AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
+        AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='ADMIN' AND active=1)
+        AND NOT EXISTS(SELECT 1 FROM users other WHERE other.id<>u.id AND lower(trim(other.email))=lower(trim(u.email)))
+        AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
+        AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+        AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE (applicant_id=? OR workzone_user_id=u.id) AND ${ACTIVE_STATUS_SQL})`,
+      b.applicantId,actor.id,b.employeeId,b.email,b.employeeName,actor.id,b.applicantId));
+    guard(inserted.rowsAffected===1,'An account is already linked or unavailable.',409);
+    await tx.execute(audit(actor,'recruitment_link',b.applicantId,'employee_link_approved',null,{employeeId:b.employeeId}));
+  });
+  return {linked:true};
+}
+
 export async function listActiveRecruitmentProjects() {
   await ensureUnifiedSchema();
   return all(
@@ -352,6 +402,8 @@ export async function listCareersApplicantsForAdmin(actor: Actor, sp: URLSearchP
       const resolved = await resolveApplicantIdentity(item);
       return {
         ...item,
+        linkCandidate: resolved.blockers.includes('existing_email_unlinked_requires_binding')
+          ? await reviewableEmployee(item) : null,
         workzoneResolution: resolved.resolution,
         existingWorkzoneUserId: resolved.existingWorkzoneUserId,
         workzoneBlockers: resolved.blockers,
@@ -441,7 +493,7 @@ function buildPreviewHash(
   actorId: string,
   targetProjectId: string | null,
   targetProjectRole: string,
-  items: { applicantId: string; applicationId: string | null; email: string; resolution: string; existingWorkzoneUserId: string | null }[],
+  items: { applicantId: string; applicationId: string | null; email: string; resolution: string; existingWorkzoneUserId: string | null; reuseVerified:boolean; unsignedContracts:number }[],
 ) {
   return createHash('sha256')
     .update(
@@ -449,7 +501,7 @@ function buildPreviewHash(
         actorId,
         targetProjectId,
         targetProjectRole,
-        items.map((i) => [i.applicantId, i.applicationId, i.email, i.resolution, i.existingWorkzoneUserId]),
+        items.map((i) => [i.applicantId, i.applicationId, i.email, i.resolution, i.existingWorkzoneUserId, i.reuseVerified, i.unsignedContracts]),
       ]),
     )
     .digest('hex');
@@ -498,6 +550,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
         fullName: 'Unavailable',
         email: '',
         eligible: false,
+        reuseVerified:false, unsignedContracts:0,
         resolution: 'blocked' as const,
         existingWorkzoneUserId: null,
         emailVerified: false,
@@ -516,14 +569,29 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       record = {...record, applicationId:choice.applicationId, applicationStatus:choice.status};
     }
     const resolved = await resolveApplicantIdentity(record);
+    const existing = resolved.resolution==='existing_verified_link';
+    let unsignedContracts=0;
+    if (existing) {
+      if (!project) resolved.blockers.push('select_additional_project');
+      if (project && await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?',project.id,resolved.existingWorkzoneUserId))
+        resolved.blockers.push('already_assigned_to_project');
+      if (await one("SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND application_id=? AND status='active_assigned'",record.applicantId,record.applicationId))
+        resolved.blockers.push('application_already_activated');
+      const missing=await one(`SELECT count(*) n FROM contract_templates t WHERE NOT EXISTS (
+        SELECT 1 FROM contract_assignments a JOIN contract_signatures s ON s.assignment_id=a.id
+        WHERE a.user_id=? AND a.template_id=t.id)`,resolved.existingWorkzoneUserId);
+      unsignedContracts=Number(missing?.n);
+    }
     const eligible =
-      !!record.applicationId && (resolved.resolution === 'new_pending_account' ||
+      !resolved.blockers.length && !!record.applicationId && (resolved.resolution === 'new_pending_account' ||
       resolved.resolution === 'existing_verified_link');
     items.push({
       applicantId: record.applicantId,
       fullName: record.fullName,
       email: record.email,
       eligible,
+      reuseVerified: existing && record.emailVerified,
+      unsignedContracts,
       resolution: resolved.resolution,
       existingWorkzoneUserId: resolved.existingWorkzoneUserId,
       emailVerified: record.emailVerified,
@@ -544,7 +612,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
 
   return {
     previewHash,
-    canIssueInvitation: canIssueInvitation(),
+    canIssueInvitation: canIssueInvitation() || eligibleItems.every(i=>i.reuseVerified),
     targetProjectId: project?.id ?? null,
     targetProjectName: project?.name ?? null,
     targetProjectRole: b.targetProjectRole,
@@ -768,7 +836,6 @@ export async function confirmOnboardingBatch(
 ) {
   await ensureContracts();
   await ensureUnifiedSchema();
-  requireInvitationDelivery();
   const b = confirmInputSchema.parse(rawInput);
   const preview = await previewOnboardingBatch(actorId, {
     applicantIds: b.applicantIds,
@@ -779,6 +846,7 @@ export async function confirmOnboardingBatch(
   if (preview.previewHash !== b.previewHash) {
     fail('Candidate eligibility or target details changed. Review a fresh preview before confirming.', 409);
   }
+  if (preview.items.some(item=>item.eligible && !item.reuseVerified)) requireInvitationDelivery();
   const invitingAdminId = opts?.fromService ? await resolveInvitingAdminId(actorId) : actorId;
   const auditActor = { id: invitingAdminId };
   const live = isLiveOnboardingMailEnabled();
@@ -812,6 +880,7 @@ export async function confirmOnboardingBatch(
     const onboardingId = id();
     const eventId = `evt_${id()}`;
 
+    const reviewStatus = item.unsignedContracts ? 'contract_pending' : 'ready_for_activation';
     let createdUserId = item.existingWorkzoneUserId;
     let conflict = false;
 
@@ -858,7 +927,17 @@ export async function confirmOnboardingBatch(
           );
         } else {
           // Existing verified link: NEVER reset credentials, change role, or duplicate user.
-          guard(createdUserId, 'Missing linked Workzone account.', 409);
+          guard(createdUserId && preview.targetProjectId, 'Select an existing employee and a new project.', 409);
+          const current = (await tx.execute(stmt(
+            `SELECT 1 FROM users u JOIN p5_people p ON u.id=p.employee
+             WHERE p.person=? AND p.approved_by IS NOT NULL AND p.restricted=0 AND u.id=? AND u.active=1
+             AND u.role='EMPLOYEE' AND lower(trim(u.email))=? AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
+             AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
+             AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+             AND NOT EXISTS(SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=u.id)
+             AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=p.person AND application_id=? AND status='active_assigned')`,
+            item.applicantId,createdUserId,item.email.trim().toLowerCase(),preview.targetProjectId,item.applicationId))).rows[0];
+          guard(current,'Employee eligibility or assignment changed. Refresh the preview.',409);
         }
 
         // Ensure current contract templates are assigned (never auto-signed).
@@ -898,6 +977,21 @@ export async function confirmOnboardingBatch(
             now,
           ),
         );
+
+        if (item.reuseVerified) {
+          const reason = item.unsignedContracts ? 'Only unsigned agreements remain.' : 'Verified employee. Awaiting approval for the new project.';
+          await tx.execute(stmt(`UPDATE wz_recruitment_onboardings SET status=?,status_reason=?,email_verified_at=?,
+            email_verification_source='careers_verified_binding' WHERE id=?`,reviewStatus,reason,now,onboardingId));
+          await tx.execute(stmt(`INSERT INTO wz_onboarding_events_outbox
+            (id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at)
+            VALUES(?,?,?,?,1,?,'pending',0,NULL,?,?)`,eventId,onboardingId,item.applicantId,
+            'workzone.onboarding.'+reviewStatus,JSON.stringify({workzoneUserId:createdUserId,
+              projectId:preview.targetProjectId,applicationId:item.applicationId,onboardingState:reviewStatus,
+              statusReason:reason,targetProjectName:preview.targetProjectName,targetProjectRole:preview.targetProjectRole}),now,now));
+          await tx.execute(audit(auditActor,'recruitment_onboarding',onboardingId,'employee_project_review',null,
+            {projectId:preview.targetProjectId,employeeId:createdUserId,status:reviewStatus}));
+          return;
+        }
 
         await tx.execute(
           stmt(
@@ -977,6 +1071,11 @@ export async function confirmOnboardingBatch(
       continue;
     }
 
+    if (item.reuseVerified) {
+      results.push({applicantId:item.applicantId,onboardingId,workzoneUserId:createdUserId!,
+        resolution:item.resolution,status:'employee_review'});
+      continue;
+    }
     const delivery = await deliverOnboardingMail(mailId, item.email.toLowerCase(), linkUrl, nonce, item.applicantId, item.applicationId);
     results.push({
       applicantId: item.applicantId,
@@ -991,6 +1090,7 @@ export async function confirmOnboardingBatch(
 
   const sync = await flushOnboardingEventsOutbox(actorId);
   return {
+    employeeReviews: results.filter(r=>r.status==='employee_review').length,
     invited: results.filter((r) => r.status === 'onboarding_invited').length,
     failed: results.filter((r) => r.status === 'invited_mail_failed').length,
     results,
@@ -1107,6 +1207,10 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
     guard(Number(ob.active) === 1, 'Account is inactive.', 403);
 
     const needsPassword = !ob.password_hash && !ob.google_sub;
+    if (ob.identity_resolution==='existing_verified_link') {
+      guard(!needsPassword && String(ob.role)==='EMPLOYEE' && String(ob.email).trim().toLowerCase()===String(ob.applicant_email).trim().toLowerCase(),
+        'Existing account needs administrator review.',409);
+    }
     if (needsPassword && !passwordHash) {
       fail('Choose a personal password (at least 12 characters) to finish setup.', 400);
     }
@@ -1383,9 +1487,28 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
   );
   guard(!careers.applicant.banned, 'Applicant account is blocked in Careers.', 409);
   guard(careers.applicant.consent.current, 'Applicant consent is withdrawn or outdated in Careers.', 409);
+  const returning=ob.identity_resolution==='existing_verified_link';
+  if (returning) {
+    const current=careers.applicant as CareersApplicantRecord & {applications?: {applicationId:string;status:string}[]};
+    const shortlisted=current.applications?.some(a=>a.applicationId===ob.application_id && a.status==='shortlisted') ??
+      (current.applicationId===ob.application_id && current.applicationStatus==='shortlisted');
+    guard(shortlisted && current.applicantId===ob.applicant_id && !current.ambiguousIdentity &&
+      current.email.trim().toLowerCase()===String(ob.applicant_email).trim().toLowerCase() &&
+      (current.emailVerified || ob.email_verification_source==='onboarding_link_proof'),
+      'Recheck the employee email, identity and shortlisted application.',409);
+  }
 
   const now = Date.now();
   await transaction(true, async (tx) => {
+    guard((await tx.execute(stmt("SELECT 1 FROM wz_recruitment_onboardings WHERE id=? AND status='ready_for_activation' AND sync_sequence=?",onboardingId,ob.sync_sequence))).rows[0],
+      'This review changed. Refresh the pipeline.',409);
+    if (returning) {
+      const bound=(await tx.execute(stmt(`SELECT 1 FROM p5_people p JOIN users u ON u.id=p.employee
+        WHERE p.person=? AND p.employee=? AND p.approved_by IS NOT NULL AND p.restricted=0 AND lower(trim(u.email))=?
+        AND NOT EXISTS(SELECT 1 FROM user_onboarding WHERE user_id=u.id AND require_password_change=1)`,
+        ob.applicant_id,ob.workzone_user_id,String(ob.applicant_email).trim().toLowerCase()))).rows[0];
+      guard(bound,'Confirm the existing employee binding and outstanding sign-in requirements.',409);
+    }
     const userRow = (
       await tx.execute(
         stmt(
@@ -1486,7 +1609,7 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
       );
     }
 
-    await tx.execute(
+    if (!returning) await tx.execute(
       stmt('UPDATE p5_people SET restricted=0 WHERE person=? AND employee=?', ob.applicant_id, ob.workzone_user_id),
     );
 
@@ -1663,7 +1786,7 @@ export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
         now,
       ),
     );
-    if (String(ob.status) !== 'onboarding_invited') {
+    if (String(ob.status) !== 'onboarding_invited') { 
       const nextSeq = Number(ob.sync_sequence) + 1;
       await tx.execute(
         stmt(
@@ -1783,7 +1906,7 @@ export async function hasBlockingRecruitmentOnboarding(
   }
   const row = await one(
       `SELECT 1 FROM wz_recruitment_onboardings
-       WHERE workzone_user_id = ?
+       WHERE workzone_user_id = ? AND identity_resolution='new_pending_account'
          AND status IN ('shortlisted','onboarding_invited','email_verified','contract_pending','ready_for_activation')
        LIMIT 1`,
       userId,
