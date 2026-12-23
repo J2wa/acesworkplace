@@ -223,6 +223,7 @@ export default function RecruitmentPanel({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Onboarding confirmation failed.');
+      if (data.failed) setError(`${data.failed} invitation(s) could not be delivered. Review the pipeline before resending.`);
       onNotice(`${data.invited ?? 0} onboarding invitation(s) issued. Project access stays blocked until all gates pass.`);
       setModalOpen(false);
       setPreview(null);
@@ -252,6 +253,7 @@ export default function RecruitmentPanel({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Action failed.');
+      if (endpoint==='resend' && data.mailState==='failed') throw new Error('Delivery failed. Review the pipeline before resending.');
       onNotice(successMsg);
       await loadPipeline();
       await onReload();

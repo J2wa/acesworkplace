@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import {
   all,
@@ -441,7 +441,7 @@ function buildPreviewHash(
   actorId: string,
   targetProjectId: string | null,
   targetProjectRole: string,
-  items: { applicantId: string; email: string; resolution: string; existingWorkzoneUserId: string | null }[],
+  items: { applicantId: string; applicationId: string | null; email: string; resolution: string; existingWorkzoneUserId: string | null }[],
 ) {
   return createHash('sha256')
     .update(
@@ -449,7 +449,7 @@ function buildPreviewHash(
         actorId,
         targetProjectId,
         targetProjectRole,
-        items.map((i) => [i.applicantId, i.email, i.resolution, i.existingWorkzoneUserId]),
+        items.map((i) => [i.applicantId, i.applicationId, i.email, i.resolution, i.existingWorkzoneUserId]),
       ]),
     )
     .digest('hex');
@@ -458,7 +458,9 @@ function buildPreviewHash(
 // Hosted mock delivery cannot hand a candidate a usable link. Keep previews
 // available, but never create an inaccessible account or revoke a working link.
 function canIssueInvitation(): boolean {
+  if (process.env.VERCEL_ENV === 'preview') return false;
   if (process.env.VERCEL_ENV !== 'production') return true;
+  if (config('WORKZONE_ONBOARDING_RELAY_SECRET')) return isLiveOnboardingMailEnabled() && relayReady();
   return Boolean(isLiveOnboardingMailEnabled() && config('RESEND_API_KEY') &&
     config('INVITATION_FROM') && onboardingBaseUrl().startsWith('https://'));
 }
@@ -472,6 +474,11 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
   await ensureUnifiedSchema();
   const b = previewInputSchema.parse(rawInput);
   const project = await resolveTargetProject(b.targetProjectId);
+  if (project && await one("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'")) {
+    guard(b.targetProjectRole === 'Contributor', 'Select Contributor for a workforce-managed assignment.', 409);
+    guard(await one("SELECT 1 FROM wz_links WHERE project_id=?", project.id),
+      'Choose a workforce-linked project or select account onboarding only. Project assignment requires an approved workforce offer.', 409);
+  }
   const uniqueIds = [...new Set(b.applicantIds)].sort();
 
   const items = [];
@@ -501,10 +508,17 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       });
       continue;
     }
+    const selected = b.applicationMap?.[applicantId];
+    if (selected && selected !== record.applicationId) {
+      const choice = (record as CareersApplicantRecord & {applications?: {applicationId:string;status:string}[]})
+        .applications?.find(a=>a.applicationId===selected && a.status==='shortlisted');
+      if (!choice) fail('Select a shortlisted application belonging to this candidate.',409);
+      record = {...record, applicationId:choice.applicationId, applicationStatus:choice.status};
+    }
     const resolved = await resolveApplicantIdentity(record);
     const eligible =
-      resolved.resolution === 'new_pending_account' ||
-      resolved.resolution === 'existing_verified_link';
+      !!record.applicationId && (resolved.resolution === 'new_pending_account' ||
+      resolved.resolution === 'existing_verified_link');
     items.push({
       applicantId: record.applicantId,
       fullName: record.fullName,
@@ -549,7 +563,24 @@ function onboardingBaseUrl(): string {
   }
 }
 
-async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, linkUrl: string) {
+function relayReady() {
+  return config('WORKZONE_ONBOARDING_RELAY_SECRET').length >= 43 &&
+    config('CAREERS_WORKZONE_SERVICE_TOKEN').trim().length >= 24 &&
+    config('CAREERS_ORIGIN') === 'https://careers.acesintelligence.xyz' &&
+    onboardingBaseUrl() === 'https://workplace.acesintelligence.xyz';
+}
+
+function issueKey(mailId: string, live: boolean) {
+  const nonce = randomBytes(32).toString('hex');
+  const secret = config('WORKZONE_ONBOARDING_RELAY_SECRET');
+  const rawToken = live && secret
+    ? createHmac('sha256', secret).update('link/v1:'+mailId+':'+nonce).digest('hex')
+    : nonce;
+  return {nonce, rawToken};
+}
+
+async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, linkUrl: string,
+  nonce: string, applicantId: string, applicationId: string | null) {
   const live = isLiveOnboardingMailEnabled();
   const key = config('RESEND_API_KEY');
   const from = config('INVITATION_FROM');
@@ -563,6 +594,39 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       mailRowId,
     ).run();
     return { state: 'mock_sent' as const };
+  }
+  const secret = config('WORKZONE_ONBOARDING_RELAY_SECRET');
+  if (secret) {
+    let failure = 'relay_unconfigured';
+    let providerId = '';
+    if (relayReady() && applicationId) {
+      // Only the disposable test runner uses the pilot identity. Public deployments
+      // never accept an override for the recipient, link host or delivery mode.
+      const pilot = !process.env.VERCEL && !process.env.VERCEL_ENV &&
+        process.env.TURSO_DATABASE_URL?.startsWith('file:') === true &&
+        applicantId === 'pilot-candidate' && applicationId === 'pilot-application';
+      const body = JSON.stringify({mailId:mailRowId,nonce,applicantId,applicationId,
+        email:recipientEmail,issuedAt:now,pilot});
+      try {
+        const response = await fetch('https://careers.acesintelligence.xyz/api/v1/workzone/recruitment/invitation',{
+          method:'POST', cache:'no-store', redirect:'error', body,
+          signal:AbortSignal.timeout(pilot ? 43000 : 15000),
+          headers:{'Content-Type':'application/json','x-aces-service':'workzone',
+            'x-aces-mail-proof':createHmac('sha256',secret).update('request/v1:'+body).digest('hex'),
+            Authorization:'Bearer '+config('CAREERS_WORKZONE_SERVICE_TOKEN').trim()}
+        });
+        const result = await response.json().catch(()=>({}));
+        if (response.ok && z.string().uuid().safeParse(result.id).success) {
+          providerId = result.id;
+        } else failure = 'relay_http_'+response.status;
+      } catch { failure='relay_unavailable'; }
+    }
+    if (!providerId) {
+      await stmt("UPDATE wz_onboarding_mail_outbox SET state='failed', attempts=attempts+1, last_error=?, updated_at=? WHERE id=?", failure, Date.now(), mailRowId).run();
+      return {state:'failed' as const,error:failure};
+    }
+    await stmt("UPDATE wz_onboarding_mail_outbox SET state='sent', provider_id=?, attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?",providerId,Date.now(),mailRowId).run();
+    return {state:'sent' as const};
   }
   if (!key || !from || !linkUrl.startsWith('https://')) {
     await stmt(
@@ -740,12 +804,12 @@ export async function confirmOnboardingBatch(
       continue;
     }
 
-    const rawToken = randomBytes(32).toString('hex');
+    const mailId = id();
+    const {nonce, rawToken} = issueKey(mailId, live);
     const tokenHash = await sha(rawToken);
     const linkUrl = `${baseUrl}/onboard#${rawToken}`;
     const now = Date.now();
     const onboardingId = id();
-    const mailId = id();
     const eventId = `evt_${id()}`;
 
     let createdUserId = item.existingWorkzoneUserId;
@@ -913,7 +977,7 @@ export async function confirmOnboardingBatch(
       continue;
     }
 
-    const delivery = await deliverOnboardingMail(mailId, item.email.toLowerCase(), linkUrl);
+    const delivery = await deliverOnboardingMail(mailId, item.email.toLowerCase(), linkUrl, nonce, item.applicantId, item.applicationId);
     results.push({
       applicantId: item.applicantId,
       onboardingId,
@@ -927,7 +991,8 @@ export async function confirmOnboardingBatch(
 
   const sync = await flushOnboardingEventsOutbox(actorId);
   return {
-    invited: results.filter((r) => r.status === 'onboarding_invited' || r.status === 'invited_mail_failed').length,
+    invited: results.filter((r) => r.status === 'onboarding_invited').length,
+    failed: results.filter((r) => r.status === 'invited_mail_failed').length,
     results,
     sync,
   };
@@ -1372,6 +1437,17 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
       ).rows[0];
       guard(project, 'Target project is no longer active.', 409);
 
+      // Do not grant membership outside the existing workforce approval process.
+      const enforcement = (await tx.execute(stmt("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'"))).rows[0];
+      if (enforcement) {
+        const eligible = (await tx.execute(stmt(
+          'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=? AND person_id=?',
+          ob.target_project_id, ob.workzone_user_id, ob.applicant_id,
+        ))).rows[0];
+        guard(eligible, 'Complete the workforce offer, qualification test and manager approval before assigning this project.', 409);
+        guard(ob.target_project_role === 'Contributor', 'Workforce assignments require the Contributor role.', 409);
+      }
+
       // Enforce marketplace capacity atomically if the target project is managed as an opening.
       const opening = (
         await tx.execute(
@@ -1550,11 +1626,11 @@ export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
     409,
   );
 
-  const rawToken = randomBytes(32).toString('hex');
-  const tokenHash = await sha(rawToken);
-  const linkUrl = `${onboardingBaseUrl()}/onboard#${rawToken}`;
   const mailId = id();
   const live = isLiveOnboardingMailEnabled();
+  const {nonce, rawToken} = issueKey(mailId, live);
+  const tokenHash = await sha(rawToken);
+  const linkUrl = `${onboardingBaseUrl()}/onboard#${rawToken}`;
   const now = Date.now();
 
   await transaction(true, async (tx) => {
@@ -1629,7 +1705,7 @@ export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
     );
   });
 
-  const delivery = await deliverOnboardingMail(mailId, String(ob.applicant_email).toLowerCase(), linkUrl);
+  const delivery = await deliverOnboardingMail(mailId, String(ob.applicant_email).toLowerCase(), linkUrl, nonce, String(ob.applicant_id), ob.application_id ? String(ob.application_id) : null);
   const sync = await flushOnboardingEventsOutbox(actor.id);
   return {
     resent: true,
