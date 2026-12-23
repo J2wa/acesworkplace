@@ -89,8 +89,8 @@ async function startMockCareersServer() {
         applicationId: 'app-existing',
         applicationStatus: 'shortlisted',
         submittedAt: nowIso,
-        emailVerified: true,
-        emailVerifiedAt: nowIso,
+        emailVerified: false,
+        emailVerifiedAt: null,
         banned: false,
         consent: {
           state: 'opted_in',
@@ -466,6 +466,34 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
       onboardingId: existingItem.onboardingId,
     });
     assert.equal(contractBlocked.status, 409);
+
+    // Reviewed link: a match alone never writes a binding.
+    const link={applicantId:'cand-conflict',employeeId:'emp-unlinked',applicantName:'Email Conflict',
+      employeeName:'Unlinked Email',email:'unlinked@example.test',confirmed:true};
+    const approve=(data:object,cookie=adminCookie)=>call('recruitment/link-employee','POST',cookie,data);
+    assert.equal((await approve(link,empCookie)).status,403);
+    assert.equal((await approve({...link,confirmed:false})).status,400);
+    assert.equal((await approve({...link,employeeId:'emp-existing'})).status,409);
+    const person=careers.applicants.get('cand-conflict')!;
+    person.emailVerified=false;
+    assert.equal((await approve(link)).status,409);
+    person.emailVerified=true;
+    person.banned=true;
+    assert.equal((await approve(link)).status,409);
+    person.banned=false;
+    assert.equal((await approve(link)).status,200);
+    assert.equal((await approve(link)).status,409);
+    assert.equal((await client.execute("SELECT 1 FROM audit_log WHERE action='employee_link_approved'")).rows.length,1);
+    const req={applicantIds:['cand-conflict'],targetProjectId:'proj-target'};
+    const reviewed=await call('recruitment/onboard/preview','POST',adminCookie,req);
+    assert.equal(reviewed.data.items[0].unsignedContracts,1);
+    assert.equal(reviewed.data.items[0].reuseVerified,true);
+    const created=await call('recruitment/onboard/confirm','POST',adminCookie,{...req,previewHash:reviewed.data.previewHash,confirmed:true});
+    assert.equal(created.data.employeeReviews,1);
+    const reviewId=created.data.results[0].onboardingId;
+    assert.equal((await call('recruitment/onboard/activate','POST',adminCookie,{onboardingId:reviewId})).status,409);
+    assert.equal((await call('recruitment/onboard/revoke','POST',adminCookie,{onboardingId:reviewId})).status,200);
+    assert.equal((await client.execute("SELECT restricted FROM p5_people WHERE employee='emp-unlinked'")).rows[0].restricted,0);
 
     // Service endpoint rejects missing/bad Careers token
     const badSvc = await call('v1/recruitment/projects', 'GET', '', undefined, {

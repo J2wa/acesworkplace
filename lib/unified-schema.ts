@@ -39,7 +39,7 @@ export const UNIFIED_SCHEMA_STATEMENTS = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS wz_onboarding_active_applicant
     ON wz_recruitment_onboardings(applicant_id)
-    WHERE status NOT IN ('expired','failed','withdrawn','cancelled')`,
+    WHERE status NOT IN ('active_assigned','expired','failed','withdrawn','cancelled')`,
   `CREATE INDEX IF NOT EXISTS idx_wz_onboarding_status
     ON wz_recruitment_onboardings(status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_wz_onboarding_user

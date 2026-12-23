@@ -11,6 +11,7 @@ import {featureDisabled, isEmployeePreviewEnabled, isProjectMarketplaceEnabled, 
 import {ensureUnifiedSchema} from './unified-schema';
 import {
   activateOnboarding,
+  approveEmployeeLink,
   completeOnboardingToken,
   confirmOnboardingBatch,
   hasBlockingRecruitmentOnboarding,
@@ -345,6 +346,9 @@ export async function handle(req: Request) {
         if (path.startsWith('recruitment/')) {
             if (!isUnifiedRecruitmentEnabled()) return featureDisabled('unified_recruitment');
             admin(u);
+            if (path === 'recruitment/link-employee' && method === 'POST') {
+                return json(await approveEmployeeLink(u, await req.json()));
+            }
             if (path === 'recruitment/applicants' && method === 'GET') {
                 return json(await listCareersApplicantsForAdmin(u, new URL(req.url).searchParams));
             }

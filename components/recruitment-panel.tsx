@@ -34,6 +34,7 @@ type ApplicantRow = {
   workzoneResolution: 'new_pending_account' | 'existing_verified_link' | 'conflict_ambiguous' | 'blocked';
   existingWorkzoneUserId: string | null;
   workzoneBlockers: string[];
+  linkCandidate?: {id:string;name:string;email:string} | null;
   canSelectForOnboarding: boolean;
 };
 
@@ -73,6 +74,8 @@ type PreviewResult = {
     fullName: string;
     email: string;
     eligible: boolean;
+    reuseVerified?: boolean;
+    unsignedContracts?: number;
     resolution: string;
     emailVerified: boolean;
     consentCurrent: boolean;
@@ -95,6 +98,8 @@ export default function RecruitmentPanel({
   onNotice: (msg: string) => void;
 }) {
   const [subTab, setSubTab] = useState<'applicants' | 'pipeline'>('applicants');
+  const [pair,setPair] = useState<ApplicantRow|null>(null);
+  const [attested,setAttested] = useState(false);
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [onboardings, setOnboardings] = useState<OnboardingRow[]>([]);
@@ -198,6 +203,29 @@ export default function RecruitmentPanel({
     }
   }
 
+  async function linkEmployee() {
+    if (!pair?.linkCandidate || !attested || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response=await fetch('/api/recruitment/link-employee',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({applicantId:pair.applicantId,applicantName:pair.fullName,
+          employeeId:pair.linkCandidate.id,employeeName:pair.linkCandidate.name,
+          email:pair.linkCandidate.email,confirmed:true})
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'Unable to link this employee.');
+      onNotice('Employee linked. Select Review additional project to continue.');
+      await loadApplicants();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not link these accounts.');
+    } finally {
+      setPair(null);
+      setAttested(false);
+      setBusy(false);
+    }
+  }
+
   async function confirmBatch() {
     if (!preview) return;
     setBusy(true);
@@ -224,7 +252,7 @@ export default function RecruitmentPanel({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Onboarding confirmation failed.');
       if (data.failed) setError(`${data.failed} invitation(s) could not be delivered. Review the pipeline before resending.`);
-      onNotice(`${data.invited ?? 0} onboarding invitation(s) issued. Project access stays blocked until all gates pass.`);
+      onNotice(`${data.invited ?? 0} invitation(s) issued. ${data.employeeReviews ?? 0} employee review(s) saved without sending email.`);
       setModalOpen(false);
       setPreview(null);
       setSelected([]);
@@ -302,6 +330,25 @@ export default function RecruitmentPanel({
         </div>
       )}
 
+      {pair?.linkCandidate && (
+        <div className="modal-backdrop">
+          <section className="modal" role="dialog" aria-modal="true" aria-label="Review employee identity">
+            <div className="modal-body">
+              <h3>Review employee identity</h3>
+              <p>Careers · {pair.fullName} · {pair.email}</p>
+              <small>Applicant ID {pair.applicantId}</small>
+              <p>Workzone · {pair.linkCandidate.name} · {pair.linkCandidate.email}</p>
+              <small>Employee ID {pair.linkCandidate.id}</small>
+              <p>This records a verified link only. Projects, credentials and contracts stay unchanged.</p>
+              <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I checked both records and confirmed they belong to the same person.</label>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="button" disabled={busy} onClick={()=>setPair(null)}>Cancel</button>
+              <button type="button" className="button primary" disabled={busy || !attested} onClick={()=>void linkEmployee()}>Verify and link</button>
+            </div>
+          </section>
+        </div>
+      )}
       {subTab === 'applicants' ? (
         <>
           <div className="filter-row" style={{ marginBottom: 12 }}>
@@ -427,13 +474,15 @@ export default function RecruitmentPanel({
                       )}
                     </td>
                     <td>
+                      {a.linkCandidate && <button type="button" className="button row-action" disabled={busy}
+                        onClick={()=>{setAttested(false);setPair(a);}}>Review account match</button>}
                       {a.canSelectForOnboarding && (
                         <button
                           type="button"
                           className="button row-action"
                           onClick={() => openReviewModal([a.applicantId])}
                         >
-                          Review &amp; Onboard
+                          {a.workzoneResolution==='existing_verified_link' ? 'Review additional project' : 'Review & Onboard'}
                         </button>
                       )}
                     </td>
@@ -512,7 +561,7 @@ export default function RecruitmentPanel({
                     </td>
                     <td>
                       <small className="cell-sub">
-                        Mail: {o.latest_mail_state || '—'} ({o.latest_mail_mode || 'mock'})
+                        {o.latest_mail_state ? `Mail · ${o.latest_mail_state} (${o.latest_mail_mode})` : 'No email required'}
                       </small>
                       <small className="cell-sub">
                         Pending sync: {o.pending_sync_events}
@@ -658,7 +707,7 @@ export default function RecruitmentPanel({
               <div className="notice quiet">
                 <ShieldCheck size={16} />
                 <span>
-                  Project access stays blocked until mailbox verification, personal password setup, contract signature, and final admin activation pass. No temporary passwords are emailed.
+                  Existing employees keep current projects, credentials and signatures. Choose a new project for them. Verified employees need no new email. New access requires approval.
                 </span>
               </div>
               {preview && (
@@ -683,7 +732,9 @@ export default function RecruitmentPanel({
                               <b>{item.fullName}</b>
                               <small className="cell-sub">{item.email}</small>
                             </td>
-                            <td>{RESOLUTION_BADGE[item.resolution] || item.resolution}</td>
+                            <td>{RESOLUTION_BADGE[item.resolution] || item.resolution}
+                              {item.reuseVerified && <small className="cell-sub">No email · {item.unsignedContracts ? `${item.unsignedContracts} unsigned agreements` : 'Ready for review'}</small>}
+                            </td>
                             <td>{item.emailVerified ? 'Verified' : 'Unverified (link proves)'}</td>
                             <td>{item.blockers.length ? item.blockers.join(', ') : 'None'}</td>
                           </tr>
@@ -714,7 +765,7 @@ export default function RecruitmentPanel({
                   disabled={busy || !preview.canIssueInvitation || preview.eligibleCount === 0}
                   onClick={() => void confirmBatch()}
                 >
-                  {!preview.canIssueInvitation ? 'Preview only · Invitations paused' : busy ? 'Sending…' : `Confirm & Invite (${preview.eligibleCount})`}
+                  {!preview.canIssueInvitation ? 'Preview only · Invitations paused' : busy ? 'Saving…' : `Confirm review (${preview.eligibleCount})`}
                 </button>
               )}
             </div>

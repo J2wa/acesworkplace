@@ -7,6 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 const snapshot = `SELECT
   (SELECT count(*) FROM users) people,
+  (SELECT count(password_hash) FROM users) passwords,
+  (SELECT count(*) FROM project_assignments) memberships,
+  (SELECT count(*) FROM contract_assignments) agreements,
   (SELECT count(*) FROM task_entries) tasks,
   (SELECT count(*) FROM time_entries) hours,
   (SELECT count(*) FROM contract_signatures) signatures,
@@ -89,6 +92,22 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       args: [unifiedName],
     });
     if (recorded.rows[0]?.checksum !== unified.checksum) throw new Error('Applied migration changed: ' + unifiedName);
+    const name = '0024_returning_employee.sql';
+    const source = readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8');
+    const checksum = createHash('sha256').update(source).digest('hex');
+    const applied = (await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[name]})).rows[0];
+    if (applied && applied.checksum !== checksum) throw new Error('Migration 0024 checksum changed');
+    if (!applied) {
+      const steps = source.split('--> statement-breakpoint').map(s=>s.trim());
+      if (steps.length !== 2 || steps[0] !== 'DROP INDEX IF EXISTS wz_onboarding_active_applicant;' ||
+          !/^CREATE UNIQUE INDEX IF NOT EXISTS wz_onboarding_active_applicant\s+ON wz_recruitment_onboardings\(applicant_id\)\s+WHERE status NOT IN \('active_assigned','expired','failed','withdrawn','cancelled'\);$/.test(steps[1]))
+        throw new Error('Unexpected 0024 index migration');
+      await tx.batch(steps);
+      await tx.execute({sql:'INSERT INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',args:[name,checksum,now]});
+    }
+    const index = (await tx.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='wz_onboarding_active_applicant'")).rows[0];
+    if (!String(index?.sql).includes("NOT IN ('active_assigned','expired','failed','withdrawn','cancelled')"))
+      throw new Error('Pending onboarding uniqueness check failed');
     if (triggers) {
       await tx.execute({
         sql: 'INSERT OR IGNORE INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
@@ -136,6 +155,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
     try {
       await releaseP2P5(db, { includeTriggers });
+      console.log('Migration 0024 verified. Employee, password, membership, agreement and signature counts preserved.');
       console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');
       console.log(
         'P2/P5 schema objects and historical totals verified (0021_p2_p5_production.sql; p5_triggers=' +

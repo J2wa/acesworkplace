@@ -169,6 +169,65 @@ async function verify() {
     assert.equal((await client.execute('SELECT * FROM project_assignments')).rows.length,1);
     assert.deepEqual(events.map(x=>x.split('.').pop()),['invited','email_verified','contract_pending','ready_for_activation','activated']);
     assert.ok(!JSON.stringify((await client.execute('SELECT * FROM audit_log')).rows).includes(key));
+    // A second shortlist must not interrupt this same signed-in employee.
+    const uid=item.workzoneUserId;
+    const preserved=async()=>JSON.stringify((await client.batch([
+      {sql:'SELECT id,password_hash,google_sub,role,active FROM users WHERE id=?',args:[uid]},
+      {sql:'SELECT * FROM contract_assignments WHERE user_id=?',args:[uid]},
+      'SELECT * FROM contract_signatures',
+      "SELECT * FROM project_assignments WHERE project_id='proj-target'",
+      "SELECT * FROM wz_roles WHERE project_id='proj-target'",
+      {sql:'SELECT * FROM user_onboarding WHERE user_id=?',args:[uid]},
+      'SELECT * FROM wz_onboarding_mail_outbox','SELECT * FROM wz_onboarding_tokens'
+    ],'read')).map(r=>r.rows));
+    const baseline=await preserved();
+    const checkCurrent=async()=>{
+      const snapshot=await call('workspace','GET',employee);
+      assert.ok(snapshot.status===200 && !snapshot.data.onboarding?.recruitment_pending);
+      assert.ok(snapshot.data.projects.some((p:{id:string})=>p.id==='proj-target'));
+      assert.ok((await preserved())===baseline,'Existing account, contracts, membership or credentials changed');
+    };
+    applicant.emailVerified=true;
+    applicant.applicationId='second-application';
+    await client.batch([
+      "INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES('proj-next','Second Project','Test','active',10,20000,'#2563eb','WORKING_HOUR','')",
+      "INSERT INTO wz_links (handoff,opportunity,project_id,creator,digest,terms,created) VALUES ('next','next','proj-next','admin-1','next','{}',1)"
+    ],'write');
+    const next={...input,targetProjectId:'proj-next'};
+    const review=()=>call('recruitment/onboard/preview','POST',admin,next);
+    assert.equal((await call('recruitment/onboard/preview','POST',admin,input)).data.eligibleCount,0);
+    const open=async()=>{
+      const plan=await review();
+      assert.equal(plan.data.eligibleCount,1);
+      assert.ok(plan.data.items[0].reuseVerified && plan.data.items[0].unsignedContracts===0);
+      const result=await call('recruitment/onboard/confirm','POST',admin,{...next,confirmed:true,previewHash:plan.data.previewHash});
+      assert.equal(result.data.employeeReviews,1);
+      assert.equal(result.data.invited,0);
+      assert.equal(result.data.results[0].workzoneUserId,uid);
+      return result.data.results[0].onboardingId;
+    };
+    const first=await open();
+    await checkCurrent();
+    assert.equal((await review()).data.eligibleCount,0);
+    assert.equal((await call('recruitment/onboard/revoke','POST',admin,{onboardingId:first})).status,200);
+    await checkCurrent();
+    const second=await open();
+    const assign=()=>call('recruitment/onboard/activate','POST',admin,{onboardingId:second});
+    assert.equal((await assign()).status,409);
+    await checkCurrent();
+    await client.batch([
+      "INSERT INTO wz_staffing(project_id,version,needs) VALUES('proj-next',1,'[]')",
+      "INSERT INTO p5_assignments(id,person,project,role,current_offer,manager) VALUES('next','pilot-candidate','proj-next','Contributor','offer2','admin-1')",
+      "INSERT INTO p5_offers VALUES('offer2','next',1,1,'{}','digest2','admin-1',1,2,'2000-01-01','2099-12-31',1,'test')",
+      "INSERT INTO p5_decisions VALUES('offer2','receipt2','pilot-candidate',1,'sign',NULL,'digest2','proj-next','next',1)",
+      "INSERT INTO p5_tests VALUES('pilot-candidate','proj-next','test','admin-1',1)"
+    ],'write');
+    assert.equal((await assign()).status,200);
+    assert.equal((await assign()).data.alreadyActive,true);
+    await checkCurrent();
+    assert.equal((await client.execute({sql:'SELECT 1 FROM project_assignments WHERE user_id=?',args:[uid]})).rows.length,2);
+    assert.equal(calls,1);
+    console.log('PASS returning employee: project access preserved during review, cancellation, blocked approval and second assignment. Password, signatures and original roles unchanged. No second mail.');
     console.log('PASS onboarding pilot: single-use link, password, synthetic contract, restricted workspace, approval, assignment and five sync events.');
   } finally { client.close(); }
 }
