@@ -66,6 +66,13 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     '0025 migration',
   );
   if (reset.objects.length !== 3) throw new Error('Incomplete 0025 migration');
+  const detectionName = '0026_account_detection_index.sql';
+  const detection = parseSqlFile(
+    '../drizzle/' + detectionName,
+    /^CREATE (INDEX) IF NOT EXISTS (idx_users_email_normalized|idx_wz_onboarding_email_normalized)\b/,
+    '0026 migration',
+  );
+  if (detection.objects.length !== 2) throw new Error('Incomplete 0026 migration');
   const triggers = includeTriggers
     ? parseSqlFile(
         '../scripts/p5-enforcement-triggers.sql',
@@ -74,8 +81,8 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       )
     : null;
 
-  const expectedObjects = [...mig0021.objects, ...unified.objects, ...reset.objects, ...(triggers ? triggers.objects : [])];
-  const allStatements = [...mig0021.statements, ...unified.statements, ...reset.statements, ...(triggers ? triggers.statements : [])];
+  const expectedObjects = [...mig0021.objects, ...unified.objects, ...reset.objects, ...detection.objects, ...(triggers ? triggers.objects : [])];
+  const allStatements = [...mig0021.statements, ...unified.statements, ...reset.statements, ...detection.statements, ...(triggers ? triggers.statements : [])];
   const now = Date.now();
 
   const tx = await db.transaction('write');
@@ -105,6 +112,12 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     });
     const resetRecord = await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[resetName]});
     if (resetRecord.rows[0]?.checksum !== reset.checksum) throw new Error('Migration 0025 checksum changed');
+    await tx.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+      args: [detectionName, detection.checksum, now],
+    });
+    const detectionRecord = await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[detectionName]});
+    if (detectionRecord.rows[0]?.checksum !== detection.checksum) throw new Error('Migration 0026 checksum changed');
     const name = '0024_returning_employee.sql';
     const source = readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8');
     const checksum = createHash('sha256').update(source).digest('hex');
@@ -130,7 +143,7 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
 
     const schemaRows = (
       await tx.execute(
-        "SELECT type, name FROM sqlite_master WHERE name GLOB 'wz_*' OR name GLOB 'p5_*' OR name GLOB 'idx_wz_*'",
+        "SELECT type, name FROM sqlite_master WHERE name GLOB 'wz_*' OR name GLOB 'p5_*' OR name GLOB 'idx_wz_*' OR name = 'idx_users_email_normalized'",
       )
     ).rows;
 
@@ -168,6 +181,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
     try {
       await releaseP2P5(db, { includeTriggers });
+      console.log('Account detection migration 0026 verified.');
       console.log('Password recovery migration 0025 verified.');
       console.log('Migration 0024 verified. Employee, password, membership, agreement and signature counts preserved.');
       console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');

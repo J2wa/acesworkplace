@@ -13,8 +13,10 @@ import {ensureUnifiedSchema} from './unified-schema';
 import {
   activateOnboarding,
   approveEmployeeLink,
+  approveEmployeeLinkFromService,
   completeOnboardingToken,
   confirmOnboardingBatch,
+  detectWorkzoneAccountsBatch,
   hasBlockingRecruitmentOnboarding,
   inspectOnboardingToken,
   listActiveRecruitmentProjects,
@@ -185,6 +187,12 @@ export async function handle(req: Request) {
             }
             if(path==='v1/recruitment/onboard/confirm' && method==='POST'){
                 return json(await confirmOnboardingBatch(svc.delegatedActorId || 'careers-service', await req.json(), {fromService:true}));
+            }
+            if(path==='v1/recruitment/account-status/batch' && method==='POST'){
+                return json(await detectWorkzoneAccountsBatch(svc.delegatedActorId, await req.json()));
+            }
+            if(path==='v1/recruitment/link-employee' && method==='POST'){
+                return json(await approveEmployeeLinkFromService(svc.delegatedActorId, await req.json()));
             }
             fail('Route not found.',404);
         }

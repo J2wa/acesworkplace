@@ -12,6 +12,7 @@ if (process.env.VERCEL_ENV === 'preview') {
     'tests/employee-preview.test.ts',
     'tests/marketplace.test.ts',
     'tests/unified-recruitment.test.ts',
+    'tests/workzone-account-detection.test.ts',
   ], {
     stdio: 'inherit',
     env: { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'test' },
