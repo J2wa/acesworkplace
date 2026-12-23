@@ -751,10 +751,10 @@ export default function Workhub() {
      {form.id ? <>
        <p>{users.filter((person: Row) => data.assignments.some((a: Row) => a.project_id === form.id && a.user_id === person.id))
          .map((person: Row) => person.name).join(', ') || 'No employees assigned yet.'}</p>
-       <small>Saving settings keeps current assignments. New employees need workforce approval.</small>
+       <small>Saving settings keeps current assignments. New offers require an ACES Leads handoff and workforce approval.</small>
        {modal.row?.status === 'active' && <a className="button" href={'/projects/' + encodeURIComponent(form.id) + '/team'}
          target="_blank" rel="noopener noreferrer">Open project assignments ↗</a>}
-     </> : <small>Save the project first. Then open the project team to add employees through workforce approval.</small>}
+     </> : <small>This creates a project without employees. To issue offers, create the project through an approved ACES Leads handoff.</small>}
    </fieldset>
  ) : employeeChecks()}<p>{form.client_rate !== '' && Number.isFinite(Number(form.client_rate)) ? `Company gross profit per unit: ${money(Number(form.client_rate) - Number(form.rate))}` : 'Add the client rate to calculate company gross profit.'}</p><small>Pay-basis and rate changes apply to new entries. Existing work retains its captured basis and rate.</small></>}
  {modal.type === 'account' && <>{form.id&&<AccountCredentials accountId={form.id} isAdmin={isAdmin}/>}{select('Project', 'project_id', projects, { required: true, disabled: !!form.id })}{field('Account name', 'name', 'text', { required: true, placeholder: 'e.g. cococrunch' })}{field('Google Sheets tab name', 'sheet_tab', 'text', { placeholder: 'Exact tracker tab name' })}{select('Status', 'active', [{ id: 1, name: 'Active' }, { id: 0, name: 'Inactive' }])}{employeeChecks(users.filter((u: Row) => data.assignments.some((a: Row) => a.project_id === form.project_id && a.user_id === u.id)))}<small>Employees must first be assigned to this project.</small></>}

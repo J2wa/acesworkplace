@@ -10,7 +10,7 @@ test('admin settings saves preserve memberships under workforce enforcement and 
   const dbUrl = 'file:' + join(dir, 'settings.p2.db');
   const saved = {...process.env};
   const origin = 'http://localhost:3000';
-  const env = {PATH:process.env.PATH, NODE_ENV:'test', TURSO_DATABASE_URL:dbUrl};
+  const env: NodeJS.ProcessEnv = {PATH:process.env.PATH, NODE_ENV:'test', TURSO_DATABASE_URL:dbUrl};
   for (const script of ['scripts/migrate.mjs', 'scripts/enable-p5-triggers.mjs']) {
     execFileSync('node', [script], {env});
   }
