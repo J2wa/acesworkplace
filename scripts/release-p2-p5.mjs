@@ -59,6 +59,13 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     '0023 migration',
   );
   if (unified.objects.length !== 15) throw new Error('Incomplete 0023 migration');
+  const resetName = '0025_password_reset.sql';
+  const reset = parseSqlFile(
+    '../drizzle/' + resetName,
+    /^CREATE (TABLE|INDEX) IF NOT EXISTS (wz_password_reset|idx_wz_password_reset_expiry|idx_wz_password_reset_user)\b/,
+    '0025 migration',
+  );
+  if (reset.objects.length !== 3) throw new Error('Incomplete 0025 migration');
   const triggers = includeTriggers
     ? parseSqlFile(
         '../scripts/p5-enforcement-triggers.sql',
@@ -67,8 +74,8 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       )
     : null;
 
-  const expectedObjects = [...mig0021.objects, ...unified.objects, ...(triggers ? triggers.objects : [])];
-  const allStatements = [...mig0021.statements, ...unified.statements, ...(triggers ? triggers.statements : [])];
+  const expectedObjects = [...mig0021.objects, ...unified.objects, ...reset.objects, ...(triggers ? triggers.objects : [])];
+  const allStatements = [...mig0021.statements, ...unified.statements, ...reset.statements, ...(triggers ? triggers.statements : [])];
   const now = Date.now();
 
   const tx = await db.transaction('write');
@@ -92,6 +99,12 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       args: [unifiedName],
     });
     if (recorded.rows[0]?.checksum !== unified.checksum) throw new Error('Applied migration changed: ' + unifiedName);
+    await tx.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+      args: [resetName, reset.checksum, now],
+    });
+    const resetRecord = await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[resetName]});
+    if (resetRecord.rows[0]?.checksum !== reset.checksum) throw new Error('Migration 0025 checksum changed');
     const name = '0024_returning_employee.sql';
     const source = readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8');
     const checksum = createHash('sha256').update(source).digest('hex');
@@ -155,6 +168,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const db = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
     try {
       await releaseP2P5(db, { includeTriggers });
+      console.log('Password recovery migration 0025 verified.');
       console.log('Migration 0024 verified. Employee, password, membership, agreement and signature counts preserved.');
       console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');
       console.log(
