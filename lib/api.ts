@@ -51,6 +51,7 @@ import {ensureEmployeeApproval} from './employee-approval';
 import {returnTask,returnTasks} from './return-task';
 import {snapshot, taskPage, employeeTaskArchive} from './workspace';
 import {passwordHashInfo, needsPasswordUpgrade} from './passwords.mjs';
+import {requestRecovery, finishRecovery} from './password-reset';
 import {throttleLogin} from './login-security';
 import {accountCredentials} from './account-credentials';
 import {claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
@@ -151,6 +152,17 @@ export async function handle(req: Request) {
             await stmt("INSERT OR IGNORE INTO wz_owner SELECT 1,id FROM users WHERE lower(email)=? AND role='ADMIN' AND active=1",config('ADMIN_EMAIL').trim().toLowerCase()).run();
         }
         const googleEnabled=!!(config('GOOGLE_CLIENT_ID')&&config('GOOGLE_CLIENT_SECRET')&&config('APP_URL')&&config('GOOGLE_LOGIN_ENABLED')==='true');
+        if (method === 'POST' && (path === 'auth/forgot-password' || path === 'auth/reset-password')) {
+            const input = await req.json().catch(() => fail('Invalid recovery request.'));
+            if (path === 'auth/forgot-password') {
+                const b = z.object({email}).strict().parse(input);
+                await requestRecovery(req, b.email);
+                return json({ok:true}, 202);
+            }
+            const b = z.object({token:z.string().regex(/^[a-f0-9]{64}$/),password}).strict().parse(input);
+            await finishRecovery(b.token, b.password);
+            return json({ok:true});
+        }
         if(path==='auth/activate' && method==='POST')return json(await activate(await req.json()));
         if(path==='recruitment/onboard/inspect' && method==='POST'){
             if(!isUnifiedRecruitmentEnabled())return featureDisabled('unified_recruitment');
