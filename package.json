@@ -19,7 +19,7 @@
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
     "db:enable-p5-triggers": "node --env-file-if-exists=.env.local scripts/enable-p5-triggers.mjs",
     "test:workzone": "node --import tsx tests/workzone.integration.mjs",
-    "test:sheets": "node --import tsx tests/sheets.integration.mjs",
+    "test:exports": "node --import tsx --test tests/exports.test.ts",
     "test:payroll": "node --import tsx tests/payroll.integration.mjs",
     "test:phase1": "node --import tsx tests/phase1.integration.mjs",
     "backup": "node --env-file-if-exists=.env.local scripts/backup.mjs",

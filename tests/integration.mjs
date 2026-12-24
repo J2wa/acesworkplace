@@ -193,7 +193,7 @@ const bulkTasks=bulkWorkspace.tasks.filter(t=>t.video_id.startsWith('000BULK-'))
 assert.equal(bulkTasks.length,2);assert(bulkTasks.every(t=>t.user_id===employeeId&&t.status==='PENDING'&&t.pay_basis==='VIDEO_HOUR'&&t.rate_cents===20000));
 const bulkTimes=bulkWorkspace.times.filter(t=>bulkTasks.some(task=>task.id===t.task_id)).sort((a,b)=>a.start_ms-b.start_ms);
 assert.equal(bulkTimes.reduce((sum,t)=>sum+t.end_ms-t.start_ms,0),75*60000);assert.equal(bulkTimes[0].end_ms,bulkTimes[1].start_ms);
-for(const task of bulkTasks){assert(await db.prepare("SELECT id FROM audit_log WHERE entity_id=? AND action='created'").bind(task.id).first());assert(await db.prepare('SELECT task_id FROM sync_jobs WHERE task_id=?').bind(task.id).first());checks++;}
+for(const task of bulkTasks){assert(await db.prepare("SELECT id FROM audit_log WHERE entity_id=? AND action='created'").bind(task.id).first());checks++;}
 await req('tasks/bulk',{tasks:[{...bulkBase,video_id:'000BULK-A'}]},employee,409);
 // Duplicate maps respect ownership and confirmed updates reuse IDs without adding time.
 const mapped=(await req('tasks/bulk',{tasks:[{...bulkBase,video_id:'000BULK-A',minutes:0},{...bulkBase,video_id:'000BULK-B',minutes:0}]},employee,409)).j;
@@ -237,7 +237,7 @@ await req('task-status',{tasks:[statusPayload.tasks[0],statusPayload.tasks[0]]},
 await req('task-status',{tasks:[statusPayload.tasks[0],{id:approvalB,version:9}]},admin,409);
 assert.equal((await db.prepare('SELECT status FROM task_entries WHERE id=?').bind(approvalA).first()).status,'PENDING');
 await req('task-status',statusPayload,admin);
-for(const selected of statusPayload.tasks){const row=await db.prepare('SELECT * FROM task_entries WHERE id=?').bind(selected.id).first();assert.equal(row.status,'APPROVED');assert.equal(row.version,2);assert.equal(row.notes,'Synthetic test');assert(await db.prepare("SELECT id FROM audit_log WHERE entity_id=? AND action='approved'").bind(selected.id).first());assert(await db.prepare('SELECT task_id FROM sync_jobs WHERE task_id=?').bind(selected.id).first());checks++;}
+for(const selected of statusPayload.tasks){const row=await db.prepare('SELECT * FROM task_entries WHERE id=?').bind(selected.id).first();assert.equal(row.status,'APPROVED');assert.equal(row.version,2);assert.equal(row.notes,'Synthetic test');assert(await db.prepare("SELECT id FROM audit_log WHERE entity_id=? AND action='approved'").bind(selected.id).first());checks++;}
 await req('task-status',statusPayload,admin,409);
 const approvalC=(await req('tasks',{...body,date:approvalDate,video_id:'APPROVAL-C'},employee)).j.id;
 await req('task-status',{tasks:[{id:approvalC,version:1}]},admin);
@@ -290,7 +290,6 @@ await req('time/delete',{id:otherBulkTime.id},employee,403);
 await req('time/delete',{id:employeeBulkTime.id},employee);
 await req('tasks/delete',{id:otherBulk.id,version:1},admin);
 assert.equal(await db.prepare('SELECT id FROM time_entries WHERE task_id=?').bind(otherBulk.id).first(),null);
-assert.equal(await db.prepare('SELECT task_id FROM sync_jobs WHERE task_id=?').bind(otherBulk.id).first(),null);
 const lockedTask=(await req('tasks',{...logBody,video_id:'DELETE-LOCKED',minutes:10},employee)).j.id;
 await req('timesheets',{week_start:weekStart(logDate),action:'submit'},employee);
 const lockedTime=(await req('workspace',null,employee)).j.times.find(t=>t.task_id===lockedTask);
@@ -346,23 +345,18 @@ const mutationReviewed=await createMutation('REVIEWED');
 await db.prepare("INSERT INTO task_hour_reviews(task_id,signature,status,reviewed_by,reviewed_at) VALUES(?,'test','APPROVED',?,?)").bind(mutationReviewed,setup.j.user.id,Date.now()).run();
 await req('tasks/delete',{id:mutationReviewed,version:1},employee,409);
 await req('tasks',{...mutationBody,id:mutationReviewed,version:1,video_id:'REVIEWED'},employee,409);
-// Destination cleanup is durable and a second move cannot overwrite its tombstone.
-await db.prepare("UPDATE projects SET spreadsheet_id='fake-test-sheet' WHERE id=?").bind(mutationProject).run();
-const syncMove=await createMutation('SYNC-MOVE');
-await req('tasks',{...mutationBody,id:syncMove,version:1,video_id:'SYNC-MOVE',account_id:mb},employee);
-const tombstone=await db.prepare('SELECT * FROM deleted_task_sync WHERE task_id=?').bind(syncMove).first();
-assert.equal(tombstone.sheet_tab,'Original');assert.equal(tombstone.spreadsheet_id,'fake-test-sheet');
-await req('tasks',{...mutationBody,id:syncMove,version:2,video_id:'SYNC-MOVE',account_id:ma},employee,409);
-await req('tasks/delete',{id:syncMove,version:2},employee,409);
-// Failure after the first deletion must roll back cleanup, audit and outbox writes.
+// Moving a task between accounts and deleting it succeeds cleanly without sync locks.
+const movedTask=await createMutation('SYNC-MOVE');
+await req('tasks',{...mutationBody,id:movedTask,version:1,video_id:'SYNC-MOVE',account_id:mb},employee);
+await req('tasks',{...mutationBody,id:movedTask,version:2,video_id:'SYNC-MOVE',account_id:ma},employee);
+await req('tasks/delete',{id:movedTask,version:3},employee);
+// Failure after the first deletion must roll back cleanup and audit writes.
 await req('tasks/bulk-delete',{tasks:[{id:eligible,version:1},{id:approved,version:2}]},employee,409);
-assert.equal(await db.prepare('SELECT 1 FROM deleted_task_sync WHERE task_id=?').bind(eligible).first(),null);
-assert(await db.prepare('SELECT 1 FROM sync_jobs WHERE task_id=?').bind(eligible).first());
+assert(await db.prepare('SELECT 1 FROM task_entries WHERE id=?').bind(eligible).first());
 const deletedBatch=(await req('tasks/bulk-delete',{tasks:[{id:eligible,version:1},{id:skipped,version:1},{id:returned,version:2}]},employee)).j;
 assert.equal(deletedBatch.deleted,3);
 for (const target of [eligible,skipped,returned]) {
  assert.equal(await db.prepare('SELECT 1 FROM task_entries WHERE id=?').bind(target).first(),null);
- assert(await db.prepare('SELECT 1 FROM deleted_task_sync WHERE task_id=?').bind(target).first());
  assert(await db.prepare("SELECT 1 FROM audit_log WHERE entity_id=? AND action='deleted'").bind(target).first());
 }
 checks+=15;

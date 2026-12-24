@@ -46,7 +46,6 @@ export async function returnInTransaction(tx:import('@libsql/client').Transactio
    await tx.execute(stmt("UPDATE task_pool SET status='CLAIMED',completed_at=NULL,overdue=0,deadline_at=?,version=version+1 WHERE id=?",now+Number(settings?.deadline_hours??24)*3600000,pool.id));
    await tx.execute(stmt("UPDATE task_pool_details SET extension_status='CLOSED' WHERE pool_id=?",pool.id));
   }
-  await tx.execute(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",b.id,now));
   await tx.execute(audit(u,'task_entries',b.id,'returned_with_hours',task,{reason:b.reason,status:'RETURNED'}));
   return {saved:true};
 }

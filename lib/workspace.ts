@@ -1,4 +1,4 @@
-import {stmt,config,fail} from './auth';
+import {stmt,fail} from './auth';
 import {getClient} from './database';
 import {claimsReadTransaction,claimsTransaction} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
@@ -38,7 +38,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       { key: 'accounts', s: stmt('SELECT accounts.*,(SELECT deleted_at FROM deleted_work_accounts WHERE account_id=accounts.id) AS deleted_at FROM accounts' + (isAdmin ? '' : ' WHERE id IN (SELECT a.account_id FROM account_assignments a JOIN project_assignments m ON m.user_id=a.user_id AND m.project_id=accounts.project_id WHERE a.user_id=?)'), ...args) },
       { key: 'assignments', s: stmt('SELECT * FROM project_assignments' + (isAdmin ? '' : ' WHERE user_id=?'), ...args) },
       { key: 'account_assignments', s: stmt('SELECT * FROM account_assignments' + (isAdmin ? '' : ' WHERE user_id=? AND EXISTS(SELECT 1 FROM accounts a JOIN project_assignments m ON m.project_id=a.project_id WHERE a.id=account_assignments.account_id AND m.user_id=account_assignments.user_id)'), ...args) },
-      { key: 'tasks', s: stmt('SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,EXISTS(SELECT 1 FROM deleted_task_sync d WHERE d.task_id=t.id) AS removal_pending,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t' + taskWhere + ' ORDER BY date DESC,created_at DESC,t.id DESC', ...args,...taskArgs) },
+      { key: 'tasks', s: stmt('SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t' + taskWhere + ' ORDER BY date DESC,created_at DESC,t.id DESC', ...args,...taskArgs) },
       { key: 'times', s: stmt('SELECT t.*,(SELECT invoice_id FROM payment_times WHERE time_entry_id=t.id) AS paid_invoice_id FROM time_entries t' + timesWhere + ' ORDER BY start_ms DESC', ...args,...timeArgs,...args,...taskArgs) },
       { key: 'sheets', s: stmt('SELECT t.* FROM timesheets t' + where + ' ORDER BY week_start DESC', ...args) },
       { key: 'claimSettings', s: stmt('SELECT * FROM project_task_claiming') },
@@ -53,8 +53,6 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     }
     if (isAdmin) {
       entries.push(
-        { key: 'sync', s: stmt("SELECT task_id,status,last_error,updated_at FROM sync_jobs UNION ALL SELECT task_id,CASE WHEN last_error IS NULL THEN 'pending' ELSE 'error' END,last_error,updated_at FROM deleted_task_sync") },
-        { key: 'settings', s: stmt("SELECT key,value FROM settings WHERE key IN ('spreadsheet_id','sync_last_run')") },
         { key: 'clientRates', s: stmt('SELECT * FROM project_client_rates') },
       );
       if (!lightTasks) {
@@ -98,7 +96,6 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     return { ...t, claim_id: c?.id ?? null, claim_status: c?.status ?? null, claim_deadline_at: c?.deadline_at ?? null, claim_overdue: c?.overdue ?? 0 };
   });
   const tasks = enrichTaskHours(baseTasks, rows.times, rows.reviews, rows.sheets);
-  const settingsMap = isAdmin ? new Map(rows.settings.map(r => [String(r.key), r.value])) : null;
   const result = {
     task_pool,
     claim_counts: isAdmin ? { overdue: task_pool.filter(p => p.overdue === 1).length, expired: task_pool.reduce((n, p) => n + Number(p.expiry_count ?? 0), 0) } : undefined,
@@ -113,12 +110,9 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     sheets: rows.sheets,
     invoices: lightTasks ? [] : rows.invoices,
     invoice_items: lightTasks ? [] : rows.invoice_items,
-    sync: isAdmin ? rows.sync : [],
+    sync: [],
     settings: isAdmin ? {
-      spreadsheet_id: settingsMap?.get('spreadsheet_id') ?? '',
       google_configured: false,
-      sync_last_run: settingsMap?.get('sync_last_run') ?? null,
-      sheets_configured: !!config('GOOGLE_SERVICE_ACCOUNT_JSON'),
       google_only: false,
     } : {},
     super_admin: checkSuperAdmin ? !!rows.superAdmin?.[0] : false,
@@ -155,7 +149,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   return result;
 }
 
-const TASK_SELECT = 'SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,EXISTS(SELECT 1 FROM deleted_task_sync d WHERE d.task_id=t.id) AS removal_pending,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t';
+const TASK_SELECT = 'SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t';
 
 export async function employeeTaskArchive(u: {id:string;role:string}, page: number) {
  if (u.role !== 'EMPLOYEE') fail('Employee access required.',403);

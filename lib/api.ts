@@ -79,10 +79,12 @@ import { getClient } from './database';
 import { databaseHealth } from './database-health';
 import { z } from 'zod';
 import { DB, stmt, one, all, id, sha, token, hashPassword, checkPassword, cookie, setCookie, session, loginResponse, fail, originCheck, audit, config, constantEqual } from './auth';
-import { parseDuration, hoursSignature, payrollRows, PAY_BASES, allocateTaskTime, duration, day, midnight, weekStart, addDays, splitDays, STATUSES, csv, xlsx } from './core.mjs';
+import { parseDuration, hoursSignature, PAY_BASES, allocateTaskTime, midnight, weekStart, addDays, splitDays, csv } from './core.mjs';
+import { buildExportReport, renderExportCsv } from './export-data';
+import { renderExportXlsx } from './export-xlsx';
+import { renderExportPdf } from './export-pdf';
 import { ensureTimerSchema } from './timer-schema.mjs';
 import { ensureLogSchema } from './log-schema';
-import { syncTasks } from './sheets';
 import { ensurePayrollSchema, paymentPreview, recordPayment, invoiceDetail } from './payroll';
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 const name = z.string().trim().min(1).max(150), password = z.string().min(12, 'Use at least 12 characters.').max(128), uid = z.string().min(1).max(100), date = z.string().refine(v => { try {
@@ -95,8 +97,6 @@ catch {
 const taskInput = z.object({ id: uid.optional(), version: z.number().int().optional(), date, project_id: uid, account_id: uid, video_id: z.string().min(1).max(250).refine(v => v.trim().length > 0, 'Task ID is required.'), user_id: uid.optional(), duration: z.string().optional(), status: z.enum(['PENDING', 'APPROVED', 'RETURNED', 'SKIPPED (NO CHANGES)']), notes: z.string().max(5000).default(''), start_ms: z.number().int().optional(), minutes: z.number().int().min(0).max(1440).default(0) });
 const admin = (u: {role:string}) => { if (u.role !== 'ADMIN')
     fail('Administrator access required.', 403); };
-const safeSync = async (limit = 3, taskId?: string) => { try { return await syncTasks(limit, taskId); } catch { return { synced: 0, pending: true, message: 'Saved in Workhub. Spreadsheet sync is queued for retry.' }; } };
-const queue = (task: string) => stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", task, Date.now());
 let schemasReady: Promise<unknown> | undefined;
 function ensureAllSchemas() {
     if (!schemasReady) {
@@ -575,10 +575,9 @@ export async function handle(req: Request) {
                     statements.push(stmt("INSERT INTO time_entries(id,project_id,user_id,task_id,start_ms,end_ms,rate_cents,source,notes,created_at,pay_basis) VALUES(?,?,?,?,?,?,?,'task',?,?,?)", id(), b.project_id, who, taskId, slot.start_ms, slot.end_ms, p.rate_cents, 'Task minutes: automatically allocated; not exact clock times.', now, p.pay_basis));
                 }
             }
-            statements.push(audit(u, 'task_entries', taskId, 'created', null, after), queue(taskId));
+            statements.push(audit(u, 'task_entries', taskId, 'created', null, after));
             await DB().batch(statements);
-            const sync = 'queued';
-            return json({ saved: true, id: taskId, sync, warning: minutes ? await dailyWarning(who, midnight(b.date), midnight(addDays(b.date, 1))) : null });
+            return json({ saved: true, id: taskId, warning: minutes ? await dailyWarning(who, midnight(b.date), midnight(addDays(b.date, 1))) : null });
         }
         if (path === 'tasks/bulk' && method === 'POST') {
             const parsed = z.object({ tasks: z.array(taskInput.omit({ id: true, version: true, start_ms: true }).strict()).min(1, 'Enter at least one task.').max(100, 'Upload up to 100 tasks at a time.') }).strict().safeParse(await req.json());
@@ -612,7 +611,7 @@ export async function handle(req: Request) {
                             statements.push(stmt("INSERT INTO time_entries(id,project_id,user_id,task_id,start_ms,end_ms,rate_cents,source,notes,created_at,pay_basis) VALUES(?,?,?,?,?,?,?,'task',?,?,?)", id(), row.project_id, who, taskId, slot.start_ms, slot.end_ms, project.rate_cents, 'Task minutes: automatically allocated; not exact clock times.', now, project.pay_basis));
                         }
                     }
-                    statements.push(audit(u, 'task_entries', taskId, 'created', null, { ...row, id: taskId, user_id: who, duration_seconds: seconds! }), queue(taskId));
+                    statements.push(audit(u, 'task_entries', taskId, 'created', null, { ...row, id: taskId, user_id: who, duration_seconds: seconds! }));
                 } catch (cause) { const error=cause as Error & {status?:number;existing_id?:string;existing?:unknown;duplicates?:unknown;duplicate?:boolean};
                     if (error.status || error.message.startsWith('Use h:mm:ss')) fail(`Row ${index + 1}: ${error.message}`, error.status ?? 400);
                     throw error;
@@ -647,7 +646,7 @@ export async function handle(req: Request) {
                 await editableWeek(task.user_id, midnight(task.date));
                 const after = { ...task, status: 'APPROVED', version: task.version + 1, updated_at: now };
                 // The database version guard rejects a concurrent edit and rolls back the batch.
-                statements.push(stmt("UPDATE task_entries SET status='APPROVED',version=?,updated_at=? WHERE id=?", after.version, now, task.id), audit(u, 'task_entries', task.id, 'approved', task, after), queue(task.id));
+                statements.push(stmt("UPDATE task_entries SET status='APPROVED',version=?,updated_at=? WHERE id=?", after.version, now, task.id), audit(u, 'task_entries', task.id, 'approved', task, after));
             }
             await DB().batch(statements);
 
@@ -676,7 +675,7 @@ export async function handle(req: Request) {
                 if (signature !== selected.signature) fail(`Task ${task.video_id}: Working time changed. Refresh before approving hours.`, 409);
                 const old = reviews.find(review => review.task_id === task.id);
                 if (old?.signature === signature && old.status === 'APPROVED') { alreadyApproved++; continue; }
-                statements.push(stmt("INSERT INTO task_hour_reviews(task_id,signature,status,reviewed_by,reviewed_at) VALUES(?,?,'APPROVED',?,?) ON CONFLICT(task_id) DO UPDATE SET signature=excluded.signature,status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at", task.id, signature, u.id, now), audit(u, 'task_hours', task.id, 'approve', old, { status: 'APPROVED', signature }), queue(task.id));
+                statements.push(stmt("INSERT INTO task_hour_reviews(task_id,signature,status,reviewed_by,reviewed_at) VALUES(?,?,'APPROVED',?,?) ON CONFLICT(task_id) DO UPDATE SET signature=excluded.signature,status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at", task.id, signature, u.id, now), audit(u, 'task_hours', task.id, 'approve', old, { status: 'APPROVED', signature }));
                 approved++;
             }
             // Validate the complete batch before committing any approvals or audit entries.
@@ -695,7 +694,7 @@ export async function handle(req: Request) {
             if (signature !== b.signature) fail('Working time changed. Refresh before reviewing.', 409);
             const status = b.action === 'approve' ? 'APPROVED' : 'RETURNED';
             const old = await one('SELECT * FROM task_hour_reviews WHERE task_id=?', b.task_id);
-            await DB().batch([stmt('INSERT INTO task_hour_reviews(task_id,signature,status,reviewed_by,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET signature=excluded.signature,status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at', b.task_id, signature, status, u.id, now), audit(u, 'task_hours', b.task_id, b.action, old, {status, signature}), queue(b.task_id)]);
+            await DB().batch([stmt('INSERT INTO task_hour_reviews(task_id,signature,status,reviewed_by,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET signature=excluded.signature,status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at', b.task_id, signature, status, u.id, now), audit(u, 'task_hours', b.task_id, b.action, old, {status, signature})]);
 
             return json({saved:true});
         }
@@ -715,9 +714,7 @@ export async function handle(req: Request) {
                 if (!old) fail('Entry not found. Refresh the list.',404);
                 if (u.role !== 'ADMIN' && old.user_id !== u.id) fail('You can only delete your own logs.',403);
                 if (old.end_ms === null) fail('Stop linked timers before deleting.',409);
-                const statements = [stmt('DELETE FROM time_entries WHERE id=?',b.id),audit(u,'time_entries',b.id,'deleted',old,null)];
-                if (old.task_id) statements.push(queue(String(old.task_id)));
-                await transaction.batch(statements);
+                await transaction.batch([stmt('DELETE FROM time_entries WHERE id=?',b.id),audit(u,'time_entries',b.id,'deleted',old,null)]);
                 await transaction.commit();
             } catch(error) { await transaction.rollback(); throw error; } finally { transaction.close(); }
 
@@ -744,8 +741,6 @@ export async function handle(req: Request) {
             const capturedRate = old && old.project_id === b.project_id && old.task_id === (b.task_id ?? null) ? old.rate_cents : linked?.rate_cents ?? p.rate_cents;
             const eid = b.id ?? id();
             const statements = [old ? stmt('UPDATE time_entries SET project_id=?,task_id=?,start_ms=?,end_ms=?,notes=?,rate_cents=?,pay_basis=? WHERE id=?', b.project_id, b.task_id ?? null, b.start_ms, b.end_ms, b.notes, capturedRate, payBasis, eid) : stmt("INSERT INTO time_entries(id,project_id,user_id,task_id,start_ms,end_ms,rate_cents,source,notes,created_at,pay_basis) VALUES(?,?,?,?,?,?,?,'manual',?,?,?)", eid, b.project_id, u.id, b.task_id ?? null, b.start_ms, b.end_ms, capturedRate, b.notes, now, payBasis), audit(u, 'time_entries', eid, old ? 'updated' : 'created', old, b)];
-            for (const tid of new Set([old?.task_id, b.task_id].filter(Boolean)))
-                statements.push(queue(tid as string));
             await DB().batch(statements);
 
             return json({ saved: true, warning: await dailyWarning(u.id, b.start_ms, b.end_ms) });
@@ -770,8 +765,6 @@ export async function handle(req: Request) {
                 fail('No timer is running.');
             await editableWeek(u.id, active.start_ms, now);
             const statements = [stmt('UPDATE time_entries SET end_ms=? WHERE id=? AND end_ms IS NULL', now, active.id), audit(u, 'time_entries', active.id, 'timer_stopped', active, { end_ms: now })];
-            if (active.task_id)
-                statements.push(queue(active.task_id));
             await DB().batch(statements);
 
             return json({ saved: true, warning: await dailyWarning(u.id, active.start_ms, now) });
@@ -857,7 +850,6 @@ export async function handle(req: Request) {
                     ? stmt('DELETE FROM project_task_targets WHERE project_id=?',eid)
                     : stmt('INSERT INTO project_task_targets(project_id,target) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET target=excluded.target',eid,b.task_target));
             }
-            ss.push(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) SELECT id,'pending',? FROM task_entries WHERE project_id=? ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", now, eid));
             await DB().batch(ss);
 
             return json({ saved: true, id: eid });
@@ -874,7 +866,7 @@ export async function handle(req: Request) {
             for (const who of b.employee_ids)
                 if (!await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', b.project_id, who))
                     fail('Assign employees to the project before assigning its accounts.');
-            await DB().batch([stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab), stmt('DELETE FROM account_assignments WHERE account_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', eid, w)), audit(u, 'accounts', eid, old ? 'updated' : 'created', old, b), stmt("INSERT INTO sync_jobs(task_id,status,updated_at) SELECT id,'pending',? FROM task_entries WHERE account_id=? ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", now, eid)]);
+            await DB().batch([stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab), stmt('DELETE FROM account_assignments WHERE account_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', eid, w)), audit(u, 'accounts', eid, old ? 'updated' : 'created', old, b)]);
 
             return json({ saved: true });
         }
@@ -897,7 +889,6 @@ export async function handle(req: Request) {
             const ss = [stmt('INSERT INTO users(id,name,email,role,active,password_hash,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,email=excluded.email,role=excluded.role,active=excluded.active,password_hash=COALESCE(excluded.password_hash,users.password_hash),google_sub=CASE WHEN excluded.email!=users.email THEN NULL ELSE users.google_sub END', eid, b.name, b.email, b.role, b.active, hash, now), audit(u, 'users', eid, old ? 'updated' : 'created', old, { name: b.name, email: b.email, role: b.role, active: b.active })];
             if (hash && b.role === 'EMPLOYEE' && (await employeeOnboarding({ id: eid, role: b.role })).requires_contract_signature)
                 ss.push(stmt('INSERT INTO user_onboarding(user_id,require_password_change) VALUES(?,1) ON CONFLICT(user_id) DO UPDATE SET require_password_change=1', eid));
-            ss.push(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) SELECT id,'pending',? FROM task_entries WHERE user_id=? ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", now, eid));
             if (old)
                 ss.push(stmt('DELETE FROM sessions WHERE user_id=?', eid));
             await DB().batch(ss);
@@ -910,46 +901,40 @@ export async function handle(req: Request) {
                 fail('Access denied.', 403);
             return json(await all('SELECT a.*,u.name AS actor FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id' + (task ? ' WHERE a.entity_id=?' : '') + ' ORDER BY a.created_at DESC LIMIT 200', ...(task ? [task] : [])));
         }
-        if (path === 'settings' && method === 'POST') {
-            admin(u);
-            const b = z.object({ spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200) }).parse(await req.json());
-            await DB().batch([stmt("INSERT INTO settings(key,value) VALUES('spreadsheet_id',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", b.spreadsheet_id), audit(u, 'settings', 'spreadsheet_id', 'updated', null, b), stmt("INSERT INTO sync_jobs(task_id,status,updated_at) SELECT id,'pending',? FROM task_entries WHERE 1 ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at", now)]);
-
-            return json({ saved: true });
-        }
-        if (path === 'sync' && method === 'POST') {
-            admin(u);
-            const result = await safeSync(3);
-            const sync = await all("SELECT task_id,status,last_error,updated_at FROM sync_jobs UNION ALL SELECT task_id,CASE WHEN last_error IS NULL THEN 'pending' ELSE 'error' END,last_error,updated_at FROM deleted_task_sync");
-            return json({ ...result, sync });
-        }
         if (path === 'export' && method === 'GET') {
-            const data = await snapshot(u), q = new URL(req.url).searchParams, from = q.get('from') || '1970-01-01', to = q.get('to') || '2100-01-01', kind = q.get('kind') || 'tasks';
-            midnight(from);
-            midnight(to);
-            const person = (x: string) => data.users.find((p: Row) => p.id === x)?.name ?? '', project = (x: string) => data.projects.find((p: Row) => p.id === x)?.name ?? '', account = (x: string) => data.accounts.find((p: Row) => p.id === x)?.name ?? '';
-            const tasks = data.tasks.filter((t: Row) => t.date >= from && t.date <= to && (!q.get('project') || t.project_id === q.get('project')) && (!q.get('employee') || t.user_id === q.get('employee')) && (!q.get('account') || t.account_id === q.get('account')) && (!q.get('status') || t.status === q.get('status')) && (!q.get('search') || [t.video_id, t.notes, person(t.user_id), account(t.account_id)].join(' ').toLowerCase().includes(q.get('search')!.toLowerCase())));
-            let rows: unknown[][] = [['DATE', 'VIDEO ID', 'DURATION (h:mm:ss)', 'STATUS', 'ANNOTATOR', 'PROJECT', 'ACCOUNT', 'TIME SPENT (h:mm:ss)', 'NOTES'], ...tasks.map((t: Row) => [t.date, t.video_id, duration(t.duration_seconds), t.status, person(t.user_id), project(t.project_id), account(t.account_id), duration(t.spent_seconds), t.notes])];
-            if (kind === 'timesheets') {
-                rows = [['DATE', 'ANNOTATOR', 'PROJECT', 'START (Asia/Manila)', 'END (Asia/Manila)', 'HOURS', 'HOURLY RATE (PHP)', 'GROSS PAY (PHP)', 'TIMESHEET STATUS']];
-                for (const t of data.times) {
-                    if (!t.end_ms || q.get('employee') && q.get('employee') !== t.user_id || q.get('project') && q.get('project') !== t.project_id || q.get('account') && !data.tasks.some((r: Row) => r.id === t.task_id && r.account_id === q.get('account')) || q.get('status') && !data.tasks.some((r: Row) => r.id === t.task_id && r.status === q.get('status')))
-                        continue;
-                    for (const d of splitDays(t.start_ms, t.end_ms)) {
-                        if (d.date < from || d.date > to)
-                            continue;
-                        const status = data.sheets.find((s: Row) => s.user_id === t.user_id && s.week_start === weekStart(d.date))?.status ?? 'DRAFT';
-                        rows.push([d.date, person(t.user_id), project(t.project_id), new Date(Math.max(t.start_ms, midnight(d.date)) + 28800000).toISOString().slice(0, 19), new Date(Math.min(t.end_ms, midnight(addDays(d.date, 1))) + 28800000).toISOString().slice(0, 19), Number((d.seconds / 3600).toFixed(4)), t.rate_cents / 100, Number((d.seconds / 3600 * t.rate_cents / 100).toFixed(2)), status]);
-                    }
-                }
+            const q = new URL(req.url).searchParams;
+            const { report, format } = await buildExportReport(u, q);
+            if (format === 'xlsx') {
+                const bytes = renderExportXlsx(report);
+                return new Response(Buffer.from(bytes), {
+                    headers: {
+                        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        'Content-Disposition': `attachment; filename="${report.filenameBase}.xlsx"`,
+                        'Cache-Control': 'no-store',
+                        'X-Content-Type-Options': 'nosniff',
+                    },
+                });
             }
-            if (kind === 'payroll') {
-                const pay = payrollRows(data, Object.fromEntries(q));
-                rows = [['DATE','EMPLOYEE','PROJECT','TASK ID','PAY BASIS','UNITS','RATE (PHP)','ESTIMATED PAY (PHP)','UNPAID APPROVED PAY (PHP)','PAID (PHP)','STATUS','PAYMENT STATUS','INVOICE ID'], ...pay.map((r: Row) => [r.date,person(r.user_id),project(r.project_id),data.tasks.find((t:Row)=>t.id===r.task_id)?.video_id ?? '',PAY_BASES[r.pay_basis as keyof typeof PAY_BASES],r.units,r.rate_cents/100,Math.round(r.cents)/100,r.paid_invoice_id?0:Math.round(r.approved_cents)/100,r.paid_invoice_id?Math.round(r.cents)/100:0,r.status,r.paid_invoice_id?'PAID':'UNPAID',r.paid_invoice_id??''])];
+            if (format === 'pdf') {
+                const pdf = await renderExportPdf(report);
+                return new Response(new Uint8Array(pdf), {
+                    headers: {
+                        'Content-Type': 'application/pdf',
+                        'Content-Disposition': `attachment; filename="${report.filenameBase}.pdf"`,
+                        'Cache-Control': 'no-store',
+                        'X-Content-Type-Options': 'nosniff',
+                    },
+                });
             }
-            const summary = [['STATUS', 'TASK COUNT'], ...STATUSES.map(s => [s, tasks.filter((t: Row) => t.status === s).length])];
-            const isXlsx = q.get('format') === 'xlsx', body = isXlsx ? xlsx([{ name: kind === 'tasks' ? 'Task logs' : 'Working time', rows }, ...(kind === 'tasks' ? [{ name: 'Status summary', rows: summary }] : [])]) : csv(rows);
-            return new Response(body, { headers: { 'Content-Type': isXlsx ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv;charset=utf-8', 'Content-Disposition': `attachment; filename="aces-${kind}-${day()}.${isXlsx ? 'xlsx' : 'csv'}"`, 'Cache-Control': 'no-store' } });
+            const csvText = renderExportCsv(report);
+            return new Response(csvText, {
+                headers: {
+                    'Content-Type': 'text/csv;charset=utf-8',
+                    'Content-Disposition': `attachment; filename="${report.filenameBase}.csv"`,
+                    'Cache-Control': 'no-store',
+                    'X-Content-Type-Options': 'nosniff',
+                },
+            });
         }
         fail('Route not found.', 404);
     }

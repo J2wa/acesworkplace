@@ -4,7 +4,7 @@ import { audit, fail, stmt } from './auth';
 import { day, midnight, parseDuration } from './core.mjs';
 import { ensureClaimDetailsSchema } from './claim-details-schema.mjs';
 type User = {id:string;role:string};
-type LogRow = {id:string;user_id:string;version:number;date:string;status:string;project_id:string;account_id:string;video_id:string;pay_basis:string;notes:string;start_ms:number;end_ms:number|null;spreadsheet_id:string|null;sheet_tab:string|null};
+type LogRow = {id:string;user_id:string;version:number;date:string;status:string;project_id:string;account_id:string;video_id:string;pay_basis:string;notes:string;start_ms:number;end_ms:number|null};
 type EditInput = {id?:string;version?:number;project_id:string;account_id:string;user_id?:string;status:string;minutes:number;date:string;video_id:string;duration?:string;notes:string};
 const read = async (tx: Transaction, sql: string, ...args: (string | number)[]) => (await tx.execute({sql,args})).rows as unknown as LogRow[];
 const one = async (tx: Transaction, sql: string, ...args: (string | number)[]) => (await read(tx,sql,...args))[0];
@@ -43,7 +43,6 @@ export async function failTask(user: User, input: {id:string;version:number;reas
             stmt('UPDATE task_entries SET status=?,notes=?,version=?,updated_at=? WHERE id=?',after.status,notes,after.version,now,task.id),
             stmt("UPDATE task_pool SET status='CANCELLED',overdue=0,deadline_at=NULL,version=version+1 WHERE task_entry_id=?",task.id),
             stmt("UPDATE task_pool_details SET extension_status='CLOSED' WHERE pool_id IN (SELECT id FROM task_pool WHERE task_entry_id=?)",task.id),
-            stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",task.id,now),
             audit(user,'task_entries',task.id,'failed',task,after),
         ]);
         await tx.commit();
@@ -69,7 +68,6 @@ export async function failTasks(user: User, input: {tasks:{id:string;version:num
                 stmt('UPDATE task_entries SET status=?,notes=?,version=?,updated_at=? WHERE id=?',after.status,notes,after.version,now,task.id),
                 stmt("UPDATE task_pool SET status='CANCELLED',overdue=0,deadline_at=NULL,version=version+1 WHERE task_entry_id=?",task.id),
                 stmt("UPDATE task_pool_details SET extension_status='CLOSED' WHERE pool_id IN (SELECT id FROM task_pool WHERE task_entry_id=?)",task.id),
-                stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",task.id,now),
                 audit(user,'task_entries',task.id,'failed',task,after),
             ]);
         }
@@ -79,12 +77,6 @@ export async function failTasks(user: User, input: {tasks:{id:string;version:num
 }
 async function unlockedWeek(tx: Transaction,user: string,start: number,end: number) {
     if (await one(tx,"SELECT 1 FROM timesheets WHERE user_id=? AND status IN ('SUBMITTED','APPROVED') AND start_ms<? AND end_ms>?",user,end,start)) fail('This week is locked. Ask your coordinator to return the timesheet.',409);
-}
-async function removal(tx: Transaction,task: LogRow) {
-    // A pending move must finish before another move/deletion can replace its destination.
-    if (await one(tx,'SELECT 1 FROM deleted_task_sync WHERE task_id=?',task.id)) fail('Previous spreadsheet removal is still queued. Retry after sync finishes.',409);
-    const target = await one(tx,"SELECT COALESCE(NULLIF(p.spreadsheet_id,''),(SELECT value FROM settings WHERE key='spreadsheet_id')) AS spreadsheet_id,a.sheet_tab FROM projects p JOIN accounts a ON a.project_id=p.id WHERE p.id=? AND a.id=?",task.project_id,task.account_id);
-    if (target?.spreadsheet_id) await tx.execute(stmt('INSERT INTO deleted_task_sync(task_id,spreadsheet_id,sheet_tab,updated_at) VALUES(?,?,?,?)',task.id,target.spreadsheet_id,target.sheet_tab||'Task log',Date.now()));
 }
 export async function deleteTasks(user: User, tasks: {id:string;version:number}[]) {
     if (new Set(tasks.map(t=>t.id)).size !== tasks.length) fail('Select each task only once.');
@@ -96,7 +88,6 @@ export async function deleteTasks(user: User, tasks: {id:string;version:number}[
             let linked;
             try { linked = await unlocked(tx,old,user,selected.version,true); }
             catch(error) { (error as Error).message = `Task ${old.video_id}: ${(error as Error).message}`; throw error; }
-            await removal(tx,old);
             for (const t of linked) await tx.execute(audit(user,'time_entries',t.id,'deleted',t,null));
             await tx.batch([stmt('DELETE FROM time_entries WHERE task_id=?',old.id),stmt('DELETE FROM task_hour_reviews WHERE task_id=?',old.id),stmt('DELETE FROM sync_jobs WHERE task_id=?',old.id),stmt('DELETE FROM task_entries WHERE id=?',old.id),audit(user,'task_entries',old.id,'deleted',old,null)]);
         }
@@ -118,10 +109,9 @@ export async function editTask(user: User,b: EditInput) {
         if (user.role !== 'ADMIN' && (!await one(tx,'SELECT 1 FROM account_assignments WHERE account_id=? AND user_id=?',b.account_id,user.id) || !await one(tx,'SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?',b.project_id,user.id))) fail('You are not assigned to this account or project.',403);
         await unlockedWeek(tx,old.user_id,midnight(b.date),midnight(b.date)+1);
         if (await one(tx,'SELECT 1 FROM task_entries WHERE project_id=? AND account_id=? AND video_id=? AND id!=?',b.project_id,b.account_id,b.video_id,b.id!)) fail('This task ID already exists in this project and account.',409);
-        if (old.account_id !== b.account_id) await removal(tx,old);
         const seconds = old.pay_basis === 'VIDEO_HOUR' ? parseDuration(b.duration) : 0;
         const after = {...old,date:b.date,account_id:b.account_id,video_id:b.video_id,duration_seconds:seconds,status:b.status,notes:b.notes,version:old.version+1,updated_at:Date.now()};
-        await tx.batch([stmt('UPDATE task_entries SET date=?,account_id=?,video_id=?,duration_seconds=?,status=?,notes=?,version=?,updated_at=? WHERE id=?',after.date,after.account_id,after.video_id,seconds,after.status,after.notes,after.version,after.updated_at,old.id),audit(user,'task_entries',old.id,'updated',old,after),stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",old.id,Date.now())]);
+        await tx.batch([stmt('UPDATE task_entries SET date=?,account_id=?,video_id=?,duration_seconds=?,status=?,notes=?,version=?,updated_at=? WHERE id=?',after.date,after.account_id,after.video_id,seconds,after.status,after.notes,after.version,after.updated_at,old.id),audit(user,'task_entries',old.id,'updated',old,after)]);
         await tx.commit();
     } catch(error) { await tx.rollback(); throw error; } finally {tx.close();}
 }
