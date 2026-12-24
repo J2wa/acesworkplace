@@ -36,10 +36,6 @@ export async function projectArchive(actor: {id:string;role:string}, action:'arc
                     await tx.execute({sql:'DELETE FROM payment_times WHERE time_entry_id IN (SELECT id FROM time_entries WHERE project_id=?)',args:[projectId]});
                     await tx.execute({sql:'DELETE FROM payment_tasks WHERE task_id IN (SELECT id FROM task_entries WHERE project_id=?)',args:[projectId]});
                 }
-                await tx.execute({sql:`INSERT OR REPLACE INTO deleted_task_sync(task_id,spreadsheet_id,sheet_tab,updated_at)
-                    SELECT t.id,COALESCE(NULLIF(p.spreadsheet_id,''),s.value),COALESCE(NULLIF(a.sheet_tab,''),'Task log'),?
-                    FROM task_entries t JOIN projects p ON p.id=t.project_id LEFT JOIN accounts a ON a.id=t.account_id
-                    LEFT JOIN settings s ON s.key='spreadsheet_id' WHERE p.id=? AND COALESCE(NULLIF(p.spreadsheet_id,''),s.value,'')<>''`,args:[Date.now(),projectId]});
                 for (const sql of [
                     "DELETE FROM work_client_rates WHERE kind='time' AND work_id IN (SELECT id FROM time_entries WHERE project_id=?)",
                     "DELETE FROM work_client_rates WHERE kind='task' AND work_id IN (SELECT id FROM task_entries WHERE project_id=?)",

@@ -521,7 +521,7 @@ th .cell-sub{text-transform:none;letter-spacing:0;font-weight:500;color:var(--su
 .setting-line{font-size:13.5px;color:var(--muted);border-bottom-color:var(--line)}
 .setting-line b{font-size:13.5px;font-weight:600;color:var(--text)}
 .settings-card>.button+.button{margin-left:8px}
-.settings-card small,.sync-summary{font-size:12.5px}
+.settings-card small{font-size:12.5px}
 .employee-summary{color:var(--accent-strong);font-size:13px;border-radius:10px}
 .payment-action strong{font-family:var(--font-display);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 .earnings-scope{font-size:13px;color:var(--muted)}
@@ -550,8 +550,11 @@ th .cell-sub{text-transform:none;letter-spacing:0;font-weight:500;color:var(--su
 .assignment{border-color:var(--line);border-radius:10px;padding:10px 14px}
 .assignment legend{font-size:13px;font-weight:600;color:var(--text-2)}
 .assignment label{font-size:13.5px}
+.export-options{grid-template-columns:repeat(3,minmax(0,1fr))}
 .export-options .button{border-radius:var(--radius)}
 .export-options small{font-size:12px}
+.export-scope-note{margin:10px 0 0;font-size:12.5px;color:var(--muted)}
+@media(max-width:760px){.export-options{grid-template-columns:1fr}}
 .audit-list b{font-size:13.5px}
 .audit-list p,.audit-list summary{font-size:12.5px}
 .audit-list pre{font-size:12px;border-radius:8px}

@@ -9,7 +9,7 @@ test('Manila month boundary includes leap day and changes at UTC 16:00',()=>{
 });
 test('deletion selection excludes approval, invoices, time locks and other owners',()=>{
  const now=Date.parse('2024-02-20T00:00:00Z');
- for(const extra of [{status:'APPROVED'},{paid_invoice_id:'invoice'},{invoice_locked:1},{review_approved:1},{user_id:'other'},{removal_pending:1}]) assert.notEqual(taskMutationReason({...task,...extra},user,[],[],true,now),'');
+ for(const extra of [{status:'APPROVED'},{paid_invoice_id:'invoice'},{invoice_locked:1},{review_approved:1},{user_id:'other'}]) assert.notEqual(taskMutationReason({...task,...extra},user,[],[],true,now),'');
  assert.match(taskMutationReason(task,user,[{task_id:'task',end_ms:null}],[],true,now),/timers/);
  const eligible=Array.from({length:30},(_,i)=>({...task,id:String(i)}));
  const visible=eligible.slice(0,25);

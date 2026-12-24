@@ -45,5 +45,8 @@ jobs:
       - name: Workzone integration tests
         run: pnpm test:workzone
 
+      - name: Export tests
+        run: pnpm test:exports
+
       - name: Production build
         run: pnpm build

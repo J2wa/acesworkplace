@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown,
   Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
-  ListChecks, Play, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, SlidersHorizontal,
+  ListChecks, Play, Plus, RotateCcw, Search, ShieldCheck, SlidersHorizontal,
   Square, Trash2, Users, Wallet, ExternalLink, FileText
 } from 'lucide-react';
 import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES } from '@/lib/core.mjs';
@@ -94,8 +94,8 @@ export interface OverviewBentoProps {
   setWeek: (w: string) => void;
   setToast: (msg: string) => void;
   setError: (msg: string) => void;
-  syncNow: () => Promise<void>;
-  syncMessage: string;
+  exportFile: (kind?: string, format?: string, allTime?: boolean) => Promise<void>;
+  downloading: boolean;
 }
 
 export default function OverviewBento(props: OverviewBentoProps) {
@@ -107,7 +107,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
     canFailTask, canReturnTask,
     canSelectTask, mutationReason, go, open, setForm, act, mutate, reload,
     approveTasks, approveSelectedHours, confirmTaskDeletion, confirmTaskBulkAction,
-    delegateTask, setTimeUser, setWeek, setToast, setError, syncNow, syncMessage
+    delegateTask, setTimeUser, setWeek, setToast, setError, exportFile, downloading
   } = props;
 
   const [queueTab, setQueueTab] = useState<string>('');
@@ -300,8 +300,6 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const firstName = (user.name || 'there').split(' ')[0];
   const overdueCount = data.claim_counts?.overdue ?? attentionClaims.filter(c => c.overdue === 1).length;
   const activeContributors = useMemo(() => new Set(tasks.map(t => t.user_id)).size, [tasks]);
-  const syncSynced = (data.sync ?? []).filter((j: Row) => j.status === 'synced').length;
-  const syncQueued = (data.sync ?? []).filter((j: Row) => j.status !== 'synced').length;
 
   async function quickClaim(item: Row) {
     if (busy || claimingId) return;
@@ -1131,28 +1129,26 @@ export default function OverviewBento(props: OverviewBentoProps) {
                   <summary>
                     <span>
                       <FileSpreadsheet size={15} />
-                      Tracker sync
+                      Reports &amp; exports
                     </span>
-                    <b className="tabular">{syncQueued ? `${syncQueued} queued` : 'Synced'}</b>
+                    <b>XLSX · PDF</b>
                     <ChevronDown size={15} className="accordion-chevron" />
                   </summary>
                   <div className="accordion-body">
-                    <div className="detail-kv">
-                      <span>Synced entries</span>
-                      <b className="tabular">{syncSynced}</b>
-                    </div>
-                    <div className="detail-kv">
-                      <span>Queued / retrying</span>
-                      <b className="tabular">{syncQueued}</b>
-                    </div>
-                    {syncMessage && <p className="detail-note">{syncMessage}</p>}
+                    <p className="detail-note">
+                      Download branded Excel (.xlsx) workbooks or print-ready PDF reports for all workspace data.
+                    </p>
                     <div className="detail-actions">
-                      <button type="button" className="button row-action" disabled={busy} onClick={() => void syncNow()}>
-                        <RefreshCw size={13} />
-                        Sync now
+                      <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'xlsx', true)}>
+                        <FileSpreadsheet size={13} />
+                        Full Excel
                       </button>
-                      <button type="button" className="text-button" onClick={() => go('Settings')}>
-                        Settings
+                      <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'pdf', true)}>
+                        <FileText size={13} />
+                        Full PDF
+                      </button>
+                      <button type="button" className="text-button" onClick={() => open('export')}>
+                        Export builder…
                       </button>
                     </div>
                   </div>

@@ -1,9 +1,3 @@
 {
-  "crons": [
-    {
-      "path": "/api/cron/sheets",
-      "schedule": "0 0 * * *"
-    }
-  ],
   "buildCommand": "node scripts/verify-recruitment.mjs && node scripts/release-phase1.mjs && pnpm build && node scripts/release-workzone.mjs && node scripts/release-p2-p5.mjs"
 }

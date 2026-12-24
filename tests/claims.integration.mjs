@@ -98,7 +98,7 @@ try{
  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);assert.equal(Number((await one('SELECT COUNT(*) n FROM task_entries WHERE video_id=?','000001')).n),1);checks++;
  const c=await one('SELECT * FROM task_pool WHERE id=?',p.id),owner=c.claimed_by,other=owner==='u'?'v':'u';
  assert.equal(c.deadline_at,now+24*3600000);assert.equal(day(c.deadline_at),'2026-11-16');
- const task=await one('SELECT * FROM task_entries WHERE id=?',c.task_entry_id);assert.equal(task.video_id,'000001');assert.equal(task.rate_cents,12000);assert.equal(task.date,'2026-11-15');assert.equal(task.duration_seconds,180);assert(await one('SELECT 1 FROM sync_jobs WHERE task_id=?',task.id));
+ const task=await one('SELECT * FROM task_entries WHERE id=?',c.task_entry_id);assert.equal(task.video_id,'000001');assert.equal(task.rate_cents,12000);assert.equal(task.date,'2026-11-15');assert.equal(task.duration_seconds,180);
  await req('claims/claim',other,{id:c.id,version:1},409);
  const privateView=await req('workspace',other);assert(!privateView.task_pool.some(x=>x.id===c.id));assert(!JSON.stringify(privateView).includes('profit_rows'));assert(privateView.tasks.every(t=>t.user_id===other));
  await req('claims/release',other,{id:c.id,version:c.version},404);
@@ -120,8 +120,8 @@ try{
  await req('claims/claim',other,await selected(limit),403);
  await req('claims/complete',owner,await selected(c));assert.equal((await one('SELECT status FROM task_entries WHERE id=?',task.id)).status,'PENDING');
  await req('projects','admin',settings);
- // Voluntary release creates durable Sheets removal and allows a new owner.
- const rel=await claim(await pool());await req('claims/release','u',await selected(rel));assert(!await one('SELECT 1 FROM task_entries WHERE id=?',rel.task_entry_id));assert(await one('SELECT 1 FROM deleted_task_sync WHERE task_id=?',rel.task_entry_id));assert(!await one('SELECT 1 FROM sync_jobs WHERE task_id=?',rel.task_entry_id));await claim(await one('SELECT * FROM task_pool WHERE id=?',rel.id),'v');
+ // Voluntary release removes the task entry and allows a new owner.
+ const rel=await claim(await pool());await req('claims/release','u',await selected(rel));assert(!await one('SELECT 1 FROM task_entries WHERE id=?',rel.task_entry_id));await claim(await one('SELECT * FROM task_pool WHERE id=?',rel.id),'v');
  // Untouched expiry, edited tasks, time, approval, invoice and week protection.
  const untouched=await claim(await pool()),edited=await claim(await pool()),timed=await claim(await pool()),approved=await claim(await pool()),paid=await claim(await pool()),locked=await claim(await pool()),reviewed=await claim(await pool()),running=await claim(await pool());
  await sql("UPDATE task_entries SET notes='edited',version=version+1 WHERE id=?",edited.task_entry_id);

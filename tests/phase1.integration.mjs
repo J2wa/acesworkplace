@@ -10,7 +10,6 @@ delete process.env.ADMIN_EMAIL;delete process.env.ADMIN_PASSWORD_HASH;delete pro
 const {getClient}=await import('../lib/database.ts');
 const {handle}=await import('../lib/api.ts');
 const {clientIp,throttleLogin}=await import('../lib/login-security.ts');
-const {GET:worker}=await import('../app/api/cron/sheets/route.ts');
 const client=getClient(),origin='http://workhub.test';
 async function req(path,cookie='',body,status=200) {
  const response=await handle(new Request(origin+'/api/'+path,{method:body?'POST':'GET',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}));
@@ -84,12 +83,5 @@ try {
   assert.deepEqual(clientBatchModes,['read']);
  } finally {client.transaction=transaction;client.batch=batchClient;}
 
- // Scheduling never grants session access and preview workers cannot run.
- delete process.env.CRON_SECRET;assert.equal((await worker(new Request(origin))).status,401);
- process.env.CRON_SECRET=randomBytes(32).toString('hex');
- const cronReq=new Request(origin,{headers:{Authorization:'Bearer '+process.env.CRON_SECRET}});
- assert.equal((await worker(cronReq)).status,503);
- process.env.SHEETS_WORKER_ENABLED='true';process.env.VERCEL_ENV='preview';assert.equal((await worker(cronReq)).status,503);
- process.env.VERCEL_ENV='production';assert.equal((await worker(cronReq)).status,200);
- console.log('PASS: Phase 1 password upgrade, atomic concurrent throttling, proxy handling, session revocation, pagination/filter privacy, scoped workspace and cron authorization.');
+ console.log('PASS: Phase 1 password upgrade, atomic concurrent throttling, proxy handling, session revocation, pagination/filter privacy, and scoped workspace.');
 } finally {client.close();rmSync(dir,{recursive:true,force:true});}

@@ -48,12 +48,9 @@ async function releaseBlock(tx:Transaction,p:Pool,automatic:boolean){
  if(await first(tx,"SELECT 1 FROM task_hour_reviews WHERE task_id=? AND status='APPROVED'",p.task_entry_id))return 'Task has approved hours.';
  if(await first(tx,'SELECT 1 FROM payment_tasks WHERE task_id=? UNION ALL SELECT 1 FROM payment_invoice_items WHERE task_id=?',p.task_entry_id,p.task_entry_id))return 'Task is invoiced or paid.';
  if(await first(tx,"SELECT 1 FROM timesheets WHERE user_id=? AND status IN ('SUBMITTED','APPROVED') AND start_ms<? AND end_ms>?",t.user_id,midnight(String(t.date))+1,midnight(String(t.date))))return 'Task week is submitted or approved.';
- if(await first(tx,'SELECT 1 FROM deleted_task_sync WHERE task_id=?',p.task_entry_id))return 'Previous spreadsheet removal is pending.';
  return null;
 }
 async function release(tx:Transaction,p:Pool,actor:string|null,action:string,reason:string,now:number){
- const target=await first(tx,"SELECT COALESCE(NULLIF(p.spreadsheet_id,''),(SELECT value FROM settings WHERE key='spreadsheet_id')) AS spreadsheet_id,a.sheet_tab FROM projects p JOIN accounts a ON a.project_id=p.id WHERE p.id=? AND a.id=?",p.project_id,p.account_id);
- if(target?.spreadsheet_id)await tx.execute(stmt('INSERT INTO deleted_task_sync(task_id,spreadsheet_id,sheet_tab,updated_at) VALUES(?,?,?,?)',p.task_entry_id,target.spreadsheet_id,target.sheet_tab||'Task log',now));
  const task=await first(tx,'SELECT * FROM task_entries WHERE id=?',p.task_entry_id);
  await tx.execute(stmt("UPDATE task_pool SET status='AVAILABLE',claimed_by=NULL,claimed_at=NULL,deadline_at=NULL,task_entry_id=NULL,overdue=0,completed_at=NULL,version=version+1,expiry_count=expiry_count+? WHERE id=? AND version=?",action==='expired'?1:0,p.id,p.version));
  await tx.execute(stmt('DELETE FROM task_hour_reviews WHERE task_id=?',p.task_entry_id));
@@ -132,7 +129,6 @@ export async function claimTask(u:Actor,input:unknown){
   const changed=await tx.execute(stmt("UPDATE task_pool SET status='CLAIMED',claimed_by=?,claimed_at=?,deadline_at=?,task_entry_id=?,overdue=0,version=version+1 WHERE id=? AND status='AVAILABLE' AND version=?",u.id,now,deadline,taskId,p.id,b.version));
   if(changed.rowsAffected!==1)fail('Already claimed',409);
   await tx.execute(stmt("INSERT INTO task_entries(id,date,project_id,account_id,user_id,video_id,duration_seconds,status,notes,created_at,updated_at,pay_basis,rate_cents) VALUES(?,?,?,?,?,?,?,'PENDING',?,?,?,?,?)",taskId,day(now),p.project_id,p.account_id,u.id,p.video_id,project.pay_basis==='VIDEO_HOUR'?p.duration_seconds:0,p.notes,now,now,project.pay_basis,project.rate_cents));
-  await tx.execute(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?)",taskId,now));
   await tx.execute(stmt('INSERT INTO audit_log(id,actor_id,entity,entity_id,action,after_json,created_at) VALUES(?,?,?,?,?,?,?)',id(),u.id,'task_entries',taskId,'claimed',JSON.stringify({pool_id:p.id,deadline_at:deadline}),now));
   await record(tx,u.id,p,'claimed',{task_entry_id:taskId,claimed_by:u.id,claimed_at:now,deadline_at:deadline},now);
   return {saved:true,id:taskId,deadline_at:deadline};
@@ -157,7 +153,6 @@ export async function changeClaim(u:Actor,input:unknown,action:'release'|'comple
    if(await first(tx,'SELECT 1 FROM time_entries WHERE task_id=? AND end_ms IS NULL',p.task_entry_id))fail('Stop the linked timer before submitting.',409);
    await tx.execute(stmt("UPDATE task_pool SET status='COMPLETED',completed_at=?,version=version+1 WHERE id=? AND version=?",now,p.id,p.version));
    await tx.execute(stmt("UPDATE task_entries SET status='PENDING',version=version+1,updated_at=? WHERE id=? AND status='RETURNED'",now,p.task_entry_id));
-   await tx.execute(stmt("INSERT INTO sync_jobs(task_id,status,updated_at) VALUES(?,'pending',?) ON CONFLICT(task_id) DO UPDATE SET status='pending',updated_at=excluded.updated_at",p.task_entry_id,now));
    await record(tx,u.id,p,'completed',{completed_at:now},now);return {saved:true};
   }
   const blocked=await releaseBlock(tx,p,false);if(blocked)fail(blocked,409);
