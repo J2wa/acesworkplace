@@ -33,6 +33,7 @@ const applicant = {applicantId:'pilot-candidate',applicationId:'pilot-applicatio
   fullName:'Synthetic Pilot',banned:false,applicationStatus:'shortlisted',consent:{current:true,state:'opted_in'},
   emailVerified:false,ambiguousIdentity:false,appliedRole:'Tester'};
 const events:string[]=[];
+const mailTemplates:string[]=[];
 let key='', calls=0;
 const network=globalThis.fetch;
 globalThis.fetch=async (input,init)=>{
@@ -45,11 +46,20 @@ globalThis.fetch=async (input,init)=>{
     events.push(event.type);
     return Response.json({ok:true});
   }
-  assert.ok(url===path+'invitation' && init?.method==='POST' && ++calls===1);
+  assert.ok(url===path+'invitation' && init?.method==='POST');
   const payload=JSON.parse(String(init.body));
-  assert.ok(payload.pilot && payload.email===email && payload.applicantId===applicant.applicantId);
-  key=createHmac('sha256',mailSecret).update('link/v1:'+payload.mailId+':'+payload.nonce).digest('hex');
-  assert.ok(!String(init.body).includes(key));
+  const templateType=payload.templateType || 'new_applicant_invitation';
+  mailTemplates.push(templateType);
+  calls++;
+  if(templateType==='new_applicant_invitation'){
+    assert.equal(calls,1);
+    assert.ok(payload.pilot && payload.email===email && payload.applicantId===applicant.applicantId);
+    key=createHmac('sha256',mailSecret).update('link/v1:'+payload.mailId+':'+payload.nonce).digest('hex');
+    assert.ok(!String(init.body).includes(key));
+  } else {
+    assert.ok(['existing_employee_agreement_required','existing_employee_assignment'].includes(templateType));
+    assert.ok(!String(init.body).includes(key));
+  }
   if(!send) return Response.json({id:crypto.randomUUID()});
   // Override the mail envelope only. The isolated employee keeps the synthetic address.
   // The Careers pilot endpoint independently requires its single configured recipient.
@@ -178,7 +188,7 @@ async function verify() {
       "SELECT * FROM project_assignments WHERE project_id='proj-target'",
       "SELECT * FROM wz_roles WHERE project_id='proj-target'",
       {sql:'SELECT * FROM user_onboarding WHERE user_id=?',args:[uid]},
-      'SELECT * FROM wz_onboarding_mail_outbox','SELECT * FROM wz_onboarding_tokens'
+      'SELECT * FROM wz_onboarding_tokens'
     ],'read')).map(r=>r.rows));
     const baseline=await preserved();
     const checkCurrent=async()=>{
@@ -222,12 +232,19 @@ async function verify() {
       "INSERT INTO p5_decisions VALUES('offer2','receipt2','pilot-candidate',1,'sign',NULL,'digest2','proj-next','next',1)",
       "INSERT INTO p5_tests VALUES('pilot-candidate','proj-next','test','admin-1',1)"
     ],'write');
+    const { onContractSignedForOnboarding } = await import('../lib/recruitment');
+    await onContractSignedForOnboarding(uid);
     assert.equal((await assign()).status,200);
     assert.equal((await assign()).data.alreadyActive,true);
     await checkCurrent();
     assert.equal((await client.execute({sql:'SELECT 1 FROM project_assignments WHERE user_id=?',args:[uid]})).rows.length,2);
-    assert.equal(calls,1);
-    console.log('PASS returning employee: project access preserved during review, cancellation, blocked approval and second assignment. Password, signatures and original roles unchanged. No second mail.');
+    assert.deepEqual(mailTemplates,[
+      'new_applicant_invitation',
+      'existing_employee_agreement_required',
+      'existing_employee_agreement_required',
+      'existing_employee_assignment',
+    ]);
+    console.log('PASS returning employee: project access preserved during review, cancellation, blocked approval and second assignment. Password, signatures, original roles and onboarding tokens unchanged. Branded agreement & confirmation notices sent.');
     console.log('PASS onboarding pilot: single-use link, password, synthetic contract, restricted workspace, approval, assignment and five sync events.');
   } finally { client.close(); }
 }

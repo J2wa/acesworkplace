@@ -13,9 +13,17 @@ import {
   hashPassword,
   fail,
 } from './auth';
-import { employeeOnboarding, ensureContracts } from './contracts';
+import { ensureContracts, employeeOnboarding } from './contracts';
 import { getClient } from './database';
+import { ensureDirectAssignmentSchema } from './direct-assignment';
 import { isLiveOnboardingMailEnabled, isUnifiedRecruitmentEnabled } from './feature-flags';
+import {
+  DEFAULT_CAREERS_URL,
+  DEFAULT_RECRUITMENT_REPLY_TO,
+  renderOnboardingEmail,
+  sanitizeAdminWelcomeNote,
+  type OnboardingEmailTemplateType,
+} from './onboarding-email-templates';
 import { parsePeerOrigin } from './service-origins';
 import { ensureUnifiedSchema } from './unified-schema';
 import { type Actor, guard, transaction } from './wz-access';
@@ -158,6 +166,16 @@ function careersConfig() {
   return { origin, token };
 }
 
+type CareersCallError = Error & { status?: number; httpStatus?: number; code?: string };
+
+function careersCallError(message: string, status: number, httpStatus?: number, code?: string): CareersCallError {
+  const err = new Error(message) as CareersCallError;
+  err.status = status;
+  err.httpStatus = httpStatus;
+  err.code = code;
+  return err;
+}
+
 async function callCareers<T>(
   path: string,
   method: 'GET' | 'POST',
@@ -181,13 +199,17 @@ async function callCareers<T>(
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
-    fail('ACES Careers service is currently unavailable. Please retry.', 503);
+    throw careersCallError('ACES Careers service is currently unavailable. Please retry.', 503, 0, 'network_error');
   }
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
-    fail(
+    const mapped = res.status === 404 ? 404 : res.status === 403 ? 403 : res.status === 409 ? 409 : 503;
+    const code = typeof data?.code === 'string' && /^[a-z0-9_]{2,64}$/i.test(data.code) ? data.code : `http_${res.status}`;
+    throw careersCallError(
       data?.error || 'ACES Careers rejected the request.',
-      res.status === 404 ? 404 : res.status === 403 ? 403 : 503,
+      mapped,
+      res.status,
+      code,
     );
   }
   return data;
@@ -1091,10 +1113,18 @@ export async function listWorkzoneOnboardings() {
               WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_state,
             (SELECT delivery_mode FROM wz_onboarding_mail_outbox m
               WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_mode,
+            (SELECT subject FROM wz_onboarding_mail_outbox m
+              WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_subject,
+            (SELECT last_error FROM wz_onboarding_mail_outbox m
+              WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS latest_mail_error,
             (SELECT mock_link_preview FROM wz_onboarding_mail_outbox m
               WHERE m.onboarding_id = o.id ORDER BY m.created_at DESC LIMIT 1) AS mock_link_preview,
             (SELECT count(*) FROM wz_onboarding_events_outbox e
-              WHERE e.onboarding_id = o.id AND e.state IN ('pending','failed')) AS pending_sync_events
+              WHERE e.onboarding_id = o.id AND e.state IN ('pending','failed')) AS pending_sync_events,
+            (SELECT count(*) FROM wz_onboarding_events_outbox e
+              WHERE e.onboarding_id = o.id AND e.state = 'failed' AND e.last_error LIKE 'rejected_%') AS rejected_sync_events,
+            (SELECT last_error FROM wz_onboarding_events_outbox e
+              WHERE e.onboarding_id = o.id AND e.state = 'failed' ORDER BY e.updated_at DESC LIMIT 1) AS latest_sync_error
      FROM wz_recruitment_onboardings o
      JOIN users u ON u.id = o.workzone_user_id
      ORDER BY o.updated_at DESC
@@ -1109,6 +1139,10 @@ export async function listWorkzoneOnboardings() {
       unsigned_contracts: Number(r.unsigned_contracts ?? 0),
       has_credentials: Number(r.has_credentials ?? 0) === 1,
       pending_sync_events: Number(r.pending_sync_events ?? 0),
+      rejected_sync_events: Number(r.rejected_sync_events ?? 0),
+      latest_mail_subject: r.latest_mail_subject ? String(r.latest_mail_subject) : null,
+      latest_mail_error: r.latest_mail_error ? String(r.latest_mail_error) : null,
+      latest_sync_error: r.latest_sync_error ? String(r.latest_sync_error) : null,
       label: ONBOARDING_STATUS_LABELS[String(r.status)] || String(r.status),
     })),
   };
@@ -1120,6 +1154,7 @@ const previewInputSchema = z
     targetProjectId: z.string().trim().min(1).max(100).nullable().optional(),
     targetProjectRole: z.enum(PROJECT_ROLES).optional().default('Contributor'),
     applicationMap: z.record(z.string(), z.string().max(120)).optional(),
+    adminNote: z.string().max(600).nullable().optional(),
   })
   .strict();
 
@@ -1127,6 +1162,23 @@ const confirmInputSchema = previewInputSchema.extend({
   previewHash: z.string().regex(/^[a-f0-9]{64}$/),
   confirmed: z.literal(true),
 });
+
+export type EmailPreviewMetadata = {
+  templateType: OnboardingEmailTemplateType;
+  templateLabel: string;
+  recipient: string;
+  recipientName: string;
+  sender: string;
+  replyTo: string;
+  subject: string;
+  projectName: string | null;
+  projectRole: string | null;
+  adminNote: string | null;
+  ctaLabel: string;
+  linkPolicyNote: string;
+  html: string;
+  text: string;
+};
 
 async function resolveTargetProject(projectId: string | null | undefined) {
   if (!projectId) return null;
@@ -1140,11 +1192,219 @@ async function resolveTargetProject(projectId: string | null | undefined) {
   return { id: String(project.id), name: String(project.name) };
 }
 
+async function hasUnsignedProjectOffer(
+  applicantId: string,
+  workzoneUserId: string,
+  projectId: string | null | undefined,
+): Promise<boolean> {
+  if (!projectId) return false;
+  const row = await one(
+    `SELECT 1 FROM p5_assignments a
+     WHERE a.project = ?
+       AND a.ended IS NULL
+       AND a.current_offer IS NOT NULL
+       AND (
+         a.person = ?
+         OR a.person = ?
+         OR a.person IN (SELECT person FROM p5_people WHERE employee = ? AND approved_by IS NOT NULL)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM p5_decisions d
+         WHERE d.offer = a.current_offer AND d.decision = 'sign'
+       )
+     LIMIT 1`,
+    projectId,
+    applicantId,
+    workzoneUserId,
+    workzoneUserId,
+  );
+  return Boolean(row);
+}
+
+type ExistingEmployeeGates = {
+  unsignedContracts: number;
+  unsignedContractTitles: string[];
+  missingProjectAgreement: boolean;
+  requiresAgreement: boolean;
+  missingAgreementReasons: string[];
+  missingAgreementSummary: string | null;
+  passwordChangeRequired: boolean;
+  capacityBlocked: boolean;
+  qualificationBlocked: boolean;
+  workforceApprovalRequired: boolean;
+  directAssignmentEligible: boolean;
+};
+
+async function evaluateExistingEmployeeGates(
+  applicantId: string,
+  workzoneUserId: string,
+  project: { id: string; name: string } | null,
+  targetProjectRole: string,
+): Promise<ExistingEmployeeGates> {
+  const missingTemplates = await all(
+    `SELECT t.title FROM contract_templates t
+     WHERE NOT EXISTS (
+       SELECT 1 FROM contract_assignments a
+       JOIN contract_signatures s ON s.assignment_id = a.id
+       WHERE a.user_id = ? AND a.template_id = t.id
+     )
+     ORDER BY t.created_at ASC, t.id ASC`,
+    workzoneUserId,
+  );
+  const unsignedContractTitles = missingTemplates.map((r) => String(r.title));
+  const unsignedContracts = unsignedContractTitles.length;
+
+  const missingAgreementReasons: string[] = [];
+  if (unsignedContracts > 0) {
+    missingAgreementReasons.push(
+      unsignedContractTitles.length
+        ? unsignedContractTitles.join(', ')
+        : `${unsignedContracts} unsigned contractor agreement(s)`,
+    );
+  }
+
+  let missingProjectAgreement = false;
+  let capacityBlocked = false;
+  let qualificationBlocked = false;
+  let workforceApprovalRequired = false;
+
+  const pwRow = await one(
+    'SELECT require_password_change FROM user_onboarding WHERE user_id = ? LIMIT 1',
+    workzoneUserId,
+  );
+  const passwordChangeRequired = Number(pwRow?.require_password_change ?? 0) === 1;
+
+  if (project) {
+    const enforcement = Boolean(
+      await one("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'"),
+    );
+    const isLeadsLinked = Boolean(await one('SELECT 1 FROM wz_links WHERE project_id=?', project.id));
+
+    if (isLeadsLinked) {
+      const eligible = Boolean(
+        await one(
+          'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=? AND person_id=?',
+          project.id,
+          workzoneUserId,
+          applicantId,
+        ),
+      );
+      if (!eligible || targetProjectRole !== 'Contributor') {
+        missingProjectAgreement = true;
+        workforceApprovalRequired = true;
+        missingAgreementReasons.push(
+          `Signed project-specific agreement and workforce approval for ${project.name}`,
+        );
+      }
+    } else {
+      const unsignedOffer = await hasUnsignedProjectOffer(applicantId, workzoneUserId, project.id);
+      if (unsignedOffer) {
+        missingProjectAgreement = true;
+        missingAgreementReasons.push(`Project-specific agreement for ${project.name}`);
+      }
+      if (enforcement) {
+        const hasStaffingNeeds = Boolean(
+          await one(
+            'SELECT 1 FROM wz_staffing w, json_each(w.needs) WHERE w.project_id=? LIMIT 1',
+            project.id,
+          ),
+        );
+        if (hasStaffingNeeds) {
+          const eligibleOffer = Boolean(
+            await one(
+              'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=?',
+              project.id,
+              workzoneUserId,
+            ),
+          );
+          const passedTest = Boolean(
+            await one(
+              `SELECT 1 FROM wz_staffing w, json_each(w.needs) n
+               JOIN p5_tests pt ON pt.project=w.project_id
+                 AND pt.test=json_extract(n.value,'$.qualificationTest')
+                 AND pt.passed=1
+                 AND (
+                   pt.person=?
+                   OR pt.person=?
+                   OR pt.person IN (SELECT person FROM p5_people WHERE employee=? AND approved_by IS NOT NULL)
+                 )
+               WHERE w.project_id=? LIMIT 1`,
+              workzoneUserId,
+              applicantId,
+              workzoneUserId,
+              project.id,
+            ),
+          );
+          if (!eligibleOffer && !passedTest) {
+            qualificationBlocked = true;
+          }
+        }
+      }
+    }
+
+    const opening = await one(
+      'SELECT total_slots FROM wz_project_openings WHERE project_id=? AND is_open=1',
+      project.id,
+    );
+    if (opening && Number(opening.total_slots) > 0) {
+      const filled = Number(
+        (
+          await one(
+            `SELECT count(*) AS n FROM wz_project_applications WHERE project_id=? AND status='accepted'`,
+            project.id,
+          )
+        )?.n ?? 0,
+      );
+      if (filled >= Number(opening.total_slots)) {
+        capacityBlocked = true;
+      }
+    }
+  }
+
+  const requiresAgreement = unsignedContracts > 0 || missingProjectAgreement;
+  const missingAgreementSummary = missingAgreementReasons.length
+    ? missingAgreementReasons.join('; ')
+    : null;
+  const directAssignmentEligible = Boolean(
+    project &&
+      !requiresAgreement &&
+      !capacityBlocked &&
+      !qualificationBlocked &&
+      !passwordChangeRequired &&
+      !workforceApprovalRequired,
+  );
+
+  return {
+    unsignedContracts,
+    unsignedContractTitles,
+    missingProjectAgreement,
+    requiresAgreement,
+    missingAgreementReasons,
+    missingAgreementSummary,
+    passwordChangeRequired,
+    capacityBlocked,
+    qualificationBlocked,
+    workforceApprovalRequired,
+    directAssignmentEligible,
+  };
+}
+
 function buildPreviewHash(
   actorId: string,
   targetProjectId: string | null,
   targetProjectRole: string,
-  items: { applicantId: string; applicationId: string | null; email: string; resolution: string; existingWorkzoneUserId: string | null; reuseVerified:boolean; unsignedContracts:number }[],
+  adminNote: string | null,
+  items: {
+    applicantId: string;
+    applicationId: string | null;
+    email: string;
+    resolution: string;
+    existingWorkzoneUserId: string | null;
+    reuseVerified: boolean;
+    unsignedContracts: number;
+    requiresAgreement: boolean;
+    directAssignmentEligible: boolean;
+  }[],
 ) {
   return createHash('sha256')
     .update(
@@ -1152,10 +1412,55 @@ function buildPreviewHash(
         actorId,
         targetProjectId,
         targetProjectRole,
-        items.map((i) => [i.applicantId, i.applicationId, i.email, i.resolution, i.existingWorkzoneUserId, i.reuseVerified, i.unsignedContracts]),
+        adminNote ?? null,
+        items.map((i) => [
+          i.applicantId,
+          i.applicationId,
+          i.email,
+          i.resolution,
+          i.existingWorkzoneUserId,
+          i.reuseVerified,
+          i.unsignedContracts,
+          i.requiresAgreement,
+          i.directAssignmentEligible,
+        ]),
       ]),
     )
     .digest('hex');
+}
+
+function allowLocalRelayForStaging(): boolean {
+  return !process.env.VERCEL && !process.env.VERCEL_ENV && process.env.WORKZONE_ALLOW_LOCAL_RELAY === 'true';
+}
+
+function allowLocalResendForStaging(): boolean {
+  return !process.env.VERCEL && !process.env.VERCEL_ENV && process.env.WORKZONE_ALLOW_LOCAL_RESEND === 'true';
+}
+
+function recruitmentReplyToEmail(): string {
+  return config('CAREERS_RECRUITMENT_REPLY_TO') || DEFAULT_RECRUITMENT_REPLY_TO;
+}
+
+function emailLogoUrl(): string {
+  const careers = parsePeerOrigin(process.env.CAREERS_ORIGIN);
+  if (careers && allowLocalRelayForStaging()) return `${careers}/aces-logo.png`;
+  return `${careers || DEFAULT_CAREERS_URL}/aces-logo.png`;
+}
+
+function previewSenderEmail(): string {
+  const from = config('INVITATION_FROM');
+  if (from) return from;
+  if (config('WORKZONE_ONBOARDING_RELAY_SECRET')) {
+    return `ACES Intelligence Recruitment <${recruitmentReplyToEmail()}>`;
+  }
+  return `ACES Intelligence Recruitment <${recruitmentReplyToEmail()}>`;
+}
+
+function resolveDeliveryChannel(): 'careers_relay' | 'workzone_resend' | 'mock_outbox' | 'paused' {
+  if (!canIssueInvitation()) return 'paused';
+  if (!isLiveOnboardingMailEnabled()) return 'mock_outbox';
+  if (config('WORKZONE_ONBOARDING_RELAY_SECRET')) return 'careers_relay';
+  return 'workzone_resend';
 }
 
 // Hosted mock delivery cannot hand a candidate a usable link. Keep previews
@@ -1172,10 +1477,15 @@ function requireInvitationDelivery() {
   if (!canIssueInvitation()) fail('Invitation delivery is paused. No account or link was changed.', 409);
 }
 
+/**
+ * Strictly read-only preview of onboarding / assignment changes and exact rendered emails.
+ * Never writes DB rows, never mints live tokens, and never sends email.
+ */
 export async function previewOnboardingBatch(actorId: string, rawInput: unknown) {
   await ensureContracts();
   await ensureUnifiedSchema();
   const b = previewInputSchema.parse(rawInput);
+  const adminNote = sanitizeAdminWelcomeNote(b.adminNote);
   const project = await resolveTargetProject(b.targetProjectId);
   if (project && await one("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'")) {
     const isLeadsLinked = Boolean(await one('SELECT 1 FROM wz_links WHERE project_id=?', project.id));
@@ -1184,6 +1494,11 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
     }
   }
   const uniqueIds = [...new Set(b.applicantIds)].sort();
+  const sender = previewSenderEmail();
+  const replyTo = recruitmentReplyToEmail();
+  const careersOrigin = parsePeerOrigin(process.env.CAREERS_ORIGIN) || DEFAULT_CAREERS_URL;
+  const workzoneOrigin = onboardingBaseUrl();
+  const logoUrl = emailLogoUrl();
 
   const items = [];
   for (const applicantId of uniqueIds) {
@@ -1202,7 +1517,11 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
         fullName: 'Unavailable',
         email: '',
         eligible: false,
-        reuseVerified:false, unsignedContracts:0,
+        reuseVerified: false,
+        unsignedContracts: 0,
+        requiresAgreement: false,
+        directAssignmentEligible: false,
+        missingAgreementReasons: [] as string[],
         resolution: 'blocked' as const,
         existingWorkzoneUserId: null,
         emailVerified: false,
@@ -1210,40 +1529,105 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
         blockers: ['careers_record_unavailable'],
         applicationId: null,
         appliedRole: null,
+        emailPreview: null as EmailPreviewMetadata | null,
       });
       continue;
     }
     const selected = b.applicationMap?.[applicantId];
     if (selected && selected !== record.applicationId) {
-      const choice = (record as CareersApplicantRecord & {applications?: {applicationId:string;status:string}[]})
-        .applications?.find(a=>a.applicationId===selected && a.status==='shortlisted');
-      if (!choice) fail('Select a shortlisted application belonging to this candidate.',409);
-      record = {...record, applicationId:choice.applicationId, applicationStatus:choice.status};
+      const choice = (record as CareersApplicantRecord & { applications?: { applicationId: string; status: string }[] })
+        .applications?.find((a) => a.applicationId === selected && a.status === 'shortlisted');
+      if (!choice) fail('Select a shortlisted application belonging to this candidate.', 409);
+      record = { ...record, applicationId: choice.applicationId, applicationStatus: choice.status };
     }
     const resolved = await resolveApplicantIdentity(record);
-    const existing = resolved.resolution==='existing_verified_link';
-    let unsignedContracts=0;
-    if (existing) {
+    const existing = resolved.resolution === 'existing_verified_link';
+    let unsignedContracts = 0;
+    let requiresAgreement = false;
+    let directAssignmentEligible = false;
+    let missingAgreementReasons: string[] = [];
+    let missingAgreementSummary: string | null = null;
+    if (existing && resolved.existingWorkzoneUserId) {
       if (!project) resolved.blockers.push('select_additional_project');
-      if (project && await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?',project.id,resolved.existingWorkzoneUserId))
+      if (project && await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', project.id, resolved.existingWorkzoneUserId)) {
         resolved.blockers.push('already_assigned_to_project');
-      if (await one("SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND application_id=? AND status='active_assigned'",record.applicantId,record.applicationId))
+      }
+      if (await one("SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND application_id=? AND status='active_assigned'", record.applicantId, record.applicationId)) {
         resolved.blockers.push('application_already_activated');
-      const missing=await one(`SELECT count(*) n FROM contract_templates t WHERE NOT EXISTS (
-        SELECT 1 FROM contract_assignments a JOIN contract_signatures s ON s.assignment_id=a.id
-        WHERE a.user_id=? AND a.template_id=t.id)`,resolved.existingWorkzoneUserId);
-      unsignedContracts=Number(missing?.n);
+      }
+      const gates = await evaluateExistingEmployeeGates(
+        record.applicantId,
+        resolved.existingWorkzoneUserId,
+        project,
+        b.targetProjectRole,
+      );
+      unsignedContracts = gates.unsignedContracts;
+      requiresAgreement = gates.requiresAgreement;
+      directAssignmentEligible = gates.directAssignmentEligible;
+      missingAgreementReasons = gates.missingAgreementReasons;
+      missingAgreementSummary = gates.missingAgreementSummary;
     }
     const eligible =
-      !resolved.blockers.length && !!record.applicationId && (resolved.resolution === 'new_pending_account' ||
-      resolved.resolution === 'existing_verified_link');
+      !resolved.blockers.length &&
+      !!record.applicationId &&
+      (resolved.resolution === 'new_pending_account' ||
+        resolved.resolution === 'existing_verified_link');
+    const reuseVerified = existing && record.emailVerified;
+
+    let emailPreview: EmailPreviewMetadata | null = null;
+    if (eligible) {
+      const templateType: OnboardingEmailTemplateType = !reuseVerified
+        ? 'new_applicant_invitation'
+        : directAssignmentEligible
+          ? 'existing_employee_assignment'
+          : 'existing_employee_agreement_required';
+      const rendered = renderOnboardingEmail({
+        templateType,
+        recipientName: record.fullName,
+        recipientEmail: record.email,
+        targetProjectName: project?.name ?? null,
+        targetProjectRole: project ? b.targetProjectRole : null,
+        actionUrl:
+          templateType === 'new_applicant_invitation'
+            ? '#preview-secure-onboarding-link'
+            : workzoneOrigin,
+        adminNote,
+        missingAgreementSummary,
+        senderEmail: sender,
+        replyToEmail: replyTo,
+        logoUrl,
+        careersUrl: careersOrigin,
+        workzoneUrl: workzoneOrigin,
+        isPreview: true,
+      });
+      emailPreview = {
+        templateType: rendered.templateType,
+        templateLabel: rendered.templateLabel,
+        recipient: record.email.trim().toLowerCase(),
+        recipientName: record.fullName,
+        sender: rendered.sender,
+        replyTo: rendered.replyTo,
+        subject: rendered.subject,
+        projectName: project?.name ?? null,
+        projectRole: project ? b.targetProjectRole : null,
+        adminNote,
+        ctaLabel: rendered.ctaLabel,
+        linkPolicyNote: rendered.linkPolicyNote,
+        html: rendered.html,
+        text: rendered.text,
+      };
+    }
+
     items.push({
       applicantId: record.applicantId,
       fullName: record.fullName,
       email: record.email,
       eligible,
-      reuseVerified: existing && record.emailVerified,
+      reuseVerified,
       unsignedContracts,
+      requiresAgreement,
+      directAssignmentEligible,
+      missingAgreementReasons,
       resolution: resolved.resolution,
       existingWorkzoneUserId: resolved.existingWorkzoneUserId,
       emailVerified: record.emailVerified,
@@ -1251,6 +1635,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       blockers: resolved.blockers,
       applicationId: b.applicationMap?.[applicantId] ?? record.applicationId,
       appliedRole: record.appliedRole,
+      emailPreview,
     });
   }
 
@@ -1259,17 +1644,23 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
     actorId,
     project?.id ?? null,
     b.targetProjectRole,
+    adminNote,
     eligibleItems,
   );
+  const canSendEmail = canIssueInvitation();
+  const deliveryChannel = resolveDeliveryChannel();
 
   return {
     previewHash,
-    canIssueInvitation: canIssueInvitation() || eligibleItems.every(i=>i.reuseVerified),
+    canIssueInvitation: canSendEmail || (eligibleItems.length > 0 && eligibleItems.every((i) => i.reuseVerified)),
+    deliveryChannel,
+    adminNote,
     targetProjectId: project?.id ?? null,
     targetProjectName: project?.name ?? null,
     targetProjectRole: b.targetProjectRole,
     eligibleCount: eligibleItems.length,
     blockedCount: items.length - eligibleItems.length,
+    skippedCount: items.length - eligibleItems.length,
     items,
   };
 }
@@ -1283,24 +1674,98 @@ function onboardingBaseUrl(): string {
   }
 }
 
+function relayEndpointUrl(): string | null {
+  const careers = parsePeerOrigin(process.env.CAREERS_ORIGIN);
+  if (careers === 'https://careers.acesintelligence.xyz') {
+    return 'https://careers.acesintelligence.xyz/api/v1/workzone/recruitment/invitation';
+  }
+  if (careers && allowLocalRelayForStaging()) {
+    try {
+      const u = new URL(careers);
+      if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+        return `${u.origin}/api/v1/workzone/recruitment/invitation`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function resendEmailsUrl(): string {
+  if (allowLocalResendForStaging()) {
+    const raw = config('RESEND_API_BASE_URL');
+    if (raw) {
+      try {
+        const u = new URL(raw);
+        if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+          return `${u.origin}/emails`;
+        }
+      } catch {
+        // fall through to real Resend endpoint
+      }
+    }
+  }
+  return 'https://api.resend.com/emails';
+}
+
 function relayReady() {
-  return config('WORKZONE_ONBOARDING_RELAY_SECRET').length >= 43 &&
-    config('CAREERS_WORKZONE_SERVICE_TOKEN').trim().length >= 24 &&
-    config('CAREERS_ORIGIN') === 'https://careers.acesintelligence.xyz' &&
-    onboardingBaseUrl() === 'https://workplace.acesintelligence.xyz';
+  const endpoint = relayEndpointUrl();
+  const base = onboardingBaseUrl();
+  const validBase =
+    base === 'https://workplace.acesintelligence.xyz' ||
+    (allowLocalRelayForStaging() && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(base));
+  return Boolean(
+    config('WORKZONE_ONBOARDING_RELAY_SECRET').length >= 43 &&
+      config('CAREERS_WORKZONE_SERVICE_TOKEN').trim().length >= 24 &&
+      endpoint &&
+      validBase,
+  );
 }
 
 function issueKey(mailId: string, live: boolean) {
   const nonce = randomBytes(32).toString('hex');
   const secret = config('WORKZONE_ONBOARDING_RELAY_SECRET');
   const rawToken = live && secret
-    ? createHmac('sha256', secret).update('link/v1:'+mailId+':'+nonce).digest('hex')
+    ? createHmac('sha256', secret).update('link/v1:' + mailId + ':' + nonce).digest('hex')
     : nonce;
-  return {nonce, rawToken};
+  return { nonce, rawToken };
 }
 
-async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, linkUrl: string,
-  nonce: string, applicantId: string, applicationId: string | null) {
+type DeliverOnboardingMailInput = {
+  mailRowId: string;
+  recipientEmail: string;
+  recipientName: string;
+  templateType: OnboardingEmailTemplateType;
+  linkUrl: string;
+  nonce: string;
+  applicantId: string;
+  applicationId: string | null;
+  targetProjectName?: string | null;
+  targetProjectRole?: (typeof PROJECT_ROLES)[number] | null;
+  adminNote?: string | null;
+  missingAgreementSummary?: string | null;
+};
+
+async function deliverOnboardingMail(input: DeliverOnboardingMailInput): Promise<{
+  state: 'mock_sent' | 'sent' | 'failed';
+  error?: string;
+  providerId?: string;
+}> {
+  const {
+    mailRowId,
+    recipientEmail,
+    recipientName,
+    templateType,
+    linkUrl,
+    nonce,
+    applicantId,
+    applicationId,
+    targetProjectName,
+    targetProjectRole,
+    adminNote,
+    missingAgreementSummary,
+  } = input;
   const live = isLiveOnboardingMailEnabled();
   const key = config('RESEND_API_KEY');
   const from = config('INVITATION_FROM');
@@ -1313,42 +1778,89 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       now,
       mailRowId,
     ).run();
-    return { state: 'mock_sent' as const };
+    return { state: 'mock_sent' };
   }
+  const cleanNote = sanitizeAdminWelcomeNote(adminNote);
   const secret = config('WORKZONE_ONBOARDING_RELAY_SECRET');
   if (secret) {
     let failure = 'relay_unconfigured';
     let providerId = '';
-    if (relayReady() && applicationId) {
+    const endpoint = relayEndpointUrl();
+    if (relayReady() && endpoint && applicationId) {
       // Only the disposable test runner uses the pilot identity. Public deployments
       // never accept an override for the recipient, link host or delivery mode.
-      const pilot = !process.env.VERCEL && !process.env.VERCEL_ENV &&
+      const pilot =
+        !process.env.VERCEL &&
+        !process.env.VERCEL_ENV &&
         process.env.TURSO_DATABASE_URL?.startsWith('file:') === true &&
-        applicantId === 'pilot-candidate' && applicationId === 'pilot-application';
-      const body = JSON.stringify({mailId:mailRowId,nonce,applicantId,applicationId,
-        email:recipientEmail,issuedAt:now,pilot});
+        applicantId === 'pilot-candidate' &&
+        applicationId === 'pilot-application';
+      const body = JSON.stringify({
+        mailId: mailRowId,
+        nonce,
+        applicantId,
+        applicationId,
+        email: recipientEmail,
+        issuedAt: now,
+        pilot,
+        templateType,
+        ...(recipientName ? { recipientName: recipientName.slice(0, 120) } : {}),
+        ...(targetProjectName ? { targetProjectName: targetProjectName.slice(0, 160) } : {}),
+        ...(targetProjectRole ? { targetProjectRole } : {}),
+        ...(cleanNote ? { adminNote: cleanNote } : {}),
+        ...(missingAgreementSummary
+          ? { missingAgreementSummary: missingAgreementSummary.slice(0, 300) }
+          : {}),
+      });
       try {
-        const response = await fetch('https://careers.acesintelligence.xyz/api/v1/workzone/recruitment/invitation',{
-          method:'POST', cache:'no-store', redirect:'error', body,
-          signal:AbortSignal.timeout(pilot ? 43000 : 15000),
-          headers:{'Content-Type':'application/json','x-aces-service':'workzone',
-            'x-aces-mail-proof':createHmac('sha256',secret).update('request/v1:'+body).digest('hex'),
-            Authorization:'Bearer '+config('CAREERS_WORKZONE_SERVICE_TOKEN').trim()}
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          cache: 'no-store',
+          redirect: 'error',
+          body,
+          signal: AbortSignal.timeout(pilot ? 43000 : 15000),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-aces-service': 'workzone',
+            'x-aces-mail-proof': createHmac('sha256', secret).update('request/v1:' + body).digest('hex'),
+            Authorization: 'Bearer ' + config('CAREERS_WORKZONE_SERVICE_TOKEN').trim(),
+          },
         });
-        const result = await response.json().catch(()=>({}));
+        const result = await response.json().catch(() => ({}));
         if (response.ok && z.string().uuid().safeParse(result.id).success) {
           providerId = result.id;
-        } else failure = 'relay_http_'+response.status;
-      } catch { failure='relay_unavailable'; }
+        } else {
+          failure = 'relay_http_' + response.status;
+        }
+      } catch {
+        failure = 'relay_unavailable';
+      }
     }
     if (!providerId) {
-      await stmt("UPDATE wz_onboarding_mail_outbox SET state='failed', attempts=attempts+1, last_error=?, updated_at=? WHERE id=?", failure, Date.now(), mailRowId).run();
-      return {state:'failed' as const,error:failure};
+      await stmt(
+        "UPDATE wz_onboarding_mail_outbox SET state='failed', attempts=attempts+1, last_error=?, updated_at=? WHERE id=?",
+        failure,
+        Date.now(),
+        mailRowId,
+      ).run();
+      return { state: 'failed', error: failure };
     }
-    await stmt("UPDATE wz_onboarding_mail_outbox SET state='sent', provider_id=?, attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?",providerId,Date.now(),mailRowId).run();
-    return {state:'sent' as const};
+    await stmt(
+      "UPDATE wz_onboarding_mail_outbox SET state='sent', provider_id=?, attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?",
+      providerId,
+      Date.now(),
+      mailRowId,
+    ).run();
+    return { state: 'sent', providerId };
   }
-  if (!key || !from || !linkUrl.startsWith('https://')) {
+
+  const workzoneOrigin = onboardingBaseUrl();
+  const validActionUrl =
+    templateType === 'new_applicant_invitation' ? linkUrl : workzoneOrigin;
+  const allowLocalAction =
+    allowLocalResendForStaging() &&
+    /^http:\/\/(127\.0\.0\.1|localhost):\d+/.test(validActionUrl);
+  if (!key || !from || (!validActionUrl.startsWith('https://') && !allowLocalAction)) {
     await stmt(
       `UPDATE wz_onboarding_mail_outbox
        SET state='failed', attempts=attempts+1, last_error='mail_unconfigured', updated_at=?
@@ -1356,10 +1868,28 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       now,
       mailRowId,
     ).run();
-    return { state: 'failed' as const, error: 'mail_unconfigured' };
+    return { state: 'failed', error: 'mail_unconfigured' };
   }
+
+  const careersOrigin = parsePeerOrigin(process.env.CAREERS_ORIGIN) || DEFAULT_CAREERS_URL;
+  const rendered = renderOnboardingEmail({
+    templateType,
+    recipientName,
+    recipientEmail,
+    targetProjectName: targetProjectName ?? null,
+    targetProjectRole: targetProjectRole ?? null,
+    actionUrl: validActionUrl,
+    adminNote: cleanNote,
+    missingAgreementSummary: missingAgreementSummary ?? null,
+    senderEmail: from,
+    replyToEmail: recruitmentReplyToEmail(),
+    logoUrl: emailLogoUrl(),
+    careersUrl: careersOrigin,
+    workzoneUrl: workzoneOrigin,
+  });
+
   try {
-    const res = await fetch('https://api.resend.com/emails', {
+    const res = await fetch(resendEmailsUrl(), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${key}`,
@@ -1369,8 +1899,10 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       body: JSON.stringify({
         from,
         to: [recipientEmail],
-        subject: 'Complete your ACES Workzone onboarding',
-        text: `Welcome to ACES Workzone. Open this single-use link within 48 hours to confirm your email and finish onboarding. Never share this link.\n\n${linkUrl}`,
+        reply_to: rendered.replyTo,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
       }),
       signal: AbortSignal.timeout(10000),
     });
@@ -1383,7 +1915,7 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
         Date.now(),
         mailRowId,
       ).run();
-      return { state: 'failed' as const, error: `http_${res.status}` };
+      return { state: 'failed', error: `http_${res.status}` };
     }
     const payload = (await res.json().catch(() => ({}))) as { id?: string };
     await stmt(
@@ -1394,7 +1926,7 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       Date.now(),
       mailRowId,
     ).run();
-    return { state: 'sent' as const };
+    return { state: 'sent', providerId: payload.id ?? undefined };
   } catch {
     await stmt(
       `UPDATE wz_onboarding_mail_outbox
@@ -1403,7 +1935,7 @@ async function deliverOnboardingMail(mailRowId: string, recipientEmail: string, 
       Date.now(),
       mailRowId,
     ).run();
-    return { state: 'failed' as const, error: 'network_error' };
+    return { state: 'failed', error: 'network_error' };
   }
 }
 
@@ -1412,56 +1944,113 @@ export async function flushOnboardingEventsOutbox(actorId: string, limit = 25) {
   const rows = await all(
     `SELECT * FROM wz_onboarding_events_outbox
      WHERE state IN ('pending','failed')
+       AND (last_error IS NULL OR last_error NOT LIKE 'rejected_%')
      ORDER BY created_at ASC, sequence ASC
      LIMIT ?`,
     limit,
   );
   let delivered = 0;
   let failed = 0;
+  let rejected = 0;
+  const retryDelays = [150, 350];
+
   for (const row of rows) {
-    try {
-      const payload = JSON.parse(String(row.payload_json));
-      await callCareers('/api/v1/workzone/recruitment/events', 'POST', actorId, {
-        schemaVersion: '1.0',
-        id: String(row.id),
-        source: 'aces-workzone',
-        type: String(row.event_type),
-        recordIds: {
-          applicantId: String(row.applicant_id),
-          onboardingId: String(row.onboarding_id),
-          workzoneUserId: payload.workzoneUserId ?? null,
-          projectId: payload.projectId ?? null,
-          applicationId: payload.applicationId ?? null,
-        },
-        sequence: Number(row.sequence),
-        occurredAt: new Date(Number(row.created_at)).toISOString(),
-        payload: {
-          onboardingState: payload.onboardingState,
-          statusReason: payload.statusReason ?? '',
-          targetProjectName: payload.targetProjectName ?? null,
-          targetProjectRole: payload.targetProjectRole ?? null,
-          ...(payload.emailVerifiedViaLink !== undefined
-            ? { emailVerifiedViaLink: Boolean(payload.emailVerifiedViaLink) }
-            : {}),
-          ...(payload.verifiedEmail ? { verifiedEmail: String(payload.verifiedEmail) } : {}),
-        },
-      });
+    const payload = JSON.parse(String(row.payload_json));
+    const envelope = {
+      schemaVersion: '1.0',
+      id: String(row.id),
+      source: 'aces-workzone',
+      type: String(row.event_type),
+      recordIds: {
+        applicantId: String(row.applicant_id),
+        onboardingId: String(row.onboarding_id),
+        workzoneUserId: payload.workzoneUserId ?? null,
+        projectId: payload.projectId ?? null,
+        applicationId: payload.applicationId ?? null,
+      },
+      sequence: Number(row.sequence),
+      occurredAt: new Date(Number(row.created_at)).toISOString(),
+      payload: {
+        onboardingState: payload.onboardingState,
+        statusReason: payload.statusReason ?? '',
+        targetProjectName: payload.targetProjectName ?? null,
+        targetProjectRole: payload.targetProjectRole ?? null,
+        ...(payload.emailVerifiedViaLink !== undefined
+          ? { emailVerifiedViaLink: Boolean(payload.emailVerifiedViaLink) }
+          : {}),
+        ...(payload.verifiedEmail ? { verifiedEmail: String(payload.verifiedEmail) } : {}),
+      },
+    };
+
+    let synced = false;
+    let attemptsUsed = 0;
+    let permanentRejection: string | null = null;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      attemptsUsed++;
+      try {
+        await callCareers('/api/v1/workzone/recruitment/events', 'POST', actorId, envelope);
+        synced = true;
+        break;
+      } catch (err) {
+        const callErr = err as CareersCallError;
+        const httpStatus = Number(callErr?.httpStatus ?? 0);
+        const isPermanent = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429;
+        if (isPermanent) {
+          const safeCode =
+            typeof callErr?.code === 'string' && /^[a-z0-9_]{2,64}$/i.test(callErr.code)
+              ? callErr.code
+              : `http_${httpStatus}`;
+          permanentRejection = `rejected_${httpStatus}_${safeCode}`;
+          break;
+        }
+        if (attempt < retryDelays.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        }
+      }
+    }
+
+    if (synced) {
       await stmt(
-        `UPDATE wz_onboarding_events_outbox SET state='delivered', attempts=attempts+1, last_error=NULL, updated_at=? WHERE id=?`,
+        `UPDATE wz_onboarding_events_outbox SET state='delivered', attempts=attempts+?, last_error=NULL, updated_at=? WHERE id=?`,
+        attemptsUsed,
         Date.now(),
         row.id,
       ).run();
       delivered++;
-    } catch {
+    } else if (permanentRejection) {
+      await getClient().batch(
+        [
+          stmt(
+            `UPDATE wz_onboarding_events_outbox SET state='failed', attempts=attempts+?, last_error=?, updated_at=? WHERE id=?`,
+            attemptsUsed,
+            permanentRejection,
+            Date.now(),
+            row.id,
+          ),
+          audit(
+            { id: actorId },
+            'recruitment_onboarding',
+            String(row.onboarding_id),
+            'sync_event_rejected',
+            null,
+            { eventId: String(row.id), eventType: String(row.event_type), error: permanentRejection },
+          ),
+        ],
+        'write',
+      );
+      rejected++;
+      failed++;
+    } else {
       await stmt(
-        `UPDATE wz_onboarding_events_outbox SET state='failed', attempts=attempts+1, last_error='careers_sync_unavailable', updated_at=? WHERE id=?`,
+        `UPDATE wz_onboarding_events_outbox SET state='failed', attempts=attempts+?, last_error='careers_sync_unavailable', updated_at=? WHERE id=?`,
+        attemptsUsed,
         Date.now(),
         row.id,
       ).run();
       failed++;
     }
   }
-  return { attempted: rows.length, delivered, failed };
+  return { attempted: rows.length, delivered, failed, rejected };
 }
 
 async function resolveInvitingAdminId(preferredId: string | null | undefined): Promise<string> {
@@ -1504,28 +2093,36 @@ export async function confirmOnboardingBatch(
 ) {
   await ensureContracts();
   await ensureUnifiedSchema();
+  await ensureDirectAssignmentSchema();
   const b = confirmInputSchema.parse(rawInput);
+  const adminNote = sanitizeAdminWelcomeNote(b.adminNote);
   const preview = await previewOnboardingBatch(actorId, {
     applicantIds: b.applicantIds,
     targetProjectId: b.targetProjectId,
     targetProjectRole: b.targetProjectRole,
     applicationMap: b.applicationMap,
+    adminNote: b.adminNote,
   });
   if (preview.previewHash !== b.previewHash) {
     fail('Candidate eligibility or target details changed. Review a fresh preview before confirming.', 409);
   }
-  if (preview.items.some(item=>item.eligible && !item.reuseVerified)) requireInvitationDelivery();
+  if (preview.items.some((item) => item.eligible && !item.reuseVerified)) requireInvitationDelivery();
   const invitingAdminId = opts?.fromService ? await resolveInvitingAdminId(actorId) : actorId;
   const auditActor = { id: invitingAdminId };
   const live = isLiveOnboardingMailEnabled();
   const baseUrl = onboardingBaseUrl();
+  const batchId = id();
 
   const results: Array<{
     applicantId: string;
+    fullName?: string;
+    email?: string;
     onboardingId?: string;
     workzoneUserId?: string;
     resolution: string;
+    emailTemplateType?: OnboardingEmailTemplateType;
     mailState?: string;
+    mailError?: string;
     status: string;
     mockLink?: string;
   }> = [];
@@ -1534,6 +2131,8 @@ export async function confirmOnboardingBatch(
     if (!item.eligible) {
       results.push({
         applicantId: item.applicantId,
+        fullName: item.fullName,
+        email: item.email,
         resolution: item.resolution,
         status: 'skipped',
       });
@@ -1541,14 +2140,28 @@ export async function confirmOnboardingBatch(
     }
 
     const mailId = id();
-    const {nonce, rawToken} = issueKey(mailId, live);
+    const { nonce, rawToken } = issueKey(mailId, live);
     const tokenHash = await sha(rawToken);
     const linkUrl = `${baseUrl}/onboard#${rawToken}`;
     const now = Date.now();
     const onboardingId = id();
     const eventId = `evt_${id()}`;
 
-    const reviewStatus = item.unsignedContracts ? 'contract_pending' : 'ready_for_activation';
+    const isDirectAssign = Boolean(item.reuseVerified && item.directAssignmentEligible && preview.targetProjectId);
+    const reviewStatus = item.requiresAgreement ? 'contract_pending' : 'ready_for_activation';
+    const existingMailTemplate: OnboardingEmailTemplateType = isDirectAssign
+      ? 'existing_employee_assignment'
+      : 'existing_employee_agreement_required';
+    const missingAgreementSummary = item.missingAgreementReasons?.length
+      ? item.missingAgreementReasons.join('; ')
+      : null;
+    const mailSubject = item.reuseVerified
+      ? isDirectAssign
+        ? 'ACES Workzone | Project Assignment Confirmation'
+        : 'ACES Workzone | Action Required: Complete Project Agreement'
+      : 'Complete your ACES Workzone onboarding';
+    const canSendExistingMail = item.reuseVerified ? canIssueInvitation() : false;
+
     let createdUserId = item.existingWorkzoneUserId;
     let conflict = false;
 
@@ -1614,16 +2227,25 @@ export async function confirmOnboardingBatch(
         } else {
           // Existing verified link: NEVER reset credentials, change role, or duplicate user.
           guard(createdUserId && preview.targetProjectId, 'Select an existing employee and a new project.', 409);
-          const current = (await tx.execute(stmt(
-            `SELECT 1 FROM users u JOIN p5_people p ON u.id=p.employee
-             WHERE p.person=? AND p.approved_by IS NOT NULL AND p.restricted=0 AND u.id=? AND u.active=1
-             AND u.role='EMPLOYEE' AND lower(trim(u.email))=? AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
-             AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
-             AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
-             AND NOT EXISTS(SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=u.id)
-             AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=p.person AND application_id=? AND status='active_assigned')`,
-            item.applicantId,createdUserId,item.email.trim().toLowerCase(),preview.targetProjectId,item.applicationId))).rows[0];
-          guard(current,'Employee eligibility or assignment changed. Refresh the preview.',409);
+          const current = (
+            await tx.execute(
+              stmt(
+                `SELECT 1 FROM users u JOIN p5_people p ON u.id=p.employee
+                 WHERE p.person=? AND p.approved_by IS NOT NULL AND p.restricted=0 AND u.id=? AND u.active=1
+                 AND u.role='EMPLOYEE' AND lower(trim(u.email))=? AND (u.password_hash IS NOT NULL OR u.google_sub IS NOT NULL)
+                 AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
+                 AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+                 AND NOT EXISTS(SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=u.id)
+                 AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=p.person AND application_id=? AND status='active_assigned')`,
+                item.applicantId,
+                createdUserId,
+                item.email.trim().toLowerCase(),
+                preview.targetProjectId,
+                item.applicationId,
+              ),
+            )
+          ).rows[0];
+          guard(current, 'Employee eligibility or assignment changed. Refresh the preview.', 409);
         }
 
         // Ensure current contract templates are assigned (never auto-signed).
@@ -1664,18 +2286,183 @@ export async function confirmOnboardingBatch(
           ),
         );
 
+        if (item.reuseVerified && isDirectAssign && preview.targetProjectId) {
+          // Verify capacity & workforce trigger gates inside the transaction before direct assignment.
+          const opening = (
+            await tx.execute(
+              stmt('SELECT total_slots FROM wz_project_openings WHERE project_id=? AND is_open=1', preview.targetProjectId),
+            )
+          ).rows[0];
+          if (opening && Number(opening.total_slots) > 0) {
+            const filled = Number(
+              (
+                await tx.execute(
+                  stmt(`SELECT count(*) AS n FROM wz_project_applications WHERE project_id=? AND status='accepted'`, preview.targetProjectId),
+                )
+              ).rows[0]?.n ?? 0,
+            );
+            guard(filled < Number(opening.total_slots), 'Target project has no remaining open slots.', 409);
+          }
+
+          await tx.execute(
+            stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', preview.targetProjectId, createdUserId),
+          );
+          await tx.execute(
+            stmt(
+              'INSERT OR IGNORE INTO wz_roles(project_id,user_id,role,can_approve) VALUES(?,?,?,0)',
+              preview.targetProjectId,
+              createdUserId,
+              preview.targetProjectRole,
+            ),
+          );
+          await tx.execute(
+            stmt(
+              `INSERT INTO wz_direct_assignment_history(id,batch_id,project_id,user_id,admin_id,project_role,outcome,reason,created_at)
+               VALUES(?,?,?,?,?,?,'assigned',?,?)`,
+              id(),
+              batchId,
+              preview.targetProjectId,
+              createdUserId,
+              invitingAdminId,
+              preview.targetProjectRole,
+              'Assigned directly via verified Careers-to-Workzone review. Existing credentials and contracts preserved.',
+              now,
+            ),
+          );
+          const reason = 'Verified existing employee directly assigned. Credentials, contracts, and prior access preserved.';
+          await tx.execute(
+            stmt(
+              `UPDATE wz_recruitment_onboardings
+               SET status='active_assigned', status_reason=?, email_verified_at=?,
+                   email_verification_source='careers_verified_binding',
+                   activated_by=?, activated_at=?, updated_at=?
+               WHERE id=?`,
+              reason,
+              now,
+              invitingAdminId,
+              now,
+              now,
+              onboardingId,
+            ),
+          );
+          await tx.execute(
+            stmt(
+              `INSERT INTO wz_onboarding_events_outbox(
+                id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+              ) VALUES(?,?,?,'workzone.onboarding.activated',1,?,'pending',0,NULL,?,?)`,
+              eventId,
+              onboardingId,
+              item.applicantId,
+              JSON.stringify({
+                workzoneUserId: createdUserId,
+                projectId: preview.targetProjectId,
+                applicationId: item.applicationId,
+                onboardingState: 'active_assigned',
+                statusReason: reason,
+                targetProjectName: preview.targetProjectName,
+                targetProjectRole: preview.targetProjectRole,
+              }),
+              now,
+              now,
+            ),
+          );
+          if (canSendExistingMail) {
+            await tx.execute(
+              stmt(
+                `INSERT INTO wz_onboarding_mail_outbox(
+                  id,onboarding_id,recipient_email,subject,delivery_mode,state,mock_link_preview,
+                  provider_id,attempts,last_error,created_at,updated_at
+                ) VALUES(?,?,?,?,?,'queued',NULL,NULL,0,NULL,?,?)`,
+                mailId,
+                onboardingId,
+                item.email.toLowerCase(),
+                mailSubject,
+                live ? 'live' : 'mock',
+                now,
+                now,
+              ),
+            );
+          }
+          await tx.execute(
+            audit(auditActor, 'recruitment_onboarding', onboardingId, 'employee_direct_assigned', null, {
+              applicantId: item.applicantId,
+              projectId: preview.targetProjectId,
+              projectRole: preview.targetProjectRole,
+              employeeId: createdUserId,
+            }),
+          );
+          return;
+        }
+
         if (item.reuseVerified) {
-          const reason = item.unsignedContracts ? 'Only unsigned agreements remain.' : 'Verified employee. Awaiting approval for the new project.';
-          await tx.execute(stmt(`UPDATE wz_recruitment_onboardings SET status=?,status_reason=?,email_verified_at=?,
-            email_verification_source='careers_verified_binding' WHERE id=?`,reviewStatus,reason,now,onboardingId));
-          await tx.execute(stmt(`INSERT INTO wz_onboarding_events_outbox
-            (id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at)
-            VALUES(?,?,?,?,1,?,'pending',0,NULL,?,?)`,eventId,onboardingId,item.applicantId,
-            'workzone.onboarding.'+reviewStatus,JSON.stringify({workzoneUserId:createdUserId,
-              projectId:preview.targetProjectId,applicationId:item.applicationId,onboardingState:reviewStatus,
-              statusReason:reason,targetProjectName:preview.targetProjectName,targetProjectRole:preview.targetProjectRole}),now,now));
-          await tx.execute(audit(auditActor,'recruitment_onboarding',onboardingId,'employee_project_review',null,
-            {projectId:preview.targetProjectId,employeeId:createdUserId,status:reviewStatus}));
+          const reason = item.requiresAgreement
+            ? 'Required agreement must be completed before project activation.'
+            : 'Verified employee. Awaiting approval for the new project.';
+          await tx.execute(
+            stmt(
+              `UPDATE wz_recruitment_onboardings SET status=?,status_reason=?,email_verified_at=?,
+               email_verification_source='careers_verified_binding',updated_at=? WHERE id=?`,
+              reviewStatus,
+              reason,
+              now,
+              now,
+              onboardingId,
+            ),
+          );
+          await tx.execute(
+            stmt(
+              `INSERT INTO wz_onboarding_events_outbox(
+                id,onboarding_id,applicant_id,event_type,sequence,payload_json,state,attempts,last_error,created_at,updated_at
+              ) VALUES(?,?,?,?,1,?,'pending',0,NULL,?,?)`,
+              eventId,
+              onboardingId,
+              item.applicantId,
+              'workzone.onboarding.' + reviewStatus,
+              JSON.stringify({
+                workzoneUserId: createdUserId,
+                projectId: preview.targetProjectId,
+                applicationId: item.applicationId,
+                onboardingState: reviewStatus,
+                statusReason: reason,
+                targetProjectName: preview.targetProjectName,
+                targetProjectRole: preview.targetProjectRole,
+              }),
+              now,
+              now,
+            ),
+          );
+          if (canSendExistingMail) {
+            await tx.execute(
+              stmt(
+                `INSERT INTO wz_onboarding_mail_outbox(
+                  id,onboarding_id,recipient_email,subject,delivery_mode,state,mock_link_preview,
+                  provider_id,attempts,last_error,created_at,updated_at
+                ) VALUES(?,?,?,?,?,'queued',NULL,NULL,0,NULL,?,?)`,
+                mailId,
+                onboardingId,
+                item.email.toLowerCase(),
+                mailSubject,
+                live ? 'live' : 'mock',
+                now,
+                now,
+              ),
+            );
+          }
+          await tx.execute(
+            audit(
+              auditActor,
+              'recruitment_onboarding',
+              onboardingId,
+              item.requiresAgreement ? 'employee_agreement_requested' : 'employee_project_review',
+              null,
+              {
+                projectId: preview.targetProjectId,
+                employeeId: createdUserId,
+                status: reviewStatus,
+                requiresAgreement: item.requiresAgreement,
+              },
+            ),
+          );
           return;
         }
 
@@ -1751,6 +2538,8 @@ export async function confirmOnboardingBatch(
     if (conflict) {
       results.push({
         applicantId: item.applicantId,
+        fullName: item.fullName,
+        email: item.email,
         resolution: item.resolution,
         status: 'duplicate_skipped',
       });
@@ -1758,27 +2547,99 @@ export async function confirmOnboardingBatch(
     }
 
     if (item.reuseVerified) {
-      results.push({applicantId:item.applicantId,onboardingId,workzoneUserId:createdUserId!,
-        resolution:item.resolution,status:'employee_review'});
+      let mailState: string = 'skipped_paused';
+      let mailError: string | undefined;
+      if (canSendExistingMail) {
+        const delivery = await deliverOnboardingMail({
+          mailRowId: mailId,
+          recipientEmail: item.email.toLowerCase(),
+          recipientName: item.fullName,
+          templateType: existingMailTemplate,
+          linkUrl: baseUrl,
+          nonce,
+          applicantId: item.applicantId,
+          applicationId: item.applicationId,
+          targetProjectName: preview.targetProjectName,
+          targetProjectRole: preview.targetProjectRole,
+          adminNote,
+          missingAgreementSummary,
+        });
+        mailState = delivery.state;
+        mailError = delivery.error;
+      }
+      const status = isDirectAssign
+        ? mailState === 'failed'
+          ? 'assigned_mail_failed'
+          : 'assigned_existing_employee'
+        : mailState === 'failed'
+          ? 'agreement_mail_failed'
+          : 'agreement_requested';
+      results.push({
+        applicantId: item.applicantId,
+        fullName: item.fullName,
+        email: item.email,
+        onboardingId,
+        workzoneUserId: createdUserId!,
+        resolution: item.resolution,
+        emailTemplateType: existingMailTemplate,
+        mailState,
+        ...(mailError ? { mailError } : {}),
+        status,
+      });
       continue;
     }
-    const delivery = await deliverOnboardingMail(mailId, item.email.toLowerCase(), linkUrl, nonce, item.applicantId, item.applicationId);
+
+    const delivery = await deliverOnboardingMail({
+      mailRowId: mailId,
+      recipientEmail: item.email.toLowerCase(),
+      recipientName: item.fullName,
+      templateType: 'new_applicant_invitation',
+      linkUrl,
+      nonce,
+      applicantId: item.applicantId,
+      applicationId: item.applicationId,
+      targetProjectName: preview.targetProjectName,
+      targetProjectRole: preview.targetProjectId ? preview.targetProjectRole : null,
+      adminNote,
+    });
     results.push({
       applicantId: item.applicantId,
+      fullName: item.fullName,
+      email: item.email,
       onboardingId,
       workzoneUserId: createdUserId!,
       resolution: item.resolution,
+      emailTemplateType: 'new_applicant_invitation',
       mailState: delivery.state,
+      ...(delivery.error ? { mailError: delivery.error } : {}),
       status: delivery.state === 'failed' ? 'invited_mail_failed' : 'onboarding_invited',
       ...(!live && !process.env.VERCEL ? { mockLink: linkUrl } : {}),
     });
   }
 
   const sync = await flushOnboardingEventsOutbox(actorId);
+  const assignedExisting = results.filter(
+    (r) => r.status === 'assigned_existing_employee' || r.status === 'assigned_mail_failed',
+  ).length;
+  const agreementRequested = results.filter(
+    (r) => r.status === 'agreement_requested' || r.status === 'agreement_mail_failed',
+  ).length;
+  const employeeReviews = results.filter((r) =>
+    [
+      'employee_review',
+      'assigned_existing_employee',
+      'assigned_mail_failed',
+      'agreement_requested',
+      'agreement_mail_failed',
+    ].includes(r.status),
+  ).length;
   return {
-    employeeReviews: results.filter(r=>r.status==='employee_review').length,
+    employeeReviews,
+    assignedExisting,
+    agreementRequested,
     invited: results.filter((r) => r.status === 'onboarding_invited').length,
-    failed: results.filter((r) => r.status === 'invited_mail_failed').length,
+    failed: results.filter((r) => r.status.endsWith('_mail_failed')).length,
+    skipped: results.filter((r) => r.status === 'skipped' || r.status === 'duplicate_skipped').length,
     results,
     sync,
   };
@@ -2043,7 +2904,13 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
     };
   });
 
-  await flushOnboardingEventsOutbox(outcome.invitedBy).catch(() => undefined);
+  const sync = await flushOnboardingEventsOutbox(outcome.invitedBy).catch(() => ({
+    attempted: 0,
+    delivered: 0,
+    failed: 1,
+    rejected: 0,
+  }));
+  const careersVerificationSynced = sync.failed === 0 && sync.rejected === 0;
 
   if (outcome.needsPassword) {
     // Brand-new account set its own password; sign them in directly to review/sign contracts.
@@ -2055,6 +2922,8 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
         onboardingId: outcome.onboardingId,
         status: outcome.nextStatus,
         requiresContractSignature: outcome.requiresContractSignature,
+        careersVerificationSynced,
+        sync,
       }),
       { status: 200, headers: baseRes.headers },
     );
@@ -2066,6 +2935,8 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
       onboardingId: outcome.onboardingId,
       status: outcome.nextStatus,
       requiresContractSignature: outcome.requiresContractSignature,
+      careersVerificationSynced,
+      sync,
       message: 'Verification complete. Sign in with your existing Workzone password to continue.',
     },
     { headers: { 'Cache-Control': 'private, no-store' } },
@@ -2073,9 +2944,9 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
 }
 
 /**
- * Called by `lib/contracts.ts` after a contractor signs a contract.
- * Advances any `contract_pending` onboarding record to `ready_for_activation`
- * once all required contract templates have been signed.
+ * Called by `lib/contracts.ts` and `lib/wz-foundation.ts` after a contractor signs
+ * a global contract or direct project offer. Advances any `contract_pending` onboarding
+ * record to `ready_for_activation` once all required agreements are signed.
  */
 export async function onContractSignedForOnboarding(userId: string) {
   if (!isUnifiedRecruitmentEnabled()) return;
@@ -2104,6 +2975,12 @@ export async function onContractSignedForOnboarding(userId: string) {
 
   const now = Date.now();
   for (const ob of pending) {
+    const unsignedOffer = await hasUnsignedProjectOffer(
+      String(ob.applicant_id),
+      userId,
+      ob.target_project_id ? String(ob.target_project_id) : null,
+    );
+    if (unsignedOffer) continue;
     const nextSeq = Number(ob.sync_sequence) + 1;
     await getClient().batch(
       [
@@ -2233,6 +3110,34 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
       ).rows[0]?.n ?? 0,
     );
     guard(unsigned === 0, 'Unsigned required contracts block activation.', 409);
+
+    if (ob.target_project_id) {
+      const unsignedOffer = (
+        await tx.execute(
+          stmt(
+            `SELECT 1 FROM p5_assignments a
+             WHERE a.project = ?
+               AND a.ended IS NULL
+               AND a.current_offer IS NOT NULL
+               AND (
+                 a.person = ?
+                 OR a.person = ?
+                 OR a.person IN (SELECT person FROM p5_people WHERE employee = ? AND approved_by IS NOT NULL)
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM p5_decisions d
+                 WHERE d.offer = a.current_offer AND d.decision = 'sign'
+               )
+             LIMIT 1`,
+            ob.target_project_id,
+            ob.applicant_id,
+            ob.workzone_user_id,
+            ob.workzone_user_id,
+          ),
+        )
+      ).rows[0];
+      guard(!unsignedOffer, 'An unsigned project-specific agreement blocks activation.', 409);
+    }
 
     if (ob.target_project_id) {
       const project = (
@@ -2399,8 +3304,52 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
     );
   });
 
+  // Only send assignment confirmation email AFTER the activation transaction succeeds for returning employees.
+  let mailState: string | undefined;
+  let mailError: string | undefined;
+  if (returning && ob.target_project_id && canIssueInvitation()) {
+    const confirmMailId = id();
+    const live = isLiveOnboardingMailEnabled();
+    const { nonce } = issueKey(confirmMailId, live);
+    const confirmTime = Date.now();
+    await stmt(
+      `INSERT INTO wz_onboarding_mail_outbox(
+        id,onboarding_id,recipient_email,subject,delivery_mode,state,mock_link_preview,
+        provider_id,attempts,last_error,created_at,updated_at
+      ) VALUES(?,?,?,'ACES Workzone | Project Assignment Confirmation',?,'queued',NULL,NULL,0,NULL,?,?)`,
+      confirmMailId,
+      onboardingId,
+      String(ob.applicant_email).toLowerCase(),
+      live ? 'live' : 'mock',
+      confirmTime,
+      confirmTime,
+    ).run();
+    const delivery = await deliverOnboardingMail({
+      mailRowId: confirmMailId,
+      recipientEmail: String(ob.applicant_email).toLowerCase(),
+      recipientName: String(ob.applicant_name),
+      templateType: 'existing_employee_assignment',
+      linkUrl: onboardingBaseUrl(),
+      nonce,
+      applicantId: String(ob.applicant_id),
+      applicationId: ob.application_id ? String(ob.application_id) : null,
+      targetProjectName: ob.target_project_name ? String(ob.target_project_name) : null,
+      targetProjectRole: ob.target_project_role
+        ? (String(ob.target_project_role) as (typeof PROJECT_ROLES)[number])
+        : null,
+    });
+    mailState = delivery.state;
+    mailError = delivery.error;
+  }
+
   const sync = await flushOnboardingEventsOutbox(actor.id);
-  return { activated: true, onboardingId, sync };
+  return {
+    activated: true,
+    onboardingId,
+    ...(mailState ? { mailState } : {}),
+    ...(mailError ? { mailError } : {}),
+    sync,
+  };
 }
 
 export async function revokeOnboarding(actor: Actor, rawInput: unknown) {
@@ -2565,11 +3514,25 @@ export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
     );
   });
 
-  const delivery = await deliverOnboardingMail(mailId, String(ob.applicant_email).toLowerCase(), linkUrl, nonce, String(ob.applicant_id), ob.application_id ? String(ob.application_id) : null);
+  const delivery = await deliverOnboardingMail({
+    mailRowId: mailId,
+    recipientEmail: String(ob.applicant_email).toLowerCase(),
+    recipientName: String(ob.applicant_name),
+    templateType: 'new_applicant_invitation',
+    linkUrl,
+    nonce,
+    applicantId: String(ob.applicant_id),
+    applicationId: ob.application_id ? String(ob.application_id) : null,
+    targetProjectName: ob.target_project_name ? String(ob.target_project_name) : null,
+    targetProjectRole: ob.target_project_role
+      ? (String(ob.target_project_role) as (typeof PROJECT_ROLES)[number])
+      : null,
+  });
   const sync = await flushOnboardingEventsOutbox(actor.id);
   return {
     resent: true,
     mailState: delivery.state,
+    ...(delivery.error ? { mailError: delivery.error } : {}),
     sync,
     ...(!live && !process.env.VERCEL ? { mockLink: linkUrl } : {}),
   };

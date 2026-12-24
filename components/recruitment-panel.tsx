@@ -15,6 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import type { Row } from '@/lib/workspace-row';
+import OnboardingEmailPreviewPanel, {
+  type OnboardingPreviewCandidate,
+} from '@/components/onboarding-email-preview';
 
 type ProjectOption = { id: string; name: string; category: string | null };
 
@@ -56,31 +59,27 @@ type OnboardingRow = {
   unsigned_contracts: number;
   latest_mail_state: string | null;
   latest_mail_mode: string | null;
+  latest_mail_subject?: string | null;
+  latest_mail_error?: string | null;
   mock_link_preview: string | null;
   pending_sync_events: number;
+  rejected_sync_events?: number;
+  latest_sync_error?: string | null;
   updated_at: number;
 };
 
 type PreviewResult = {
   previewHash: string;
   canIssueInvitation: boolean;
+  deliveryChannel?: string;
+  adminNote?: string | null;
   targetProjectId: string | null;
   targetProjectName: string | null;
   targetProjectRole: string;
   eligibleCount: number;
   blockedCount: number;
-  items: {
-    applicantId: string;
-    fullName: string;
-    email: string;
-    eligible: boolean;
-    reuseVerified?: boolean;
-    unsignedContracts?: number;
-    resolution: string;
-    emailVerified: boolean;
-    consentCurrent: boolean;
-    blockers: string[];
-  }[];
+  skippedCount?: number;
+  items: OnboardingPreviewCandidate[];
 };
 
 const RESOLUTION_BADGE: Record<string, { label: string; tone: string }> = {
@@ -150,6 +149,7 @@ export default function RecruitmentPanel({
   const [modalOpen, setModalOpen] = useState(false);
   const [targetProjectId, setTargetProjectId] = useState('');
   const [targetProjectRole, setTargetProjectRole] = useState('Contributor');
+  const [adminNote, setAdminNote] = useState('');
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -222,6 +222,7 @@ export default function RecruitmentPanel({
   function openReviewModal(ids: string[]) {
     setSelected(ids);
     setPreview(null);
+    setAdminNote('');
     setError('');
     setModalOpen(true);
   }
@@ -245,6 +246,7 @@ export default function RecruitmentPanel({
           targetProjectId: targetProjectId || null,
           targetProjectRole,
           applicationMap,
+          ...(adminNote.trim() ? { adminNote: adminNote.trim() } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -301,14 +303,23 @@ export default function RecruitmentPanel({
           previewHash: preview.previewHash,
           confirmed: true,
           applicationMap,
+          ...(adminNote.trim() ? { adminNote: adminNote.trim() } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Onboarding confirmation failed.');
-      if (data.failed) setError(`${data.failed} invitation(s) could not be delivered. Review the pipeline before resending.`);
-      onNotice(`${data.invited ?? 0} invitation(s) issued. ${data.employeeReviews ?? 0} employee review(s) saved without sending email.`);
+      if (data.failed) {
+        setError(`${data.failed} email notification(s) could not be delivered. Review the pipeline before retrying.`);
+      }
+      const parts = [
+        data.invited ? `${data.invited} invitation(s) sent` : '',
+        data.assignedExisting ? `${data.assignedExisting} existing employee(s) assigned` : '',
+        data.agreementRequested ? `${data.agreementRequested} agreement notice(s) sent` : '',
+      ].filter(Boolean);
+      onNotice(parts.join(' · ') || `${data.invited ?? 0} invitation(s) issued.`);
       setModalOpen(false);
       setPreview(null);
+      setAdminNote('');
       setSelected([]);
       setSubTab('pipeline');
       await loadPipeline();
@@ -674,9 +685,20 @@ export default function RecruitmentPanel({
                       <small className="cell-sub">
                         {o.latest_mail_state ? `Mail · ${humanizeCode(o.latest_mail_state)} (${o.latest_mail_mode})` : 'No email required'}
                       </small>
+                      {o.latest_mail_error && (
+                        <small className="cell-sub" style={{ color: '#b91c1c' }}>
+                          Delivery error: {o.latest_mail_error}
+                        </small>
+                      )}
                       <small className="cell-sub">
                         Pending sync: {o.pending_sync_events}
+                        {o.rejected_sync_events ? ` (${o.rejected_sync_events} rejected)` : ''}
                       </small>
+                      {o.latest_sync_error && (
+                        <small className="cell-sub" style={{ color: '#b91c1c' }}>
+                          Sync error: {o.latest_sync_error}
+                        </small>
+                      )}
                       {o.mock_link_preview && (
                         <small className="cell-sub">
                           <a href={o.mock_link_preview} target="_blank" rel="noopener noreferrer">
@@ -815,51 +837,84 @@ export default function RecruitmentPanel({
                   </select>
                 </label>
               </div>
-              <div className="notice quiet">
+              <div className="field" style={{ marginTop: 12 }}>
+                <label htmlFor="wz-admin-welcome-note">
+                  Optional admin welcome note (plain text only; invalidates preview on edit)
+                </label>
+                <textarea
+                  id="wz-admin-welcome-note"
+                  rows={2}
+                  maxLength={600}
+                  disabled={busy}
+                  value={adminNote}
+                  placeholder="Optional welcome message. Do not include client-confidential names, rates, or unconfirmed start dates."
+                  onChange={(e) => {
+                    setAdminNote(e.target.value);
+                    setPreview(null);
+                  }}
+                />
+              </div>
+              <div className="notice quiet" style={{ marginTop: 12 }}>
                 <ShieldCheck size={16} />
                 <span>
-                  Existing employees keep current projects, credentials and signatures. Choose a new project for them. Verified employees need no new email. New access requires approval.
+                  Verified recipient emails and single-use onboarding links cannot be overridden.
+                  Existing employees keep current projects, credentials, and signed contracts.
                 </span>
               </div>
               {preview && (
-                <div className="card" style={{ marginTop: 12, padding: 14 }}>
-                  <h3>
-                    Preview: {preview.eligibleCount} eligible · {preview.blockedCount} blocked
-                  </h3>
-                  <div className="table-scroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Candidate</th>
-                          <th>Resolution</th>
-                          <th>Email</th>
-                          <th>Blockers</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {preview.items.map((item) => {
-                          const resBadge = RESOLUTION_BADGE[item.resolution] || { label: humanizeCode(item.resolution), tone: 'inactive' };
-                          return (
-                            <tr key={item.applicantId}>
-                              <td>
-                                <b>{item.fullName}</b>
-                                <small className="cell-sub">{item.email}</small>
-                              </td>
-                              <td>
-                                <span className={`badge ${resBadge.tone}`}>
-                                  <span />
-                                  {resBadge.label}
-                                </span>
-                                {item.reuseVerified && <small className="cell-sub">No email · {item.unsignedContracts ? `${item.unsignedContracts} unsigned agreements` : 'Ready for review'}</small>}
-                              </td>
-                              <td>{item.emailVerified ? 'Verified' : 'Unverified (link proves)'}</td>
-                              <td>{item.blockers.length ? item.blockers.map(formatBlocker).join(', ') : 'None'}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                <div style={{ marginTop: 14 }}>
+                  <div className="card" style={{ padding: 14, marginBottom: 12 }}>
+                    <h3>
+                      Eligibility: {preview.eligibleCount} eligible · {preview.blockedCount} skipped/blocked
+                    </h3>
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Candidate</th>
+                            <th>Resolution</th>
+                            <th>Email</th>
+                            <th>Blockers</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {preview.items.map((item) => {
+                            const resBadge = RESOLUTION_BADGE[item.resolution] || { label: humanizeCode(item.resolution), tone: 'inactive' };
+                            return (
+                              <tr key={item.applicantId}>
+                                <td>
+                                  <b>{item.fullName}</b>
+                                  <small className="cell-sub">{item.email}</small>
+                                </td>
+                                <td>
+                                  <span className={`badge ${resBadge.tone}`}>
+                                    <span />
+                                    {resBadge.label}
+                                  </span>
+                                  {item.reuseVerified && (
+                                    <small className="cell-sub">
+                                      {item.directAssignmentEligible
+                                        ? 'Eligible for direct assignment + confirmation email'
+                                        : item.requiresAgreement
+                                          ? `Agreement notice required${item.unsignedContracts ? ` (${item.unsignedContracts} unsigned)` : ''}`
+                                          : 'Ready for review'}
+                                    </small>
+                                  )}
+                                </td>
+                                <td>{item.emailVerified ? 'Verified' : 'Unverified (link proves both)'}</td>
+                                <td>{item.blockers.length ? item.blockers.map(formatBlocker).join(', ') : 'None'}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
+                  <OnboardingEmailPreviewPanel
+                    items={preview.items}
+                    deliveryChannel={preview.deliveryChannel}
+                    formatBlocker={formatBlocker}
+                  />
                 </div>
               )}
               {error && (
@@ -874,7 +929,7 @@ export default function RecruitmentPanel({
               </button>
               {!preview ? (
                 <button type="button" className="button primary" disabled={busy} onClick={() => void runPreview()}>
-                  {busy ? <LoaderCircle size={15} className="loading-spinner" /> : 'Preview changes'}
+                  {busy ? <LoaderCircle size={15} className="loading-spinner" /> : 'Preview changes & email'}
                 </button>
               ) : (
                 <button
@@ -883,7 +938,11 @@ export default function RecruitmentPanel({
                   disabled={busy || !preview.canIssueInvitation || preview.eligibleCount === 0}
                   onClick={() => void confirmBatch()}
                 >
-                  {!preview.canIssueInvitation ? 'Preview only · Invitations paused' : busy ? 'Saving…' : `Confirm review (${preview.eligibleCount})`}
+                  {!preview.canIssueInvitation
+                    ? 'Preview only · Invitations paused'
+                    : busy
+                      ? 'Confirming…'
+                      : `Confirm & Send (${preview.eligibleCount})`}
                 </button>
               )}
             </div>
