@@ -1,10 +1,10 @@
 'use client';
 import { useMemo, useState } from 'react';
 import {
-  AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown,
+  AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck,
   Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
-  ListChecks, Play, Plus, RotateCcw, Search, ShieldCheck, SlidersHorizontal,
-  Square, Trash2, Users, Wallet, ExternalLink, FileText
+  ListChecks, Play, Plus, RotateCcw, Search, Settings, ShieldCheck, SlidersHorizontal,
+  Square, Trash2, Users, Wallet, ExternalLink, FileText, X
 } from 'lucide-react';
 import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES } from '@/lib/core.mjs';
 import { payableWork } from '@/lib/payroll-core.mjs';
@@ -91,7 +91,7 @@ export interface OverviewBentoProps {
   canSelectTask: (t: Row) => boolean;
   mutationReason: (t: Row, deleting?: boolean) => string;
   go: (page: string) => void;
-  open: (type: string, row?: Row) => void;
+  open: (type: string, row?: Row, initialTab?: 'settings' | 'team') => void;
   setForm: React.Dispatch<React.SetStateAction<Row>>;
   act: (path: string, body: Row, close?: boolean) => Promise<void>;
   mutate: (path: string, body: Row) => Promise<Row>;
@@ -114,7 +114,7 @@ export interface OverviewBentoProps {
 export default function OverviewBento(props: OverviewBentoProps) {
   const {
     data, user, isAdmin, now, busy, filters, period, applyPeriod, setFilters,
-    tasks, times, totalSeconds, payRows, projects, allowedProjects, timerProjects,
+    tasks, rawTasks, times, totalSeconds, payRows, projects, allowedProjects, timerProjects,
     accounts, users, active, selectedTaskIds, setSelectedTaskIds, hoursApprovalProgress,
     search, setSearch, person, project, account, canApproveTask, canApproveHours,
     canFailTask, canReturnTask,
@@ -127,6 +127,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const [queueTab, setQueueTab] = useState<string>('');
   const [historyTab, setHistoryTab] = useState<'tasks' | 'timesheet'>('tasks');
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [employeeProjectFilter, setEmployeeProjectFilter] = useState<'all' | 'tracking' | 'task' | 'hourly'>('all');
+  const [adminProjectFilter, setAdminProjectFilter] = useState<'all' | 'needs_review' | 'direct' | 'leads'>('all');
 
   const todayManila = day(now);
   const currentWeek = weekStart(todayManila);
@@ -315,6 +317,172 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const overdueCount = data.claim_counts?.overdue ?? attentionClaims.filter(c => c.overdue === 1).length;
   const activeContributors = useMemo(() => new Set(tasks.map(t => t.user_id)).size, [tasks]);
 
+  const userPhotoMap = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const u of users) map.set(String(u.id), (u.photo as string | null | undefined) ?? null);
+    return map;
+  }, [users]);
+  const userPhoto = (id: string) => userPhotoMap.get(String(id)) ?? null;
+
+  type ProjectStats = {
+    totalTasks: number;
+    approvedTasks: number;
+    pendingTasks: number;
+    returnedTasks: number;
+    loggedSeconds: number;
+    overdueClaims: number;
+    pendingReviews: number;
+    assignedMembers: Row[];
+    projectAccounts: Row[];
+  };
+
+  const projectStatsMap = useMemo(() => {
+    const map = new Map<string, ProjectStats>();
+    const ensure = (pid: string): ProjectStats => {
+      let stats = map.get(pid);
+      if (!stats) {
+        stats = {
+          totalTasks: 0,
+          approvedTasks: 0,
+          pendingTasks: 0,
+          returnedTasks: 0,
+          loggedSeconds: 0,
+          overdueClaims: 0,
+          pendingReviews: 0,
+          assignedMembers: [],
+          projectAccounts: [],
+        };
+        map.set(pid, stats);
+      }
+      return stats;
+    };
+
+    const userById = new Map<string, Row>();
+    for (const u of users) {
+      if (!u.deleted_at) userById.set(String(u.id), u);
+    }
+    for (const a of (data.assignments ?? []) as Row[]) {
+      const member = userById.get(String(a.user_id));
+      if (!member) continue;
+      const stats = ensure(String(a.project_id));
+      if (!stats.assignedMembers.some(m => m.id === member.id)) {
+        stats.assignedMembers.push(member);
+      }
+    }
+    for (const acc of myAccounts) {
+      ensure(String(acc.project_id)).projectAccounts.push(acc);
+    }
+    for (const c of pool) {
+      if (c.status === 'CLAIMED' && c.overdue === 1) {
+        ensure(String(c.project_id)).overdueClaims += 1;
+      }
+    }
+
+    for (const t of rawTasks) {
+      if (t.deleted_at || t.status === 'FAILED') continue;
+      if (!isAdmin && t.user_id !== user.id) continue;
+      if (isAdmin && filters.employee && t.user_id !== filters.employee) continue;
+      if (filters.from && t.date < filters.from) continue;
+      if (filters.to && t.date > filters.to) continue;
+      const stats = ensure(String(t.project_id));
+      stats.totalTasks += 1;
+      if (t.status === 'APPROVED') stats.approvedTasks += 1;
+      else if (t.status === 'PENDING') stats.pendingTasks += 1;
+      else if (t.status === 'RETURNED') stats.returnedTasks += 1;
+      if (isAdmin) {
+        if (canApproveTask(t) && t.status === 'PENDING') stats.pendingReviews += 1;
+        if (canApproveHours(t) && t.hours_status === 'PENDING') stats.pendingReviews += 1;
+      }
+    }
+
+    const allTimes = ((data.times ?? []) as Row[]).filter(tm => {
+      if (!isAdmin && tm.user_id !== user.id) return false;
+      if (isAdmin && filters.employee && tm.user_id !== filters.employee) return false;
+      return true;
+    });
+    for (const tm of allTimes) {
+      const stats = ensure(String(tm.project_id));
+      for (const slice of splitDays(tm.start_ms, tm.end_ms ?? now)) {
+        if (filters.from && slice.date < filters.from) continue;
+        if (filters.to && slice.date > filters.to) continue;
+        stats.loggedSeconds += slice.seconds;
+      }
+    }
+
+    return map;
+  }, [rawTasks, data.times, data.assignments, myAccounts, pool, users, isAdmin, user.id, filters.employee, filters.from, filters.to, now, canApproveTask, canApproveHours]);
+
+  const missingPayoutCount = useMemo(() => {
+    if (!isAdmin) return 0;
+    const statusMap = (data.payout_status_by_user ?? {}) as Record<string, { complete?: boolean }>;
+    const readyPeople = (selectedPay.people ?? []) as Row[];
+    if (readyPeople.length > 0) {
+      const uniqueIds = new Set(readyPeople.map(p => String(p.user_id ?? p.id)));
+      let missing = 0;
+      for (const uid of uniqueIds) {
+        if (statusMap[uid] && statusMap[uid].complete === false) missing += 1;
+      }
+      return missing;
+    }
+    return activeMembers.filter(u => u.role === 'EMPLOYEE' && statusMap[String(u.id)]?.complete === false).length;
+  }, [isAdmin, data.payout_status_by_user, selectedPay.people, activeMembers]);
+
+  const employeeProjects = useMemo(() => {
+    if (employeeProjectFilter === 'tracking') return allowedProjects.filter(p => active?.project_id === p.id);
+    if (employeeProjectFilter === 'task') return allowedProjects.filter(p => p.pay_basis === 'TASK');
+    if (employeeProjectFilter === 'hourly') return allowedProjects.filter(p => (p.pay_basis ?? 'WORKING_HOUR') !== 'TASK');
+    return allowedProjects;
+  }, [allowedProjects, employeeProjectFilter, active]);
+
+  const adminProjects = useMemo(() => {
+    if (adminProjectFilter === 'needs_review') {
+      return activeProjects.filter(p => {
+        const s = projectStatsMap.get(String(p.id));
+        return (s?.pendingReviews ?? 0) > 0 || (s?.overdueClaims ?? 0) > 0;
+      });
+    }
+    if (adminProjectFilter === 'direct') return activeProjects.filter(p => !p.is_leads_linked);
+    if (adminProjectFilter === 'leads') return activeProjects.filter(p => !!p.is_leads_linked);
+    return activeProjects;
+  }, [activeProjects, adminProjectFilter, projectStatsMap]);
+
+  const adminNeedsReviewCount = useMemo(
+    () => activeProjects.filter(p => {
+      const s = projectStatsMap.get(String(p.id));
+      return (s?.pendingReviews ?? 0) > 0 || (s?.overdueClaims ?? 0) > 0;
+    }).length,
+    [activeProjects, projectStatsMap]
+  );
+  const adminDirectCount = useMemo(() => activeProjects.filter(p => !p.is_leads_linked).length, [activeProjects]);
+  const adminLeadsCount = useMemo(() => activeProjects.filter(p => !!p.is_leads_linked).length, [activeProjects]);
+
+  const employeeTrackingCount = useMemo(
+    () => allowedProjects.filter(p => active?.project_id === p.id).length,
+    [allowedProjects, active]
+  );
+  const employeeTaskCount = useMemo(
+    () => allowedProjects.filter(p => p.pay_basis === 'TASK').length,
+    [allowedProjects]
+  );
+  const employeeHourlyCount = useMemo(
+    () => allowedProjects.filter(p => (p.pay_basis ?? 'WORKING_HOUR') !== 'TASK').length,
+    [allowedProjects]
+  );
+
+  const emptyProjectStats: ProjectStats = {
+    totalTasks: 0,
+    approvedTasks: 0,
+    pendingTasks: 0,
+    returnedTasks: 0,
+    loggedSeconds: 0,
+    overdueClaims: 0,
+    pendingReviews: 0,
+    assignedMembers: [],
+    projectAccounts: [],
+  };
+
+  const scopedProjectName = filters.project ? (project(filters.project)?.name ?? 'Selected project') : '';
+
   async function quickClaim(item: Row) {
     if (busy || claimingId) return;
     setClaimingId(item.id);
@@ -346,6 +514,615 @@ export default function OverviewBento(props: OverviewBentoProps) {
       setClaimingId(null);
     }
   }
+
+  const summaryStrip = (
+    <section className="overview-summary" aria-label="Workspace summary">
+      <div className="overview-summary__dist">
+        <div className="dist-header">
+          <span className="dist-title">
+            {isAdmin ? 'Team task distribution' : 'Task distribution'}
+          </span>
+          <span className="dist-period">{periodCaption}</span>
+        </div>
+        <div className="dist-bar" role="img" aria-label={`Task breakdown across ${distribution.total} entries`}>
+          {distribution.total > 0 ? (
+            distribution.segments.map(seg =>
+              seg.count > 0 ? (
+                <button
+                  key={seg.key}
+                  type="button"
+                  className={'dist-segment tone-' + seg.tone + (filters.status === seg.key ? ' is-active' : '')}
+                  style={{ width: `${(seg.count / distribution.total) * 100}%` }}
+                  title={`${seg.label}: ${seg.count} (${Math.round((seg.count / distribution.total) * 100)}%) — click to filter`}
+                  onClick={() => setFilters(prev => ({ ...prev, status: prev.status === seg.key ? '' : seg.key }))}
+                />
+              ) : null
+            )
+          ) : (
+            <div className="dist-segment tone-empty" style={{ width: '100%' }} />
+          )}
+        </div>
+        <div className="dist-legend">
+          {distribution.segments.map(seg => (
+            <button
+              key={seg.key}
+              type="button"
+              className={'dist-legend-item' + (filters.status === seg.key ? ' is-selected' : '')}
+              onClick={() => setFilters(prev => ({ ...prev, status: prev.status === seg.key ? '' : seg.key }))}
+            >
+              <i className={'tone-' + seg.tone} />
+              <span>{seg.label}</span>
+              <b className="tabular">{seg.count}</b>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="overview-summary__totals">
+        {isAdmin ? (
+          <>
+            <div className="summary-kpi">
+              <strong className="tabular">{tasks.length}</strong>
+              <span>Team tasks</span>
+            </div>
+            <div className="summary-kpi">
+              <strong className={'tabular' + (adminTotalPending > 0 ? ' text-warning' : '')}>
+                {adminTotalPending}
+              </strong>
+              <span>Pending reviews</span>
+            </div>
+            <div className="summary-kpi">
+              <strong className={'tabular' + (overdueCount > 0 ? ' text-danger' : '')}>
+                {overdueCount > 0 ? overdueCount : activeMembers.length}
+              </strong>
+              <span>{overdueCount > 0 ? 'Overdue claims' : 'Active team'}</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="summary-kpi">
+              <strong className="tabular">{tasks.length}</strong>
+              <span>Tasks logged</span>
+            </div>
+            <div className="summary-kpi">
+              <strong className="tabular">
+                {tasks.filter(t => !t.paid_invoice_id && t.status === 'PENDING').length}
+              </strong>
+              <span>Awaiting review</span>
+            </div>
+            <div className="summary-kpi">
+              <strong className="tabular">{myClaims.length}</strong>
+              <span>Active claims</span>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+
+  const hoursCard = (
+    <article className="bento-card bento-hours">
+      <div className="bento-card__head">
+        <div>
+          <span className="bento-eyebrow">{taskProgressView ? 'APPROVED TASKS' : isAdmin ? 'TEAM WORKING HOURS' : 'WEEKLY ACTIVITY'}</span>
+          <div className="bento-kpi-value tabular">
+            {taskProgressView ? approvedPerTask.length.toLocaleString() : hours(totalSeconds)}
+            <span>{taskProgressView ? 'tasks' : 'hrs'}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="icon-button bento-corner-link"
+          title={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
+          aria-label={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
+          onClick={() => go(taskProgressView ? 'Task log' : 'Timesheets')}
+        >
+          <ArrowUpRight size={17} />
+        </button>
+      </div>
+
+      <div className="hours-chart" aria-label={'Monday to Sunday · '+chartUnits+' · Asia/Manila'}>
+        <div className="hours-guides" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
+        <div className="hours-bars">
+          {dailyBars.days.map(d => {
+            const pct = d.value > 0 ? Math.max(8, Math.round((d.value / dailyBars.maxValue) * 100)) : 4;
+            return (
+              <div key={d.date} className={'hours-col' + (d.isToday ? ' is-today' : '')}>
+                <div className="hours-col__track" title={`${d.label} (${shortDate(d.date)}): ${chartValue(d.value)} ${chartUnits}`}>
+                  <span
+                    className={'hours-col__bar' + (d.value === 0 ? ' is-zero' : '')}
+                    style={{ height: `${pct}%` }}
+                  />
+                </div>
+                <span className="hours-col__day">{d.label}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="bento-card__foot">
+        <span className="tabular">
+          {chartWeek === currentWeek ? 'This week' : 'Week of '+shortDate(chartWeek)} · <b>{chartValue(dailyBars.weekTotal)} {chartUnits}</b>
+        </span>
+        <span>
+          {isAdmin
+            ? `${activeContributors} active ${activeContributors === 1 ? 'contributor' : 'contributors'}`
+            : 'Mon–Sun · Manila'}
+        </span>
+      </div>
+    </article>
+  );
+
+  const earningsCard = (
+    <article className="bento-card bento-earnings">
+      <div className="bento-card__head">
+        <span className="bento-eyebrow">{isAdmin ? 'PAYABLE TEAM PAYROLL' : 'APPROVED EARNINGS'}</span>
+        <button
+          type="button"
+          className="icon-button bento-corner-link"
+          title="Open Payroll"
+          aria-label="Open Payroll"
+          onClick={() => go('Payroll')}
+        >
+          <ArrowUpRight size={17} />
+        </button>
+      </div>
+
+      <div className="bento-earnings__center">
+        <div className="bento-earnings__amount tabular">
+          {isAdmin ? money(selectedPay.total_cents / 100) : money(employeeApprovedCents / 100)}
+        </div>
+        <div className="bento-earnings__period">{periodCaption}</div>
+        <p className="bento-earnings__caption">
+          {isAdmin
+            ? `${selectedPay.task_count} approved tasks · ${selectedPay.people.length} ${selectedPay.people.length === 1 ? 'employee' : 'employees'} ready`
+            : employeeUnpaidApprovedCents > 0
+              ? `${money(employeeUnpaidApprovedCents / 100)} unpaid approved · ${money(employeeEstimatedCents / 100)} est.`
+              : employeeEstimatedCents > employeeApprovedCents
+                ? `${money(employeeEstimatedCents / 100)} estimated (incl. pending)`
+                : 'Approved work in selected period'}
+        </p>
+      </div>
+
+      <div className="bento-earnings__links">
+        <button type="button" className="text-button" onClick={() => go('Payroll')}>
+          <Wallet size={14} />
+          {isAdmin ? 'Review & pay' : 'View payroll & invoices'}
+          <ArrowRight size={14} />
+        </button>
+        {isAdmin && (
+          <button type="button" className="text-button" onClick={() => go('Company profit')}>
+            Company profit
+            <ArrowUpRight size={14} />
+          </button>
+        )}
+      </div>
+    </article>
+  );
+
+  const queueCard = (
+    <article className="bento-card bento-queue" id={isAdmin ? 'pending-reviews-card' : 'work-queue-card'}>
+      <div className="bento-queue__head">
+        <div>
+          <h2>{isAdmin ? 'Pending Reviews' : 'Work Queue'}</h2>
+          <p className="bento-queue__sub">
+            {isAdmin
+              ? 'Approve tasks, hours, timesheets, or claim requests.'
+              : 'Claimed assignments, open pool tasks, and returned fixes.'}
+          </p>
+        </div>
+        <span className={'queue-count tabular' + (isAdmin && adminTotalPending > 0 ? ' is-warning' : '')}>
+          {isAdmin ? adminTotalPending : employeeQueueTotal}
+        </span>
+      </div>
+
+      {isAdmin ? (
+        <div className="queue-tabs" role="tablist" aria-label="Pending review categories">
+          {[
+            ['tasks', 'Tasks', pendingReviewTasks.length],
+            ['hours', 'Hours', pendingReviewHours.length],
+            ['sheets', 'Sheets', submittedSheets.length],
+            ['claims', 'Claims', attentionClaims.length],
+          ].map(([key, label, count]) => (
+            <button
+              key={String(key)}
+              type="button"
+              role="tab"
+              aria-selected={activeAdminTab === key}
+              className={activeAdminTab === key ? 'selected' : ''}
+              onClick={() => setQueueTab(String(key))}
+            >
+              {label}
+              <b className="tabular">{count}</b>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="queue-tabs" role="tablist" aria-label="Work queue categories">
+          {[
+            ['claimed', 'Claimed', myClaims.length],
+            ['available', 'Available', availableClaims.length],
+            ['returned', 'Returned', returnedTasks.length],
+          ].map(([key, label, count]) => (
+            <button
+              key={String(key)}
+              type="button"
+              role="tab"
+              aria-selected={activeEmployeeTab === key}
+              className={activeEmployeeTab === key ? 'selected' : ''}
+              onClick={() => setQueueTab(String(key))}
+            >
+              {label}
+              <b className="tabular">{count}</b>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="queue-list">
+        {isAdmin ? (
+          <>
+            {activeAdminTab === 'tasks' &&
+              (pendingReviewTasks.length ? (
+                pendingReviewTasks.slice(0, 12).map(t => (
+                  <div key={t.id} className="queue-item">
+                    <div className="queue-item__head">
+                      <AvatarCircle size="sm" name={person(t.user_id)} photo={userPhoto(t.user_id)} />
+                      <div className="queue-item__main">
+                        <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
+                          {t.video_id}
+                        </button>
+                        <span className="queue-item__meta">
+                          {project(t.project_id)?.name.split(' – ')[0]} · {person(t.user_id)} · {shortDate(t.date)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status={t.status} />
+                      <div className="queue-item__actions">
+                        <button type="button" className="button row-action" disabled={busy} onClick={() => open('task', t)}>
+                          Review
+                        </button>
+                        <button
+                          type="button"
+                          className="button row-action task-delete-action"
+                          disabled={busy || !canFailTask(t)}
+                          title={mutationReason(t, false)}
+                          onClick={() => confirmTaskBulkAction('fail', [t])}
+                        >
+                          Fail
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary row-action"
+                          disabled={busy}
+                          onClick={() => approveTasks([t])}
+                        >
+                          <Check size={13} />
+                          Approve
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <CheckCheck size={20} />
+                  <p>All tasks in this period are reviewed.</p>
+                </div>
+              ))}
+
+            {activeAdminTab === 'hours' &&
+              (pendingReviewHours.length ? (
+                pendingReviewHours.slice(0, 12).map(t => (
+                  <div key={t.id} className="queue-item">
+                    <div className="queue-item__head">
+                      <AvatarCircle size="sm" name={person(t.user_id)} photo={userPhoto(t.user_id)} />
+                      <div className="queue-item__main">
+                        <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
+                          {t.video_id}
+                        </button>
+                        <span className="queue-item__meta">
+                          {person(t.user_id)} · <strong className="tabular">{duration(t.spent_seconds)}</strong> logged · {shortDate(t.date)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status={t.hours_status ?? 'PENDING'} />
+                      <div className="queue-item__actions">
+                        <button
+                          type="button"
+                          className="button primary row-action"
+                          disabled={busy}
+                          onClick={() =>
+                            act('task-hours', { task_id: t.id, signature: t.hours_signature, action: 'approve' }, false)
+                          }
+                        >
+                          <Check size={13} />
+                          Approve hrs
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <Clock3 size={20} />
+                  <p>No pending working hours to approve.</p>
+                </div>
+              ))}
+
+            {activeAdminTab === 'sheets' &&
+              (submittedSheets.length ? (
+                submittedSheets.map((s: Row) => (
+                  <div key={s.id} className="queue-item">
+                    <div className="queue-item__head">
+                      <AvatarCircle size="sm" name={person(s.user_id)} photo={userPhoto(s.user_id)} />
+                      <div className="queue-item__main">
+                        <span className="queue-item__title">{person(s.user_id)}</span>
+                        <span className="queue-item__meta">Week of {shortDate(s.week_start)}</span>
+                      </div>
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status={s.status} />
+                      <button
+                        type="button"
+                        className="button primary row-action"
+                        onClick={() => {
+                          setTimeUser(s.user_id);
+                          setWeek(s.week_start);
+                          go('Timesheets');
+                        }}
+                      >
+                        Review
+                        <ArrowRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <CalendarDays size={20} />
+                  <p>No submitted timesheets awaiting review.</p>
+                </div>
+              ))}
+
+            {activeAdminTab === 'claims' &&
+              (attentionClaims.length ? (
+                attentionClaims.map(c => (
+                  <div key={c.id} className="queue-item">
+                    <div className="queue-item__head">
+                      <AvatarCircle size="sm" name={person(c.claimed_by)} photo={userPhoto(c.claimed_by)} />
+                      <div className="queue-item__main">
+                        <span className="queue-item__title">{c.video_id}</span>
+                        <span className="queue-item__meta">
+                          {person(c.claimed_by)} · {project(c.project_id)?.name.split(' – ')[0]}
+                        </span>
+                        {c.deadline_at != null && (
+                          <ClaimBadge deadline={c.deadline_at} status={c.status} overdue={c.overdue} now={now} />
+                        )}
+                      </div>
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status={c.overdue ? 'RETURNED' : 'PENDING'} />
+                      <button type="button" className="button row-action" onClick={() => go('Projects')}>
+                        Manage pool
+                        <ArrowRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <ShieldCheck size={20} />
+                  <p>No overdue claims or extension requests.</p>
+                </div>
+              ))}
+          </>
+        ) : (
+          <>
+            {activeEmployeeTab === 'claimed' &&
+              (myClaims.length ? (
+                myClaims.map(c => (
+                  <div key={c.id} className="queue-item">
+                    <div className="queue-item__main">
+                      <span className="queue-item__title">{c.video_id}</span>
+                      <span className="queue-item__meta">
+                        {project(c.project_id)?.name.split(' – ')[0]} · {account(c.account_id)?.name}
+                      </span>
+                      {c.deadline_at != null && (
+                        <ClaimBadge deadline={c.deadline_at} status={c.status} overdue={c.overdue} now={now} />
+                      )}
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status={c.overdue ? 'RETURNED' : 'RUNNING'} />
+                      <div className="queue-item__actions">
+                        <button
+                          type="button"
+                          className="button primary row-action"
+                          disabled={busy || claimingId === c.id || !!c.overdue || (c.deadline_at != null && c.deadline_at <= now)}
+                          onClick={() => void quickCompleteClaim(c)}
+                        >
+                          <Check size={13} />
+                          Submit
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <ListChecks size={20} />
+                  <p>No active claimed tasks right now.</p>
+                  <button type="button" className="button row-action" onClick={() => open('task')}>
+                    <Plus size={14} />
+                    Log a task
+                  </button>
+                </div>
+              ))}
+
+            {activeEmployeeTab === 'available' &&
+              (availableClaims.length ? (
+                availableClaims.slice(0, 10).map(c => {
+                  const limitReached =
+                    myClaims.filter(m => m.project_id === c.project_id).length >=
+                    (project(c.project_id)?.claim_max_active ?? 1);
+                  return (
+                    <div key={c.id} className="queue-item">
+                      <div className="queue-item__main">
+                        <span className="queue-item__title">{c.video_id}</span>
+                        <span className="queue-item__meta">
+                          {project(c.project_id)?.name.split(' – ')[0]} · {account(c.account_id)?.name}
+                          {c.duration_seconds > 0 ? ` · ${duration(c.duration_seconds)}` : ''}
+                        </span>
+                      </div>
+                      <div className="queue-item__foot">
+                        <StatusBadge status="ACTIVE" />
+                        <button
+                          type="button"
+                          className="button primary row-action"
+                          disabled={busy || claimingId === c.id || limitReached}
+                          onClick={() => void quickClaim(c)}
+                        >
+                          <Hand size={13} />
+                          {claimingId === c.id ? 'Claiming…' : limitReached ? 'Limit reached' : 'Claim'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="queue-empty">
+                  <Hand size={20} />
+                  <p>No open tasks in the claim pool.</p>
+                </div>
+              ))}
+
+            {activeEmployeeTab === 'returned' &&
+              (returnedTasks.length ? (
+                returnedTasks.map(t => (
+                  <div key={t.id} className="queue-item">
+                    <div className="queue-item__main">
+                      <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
+                        {t.video_id}
+                      </button>
+                      <span className="queue-item__meta">
+                        {project(t.project_id)?.name.split(' – ')[0]} · {shortDate(t.date)}
+                      </span>
+                      {t.notes && <small className="queue-item__note">{t.notes}</small>}
+                    </div>
+                    <div className="queue-item__foot">
+                      <StatusBadge status="RETURNED" />
+                      <button
+                        type="button"
+                        className="button primary row-action"
+                        disabled={busy || !!mutationReason(t, false)}
+                        onClick={() => open('task', t)}
+                      >
+                        Fix task
+                      </button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="queue-empty">
+                  <CheckCheck size={20} />
+                  <p>No returned tasks needing corrections.</p>
+                </div>
+              ))}
+          </>
+        )}
+      </div>
+
+      <div className="bento-queue__footer">
+        {isAdmin ? (
+          <button type="button" className="text-button" onClick={() => go('Task log')}>
+            Open full Task log
+            <ArrowRight size={14} />
+          </button>
+        ) : (
+          <button type="button" className="text-button" onClick={() => go('Task log')}>
+            Manage task claims &amp; log
+            <ArrowRight size={14} />
+          </button>
+        )}
+      </div>
+    </article>
+  );
+
+  const adminInsightsCard = (
+    <article className="bento-card admin-insights-card">
+      <div className="bento-card__head">
+        <div>
+          <span className="bento-eyebrow">PAYROLL, POOL &amp; EXPORTS</span>
+          <h2>Operations shortcuts</h2>
+        </div>
+        <button type="button" className="text-button" onClick={() => go('Payroll')}>
+          <Wallet size={14} />
+          Review &amp; pay
+          <ArrowRight size={13} />
+        </button>
+      </div>
+
+      <div className="admin-insights-grid">
+        <div className="admin-insights-box">
+          <span className="admin-insights-box__label">Task pool &amp; claims</span>
+          <div className="detail-kv">
+            <span>Available in pool</span>
+            <b className="tabular">{availableClaims.length}</b>
+          </div>
+          <div className="detail-kv">
+            <span>Overdue claims</span>
+            <b className={'tabular' + (overdueCount > 0 ? ' text-danger' : '')}>{overdueCount}</b>
+          </div>
+          <div className="detail-kv">
+            <span>Lifetime auto-releases</span>
+            <b className="tabular">{data.claim_counts?.expired ?? 0}</b>
+          </div>
+          <div className="detail-actions">
+            <button type="button" className="button row-action" onClick={delegateTask}>
+              <Plus size={13} />
+              Delegate
+            </button>
+            <button type="button" className="button row-action" onClick={() => go('Projects')}>
+              Manage pool
+            </button>
+          </div>
+        </div>
+
+        <div className="admin-insights-box">
+          <span className="admin-insights-box__label">Reports &amp; finance</span>
+          <p className="detail-note">
+            Download branded Excel (.xlsx) workbooks or print-ready PDF reports for all workspace data.
+          </p>
+          <div className="detail-actions">
+            <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'xlsx', true)}>
+              <FileSpreadsheet size={13} />
+              Full Excel
+            </button>
+            <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'pdf', true)}>
+              <FileText size={13} />
+              Full PDF
+            </button>
+          </div>
+          <div className="admin-insights-links">
+            <button type="button" className="text-button" onClick={() => open('export')}>
+              Export builder…
+            </button>
+            <button type="button" className="text-button" onClick={() => go('Company profit')}>
+              Company profit
+              <ArrowUpRight size={13} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
 
   return (
     <div className={'overview-bento-root ' + (isAdmin ? 'role-admin' : 'role-employee')}>
@@ -458,90 +1235,6 @@ export default function OverviewBento(props: OverviewBentoProps) {
         </button>
       </div>
 
-      {/* Summary Strip (directly on page background) */}
-      <section className="overview-summary" aria-label="Workspace summary">
-        <div className="overview-summary__dist">
-          <div className="dist-header">
-            <span className="dist-title">
-              {isAdmin ? 'Team task distribution' : 'Task distribution'}
-            </span>
-            <span className="dist-period">{periodCaption}</span>
-          </div>
-          <div className="dist-bar" role="img" aria-label={`Task breakdown across ${distribution.total} entries`}>
-            {distribution.total > 0 ? (
-              distribution.segments.map(seg =>
-                seg.count > 0 ? (
-                  <button
-                    key={seg.key}
-                    type="button"
-                    className={'dist-segment tone-' + seg.tone + (filters.status === seg.key ? ' is-active' : '')}
-                    style={{ width: `${(seg.count / distribution.total) * 100}%` }}
-                    title={`${seg.label}: ${seg.count} (${Math.round((seg.count / distribution.total) * 100)}%) — click to filter`}
-                    onClick={() => setFilters(prev => ({ ...prev, status: prev.status === seg.key ? '' : seg.key }))}
-                  />
-                ) : null
-              )
-            ) : (
-              <div className="dist-segment tone-empty" style={{ width: '100%' }} />
-            )}
-          </div>
-          <div className="dist-legend">
-            {distribution.segments.map(seg => (
-              <button
-                key={seg.key}
-                type="button"
-                className={'dist-legend-item' + (filters.status === seg.key ? ' is-selected' : '')}
-                onClick={() => setFilters(prev => ({ ...prev, status: prev.status === seg.key ? '' : seg.key }))}
-              >
-                <i className={'tone-' + seg.tone} />
-                <span>{seg.label}</span>
-                <b className="tabular">{seg.count}</b>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overview-summary__totals">
-          {isAdmin ? (
-            <>
-              <div className="summary-kpi">
-                <strong className="tabular">{tasks.length}</strong>
-                <span>Team tasks</span>
-              </div>
-              <div className="summary-kpi">
-                <strong className={'tabular' + (adminTotalPending > 0 ? ' text-warning' : '')}>
-                  {adminTotalPending}
-                </strong>
-                <span>Pending reviews</span>
-              </div>
-              <div className="summary-kpi">
-                <strong className={'tabular' + (overdueCount > 0 ? ' text-danger' : '')}>
-                  {overdueCount > 0 ? overdueCount : activeMembers.length}
-                </strong>
-                <span>{overdueCount > 0 ? 'Overdue claims' : 'Active team'}</span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="summary-kpi">
-                <strong className="tabular">{tasks.length}</strong>
-                <span>Tasks logged</span>
-              </div>
-              <div className="summary-kpi">
-                <strong className="tabular">
-                  {tasks.filter(t => !t.paid_invoice_id && t.status === 'PENDING').length}
-                </strong>
-                <span>Awaiting review</span>
-              </div>
-              <div className="summary-kpi">
-                <strong className="tabular">{myClaims.length}</strong>
-                <span>Active claims</span>
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-
       {/* Non-blocking Profile Incomplete notice for employees */}
       {!isAdmin && data.profile_completion && !data.profile_completion.complete && (
         <div className="dashboard-profile-notice" role="status">
@@ -564,744 +1257,496 @@ export default function OverviewBento(props: OverviewBentoProps) {
         </div>
       )}
 
-      {/* 4-Column Bento Grid */}
-      <div className="bento-grid">
-        {/* Column 1, Top — Profile (Employee) / Operations Command (Admin) */}
-        <article className={'bento-card bento-profile ' + (isAdmin ? 'is-admin' : 'is-employee')}>
-          <div className="bento-profile__top">
-            <AvatarCircle name={user.name} photo={user.photo} size="lg" />
-            <span className={'role-pill ' + (isAdmin ? 'is-admin' : 'is-employee')}>
-              {isAdmin ? <ShieldCheck size={13} /> : <Check size={13} />}
-              {data.super_admin ? 'Super admin' : isAdmin ? 'Admin Console' : 'Annotator'}
-            </span>
-          </div>
-
-          {isAdmin ? (
-            <div className="bento-profile__metrics">
-              <button type="button" className="mini-metric" onClick={() => setQueueTab('tasks')}>
-                <b className="tabular">{pendingReviewTasks.length}</b>
-                <span>Tasks</span>
-              </button>
-              <button type="button" className="mini-metric" onClick={() => setQueueTab('hours')}>
-                <b className="tabular">{pendingReviewHours.length}</b>
-                <span>Hours</span>
-              </button>
-              <button type="button" className="mini-metric" onClick={() => setQueueTab('sheets')}>
-                <b className="tabular">{submittedSheets.length}</b>
-                <span>Sheets</span>
-              </button>
-              <button type="button" className="mini-metric" onClick={() => setQueueTab('claims')}>
-                <b className={'tabular' + (attentionClaims.length ? ' text-warning' : '')}>{attentionClaims.length}</b>
-                <span>Claims</span>
-              </button>
-            </div>
-          ) : (
-            <div className="bento-profile__timer">
-              <div className="bento-profile__timer-meta">
-                <span className={'online-dot' + (active ? '' : ' is-idle')} />
-                <span>
-                  {active
-                    ? `Tracking · ${project(active.project_id)?.name.split(' – ')[0] ?? 'Project'}`
-                    : `${allowedProjects.length} assigned ${allowedProjects.length === 1 ? 'project' : 'projects'}`}
-                </span>
-              </div>
-              {active ? (
-                <div className="bento-profile__timer-row">
-                  <strong className="tabular">{duration((now - active.start_ms) / 1000)}</strong>
+      {!isAdmin ? (
+        <>
+          {/* Employee Spotlight: My Assigned Projects (above the fold) */}
+          <section className="overview-projects-section is-employee" aria-label="My Assigned Projects">
+            <div className="overview-projects-head">
+              <div className="overview-projects-head__title">
+                <h2>
+                  My Assigned Projects
+                  <span className="count-pill tabular">{allowedProjects.length} Active</span>
+                </h2>
+                {filters.project && (
                   <button
                     type="button"
-                    className="button primary"
-                    disabled={busy}
-                    onClick={() => act('timer', { action: 'stop' }, false)}
+                    className="overview-scope-chip"
+                    onClick={() => setFilters(prev => ({ ...prev, project: '', account: '' }))}
+                    title="Clear project filter"
                   >
-                    <Square size={12} />
-                    Stop
+                    Scoped: {scopedProjectName.split(' – ')[0]}
+                    <X size={13} aria-hidden="true" />
                   </button>
-                </div>
-              ) : (
-                <div className="bento-profile__timer-row">
+                )}
+              </div>
+
+              <div className="overview-project-filters" role="tablist" aria-label="Filter assigned projects">
+                {([
+                  ['all', `All Assigned`, allowedProjects.length],
+                  ['tracking', 'Tracking Live', employeeTrackingCount],
+                  ['task', 'Task-Based', employeeTaskCount],
+                  ['hourly', 'Hourly', employeeHourlyCount],
+                ] as const).map(([key, label, count]) => (
                   <button
+                    key={key}
                     type="button"
-                    className="button"
-                    disabled={busy || !timerProjects.length}
-                    title={timerProjects.length ? 'Start a focus timer' : 'Time tracking is disabled in project settings'}
-                    onClick={() => open('timer')}
+                    role="tab"
+                    aria-selected={employeeProjectFilter === key}
+                    className={'overview-filter-chip' + (employeeProjectFilter === key ? ' is-active' : '')}
+                    onClick={() => setEmployeeProjectFilter(key)}
                   >
-                    <Play size={13} />
-                    Start timer
+                    {label}
+                    <span className="tabular">{count}</span>
                   </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="bento-profile__identity">
-            <h2>{user.name}</h2>
-            <p>{isAdmin ? `${data.super_admin ? 'Super administrator' : 'Workspace administrator'} · ${activeMembers.length} active members` : user.email}</p>
-          </div>
-        </article>
-
-        {/* Column 2, Top — Project activity */}
-        <article className="bento-card bento-hours">
-          <div className="bento-card__head">
-            <div>
-              <span className="bento-eyebrow">{taskProgressView ? 'APPROVED TASKS' : isAdmin ? 'TEAM WORKING HOURS' : 'LOGGED HOURS'}</span>
-              <div className="bento-kpi-value tabular">
-                {taskProgressView ? approvedPerTask.length.toLocaleString() : hours(totalSeconds)}
-                <span>{taskProgressView ? 'tasks' : 'hrs'}</span>
+                ))}
               </div>
             </div>
-            <button
-              type="button"
-              className="icon-button bento-corner-link"
-              title={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
-              aria-label={taskProgressView ? 'Open Task log' : 'Open Timesheets'}
-              onClick={() => go(taskProgressView ? 'Task log' : 'Timesheets')}
-            >
-              <ArrowUpRight size={17} />
-            </button>
-          </div>
 
-          <div className="hours-chart" aria-label={'Monday to Sunday · '+chartUnits+' · Asia/Manila'}>
-            <div className="hours-guides" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-            <div className="hours-bars">
-              {dailyBars.days.map(d => {
-                const pct = d.value > 0 ? Math.max(8, Math.round((d.value / dailyBars.maxValue) * 100)) : 4;
-                return (
-                  <div key={d.date} className={'hours-col' + (d.isToday ? ' is-today' : '')}>
-                    <div className="hours-col__track" title={`${d.label} (${shortDate(d.date)}): ${chartValue(d.value)} ${chartUnits}`}>
-                      <span
-                        className={'hours-col__bar' + (d.value === 0 ? ' is-zero' : '')}
-                        style={{ height: `${pct}%` }}
-                      />
-                    </div>
-                    <span className="hours-col__day">{d.label[0]}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+            {employeeProjects.length > 0 ? (
+              <div className="overview-projects-grid is-employee">
+                {employeeProjects.map(p => {
+                  const stats = projectStatsMap.get(String(p.id)) ?? emptyProjectStats;
+                  const basis = (p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES;
+                  const isTaskBasis = basis === 'TASK';
+                  const isTracking = active?.project_id === p.id;
+                  const isScoped = filters.project === p.id;
+                  const rateLabel = isTaskBasis
+                    ? `${money(p.rate_cents / 100)} / task`
+                    : `${money(p.rate_cents / 100)} / hr`;
+                  const progressPct = isTaskBasis
+                    ? stats.totalTasks > 0
+                      ? Math.min(100, Math.round((stats.approvedTasks / stats.totalTasks) * 100))
+                      : 0
+                    : p.hourly_target > 0
+                      ? Math.min(100, Math.round((stats.loggedSeconds / 3600 / p.hourly_target) * 100))
+                      : stats.totalTasks > 0
+                        ? Math.min(100, Math.round((stats.approvedTasks / stats.totalTasks) * 100))
+                        : 0;
+                  const canTimer = !isTaskBasis && timerProjects.some(tp => tp.id === p.id);
 
-          <div className="bento-card__foot">
-            <span className="tabular">
-              {chartWeek === currentWeek ? 'This week' : 'Week of '+shortDate(chartWeek)} · <b>{chartValue(dailyBars.weekTotal)} {chartUnits}</b>
-            </span>
-            <span>
-              {isAdmin
-                ? `${activeContributors} active ${activeContributors === 1 ? 'contributor' : 'contributors'}`
-                : 'Mon–Sun · Manila'}
-            </span>
-          </div>
-        </article>
-
-        {/* Column 3, Top — Earnings (Employee) / Payable Team Payroll (Admin) */}
-        <article className="bento-card bento-earnings">
-          <div className="bento-card__head">
-            <span className="bento-eyebrow">{isAdmin ? 'PAYABLE TEAM PAYROLL' : 'APPROVED EARNINGS'}</span>
-            <button
-              type="button"
-              className="icon-button bento-corner-link"
-              title="Open Payroll"
-              aria-label="Open Payroll"
-              onClick={() => go('Payroll')}
-            >
-              <ArrowUpRight size={17} />
-            </button>
-          </div>
-
-          <div className="bento-earnings__center">
-            <div className="bento-earnings__amount tabular">
-              {isAdmin ? money(selectedPay.total_cents / 100) : money(employeeApprovedCents / 100)}
-            </div>
-            <div className="bento-earnings__period">{periodCaption}</div>
-            <p className="bento-earnings__caption">
-              {isAdmin
-                ? `${selectedPay.task_count} approved tasks · ${selectedPay.people.length} ${selectedPay.people.length === 1 ? 'employee' : 'employees'} ready`
-                : employeeUnpaidApprovedCents > 0
-                  ? `${money(employeeUnpaidApprovedCents / 100)} unpaid approved · ${money(employeeEstimatedCents / 100)} est.`
-                  : employeeEstimatedCents > employeeApprovedCents
-                    ? `${money(employeeEstimatedCents / 100)} estimated (incl. pending)`
-                    : 'Approved work in selected period'}
-            </p>
-          </div>
-
-          <div className="bento-earnings__links">
-            <button type="button" className="text-button" onClick={() => go('Payroll')}>
-              <Wallet size={14} />
-              {isAdmin ? 'Review & pay' : 'View payroll & invoices'}
-              <ArrowRight size={14} />
-            </button>
-            {isAdmin && (
-              <button type="button" className="text-button" onClick={() => go('Company profit')}>
-                Company profit
-                <ArrowUpRight size={14} />
-              </button>
-            )}
-          </div>
-        </article>
-
-        {/* Column 4, Both Rows — Work Queue (Employee) / Pending Reviews (Admin) */}
-        <article className="bento-card bento-queue">
-          <div className="bento-queue__head">
-            <div>
-              <h2>{isAdmin ? 'Pending reviews' : 'Work queue'}</h2>
-              <p className="bento-queue__sub">
-                {isAdmin
-                  ? 'Approve tasks, hours, timesheets, or claim requests.'
-                  : 'Claimed assignments, open pool tasks, and returned fixes.'}
-              </p>
-            </div>
-            <span className="queue-count tabular">
-              {isAdmin ? adminTotalPending : employeeQueueTotal}
-            </span>
-          </div>
-
-          {isAdmin ? (
-            <div className="queue-tabs" role="tablist" aria-label="Pending review categories">
-              {[
-                ['tasks', 'Tasks', pendingReviewTasks.length],
-                ['hours', 'Hours', pendingReviewHours.length],
-                ['sheets', 'Sheets', submittedSheets.length],
-                ['claims', 'Claims', attentionClaims.length],
-              ].map(([key, label, count]) => (
-                <button
-                  key={String(key)}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeAdminTab === key}
-                  className={activeAdminTab === key ? 'selected' : ''}
-                  onClick={() => setQueueTab(String(key))}
-                >
-                  {label}
-                  <b className="tabular">{count}</b>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="queue-tabs" role="tablist" aria-label="Work queue categories">
-              {[
-                ['claimed', 'Claimed', myClaims.length],
-                ['available', 'Available', availableClaims.length],
-                ['returned', 'Returned', returnedTasks.length],
-              ].map(([key, label, count]) => (
-                <button
-                  key={String(key)}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeEmployeeTab === key}
-                  className={activeEmployeeTab === key ? 'selected' : ''}
-                  onClick={() => setQueueTab(String(key))}
-                >
-                  {label}
-                  <b className="tabular">{count}</b>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="queue-list">
-            {isAdmin ? (
-              <>
-                {activeAdminTab === 'tasks' &&
-                  (pendingReviewTasks.length ? (
-                    pendingReviewTasks.slice(0, 12).map(t => (
-                      <div key={t.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
-                            {t.video_id}
-                          </button>
-                          <span className="queue-item__meta">
-                            {project(t.project_id)?.name.split(' – ')[0]} · {person(t.user_id)} · {shortDate(t.date)}
-                          </span>
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status={t.status} />
-                          <div className="queue-item__actions">
-                            <button type="button" className="button row-action" disabled={busy} onClick={() => open('task', t)}>
-                              Review
-                            </button>
-                            <button
-                              type="button"
-                              className="button row-action task-delete-action"
-                              disabled={busy || !canFailTask(t)}
-                              title={mutationReason(t, false)}
-                              onClick={() => confirmTaskBulkAction('fail', [t])}
-                            >
-                              Fail
-                            </button>
-                            <button
-                              type="button"
-                              className="button primary row-action"
-                              disabled={busy}
-                              onClick={() => approveTasks([t])}
-                            >
-                              <Check size={13} />
-                              Approve
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <CheckCheck size={20} />
-                      <p>All tasks in this period are reviewed.</p>
-                    </div>
-                  ))}
-
-                {activeAdminTab === 'hours' &&
-                  (pendingReviewHours.length ? (
-                    pendingReviewHours.slice(0, 12).map(t => (
-                      <div key={t.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
-                            {t.video_id}
-                          </button>
-                          <span className="queue-item__meta">
-                            {person(t.user_id)} · <strong className="tabular">{duration(t.spent_seconds)}</strong> logged · {shortDate(t.date)}
-                          </span>
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status={t.hours_status ?? 'PENDING'} />
-                          <div className="queue-item__actions">
-                            <button
-                              type="button"
-                              className="button primary row-action"
-                              disabled={busy}
-                              onClick={() =>
-                                act('task-hours', { task_id: t.id, signature: t.hours_signature, action: 'approve' }, false)
-                              }
-                            >
-                              <Check size={13} />
-                              Approve hrs
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <Clock3 size={20} />
-                      <p>No pending working hours to approve.</p>
-                    </div>
-                  ))}
-
-                {activeAdminTab === 'sheets' &&
-                  (submittedSheets.length ? (
-                    submittedSheets.map((s: Row) => (
-                      <div key={s.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <span className="queue-item__title">{person(s.user_id)}</span>
-                          <span className="queue-item__meta">Week of {shortDate(s.week_start)}</span>
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status={s.status} />
-                          <button
-                            type="button"
-                            className="button primary row-action"
-                            onClick={() => {
-                              setTimeUser(s.user_id);
-                              setWeek(s.week_start);
-                              go('Timesheets');
-                            }}
-                          >
-                            Review
-                            <ArrowRight size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <CalendarDays size={20} />
-                      <p>No submitted timesheets awaiting review.</p>
-                    </div>
-                  ))}
-
-                {activeAdminTab === 'claims' &&
-                  (attentionClaims.length ? (
-                    attentionClaims.map(c => (
-                      <div key={c.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <span className="queue-item__title">{c.video_id}</span>
-                          <span className="queue-item__meta">
-                            {person(c.claimed_by)} · {project(c.project_id)?.name.split(' – ')[0]}
-                          </span>
-                          {c.deadline_at != null && (
-                            <ClaimBadge deadline={c.deadline_at} status={c.status} overdue={c.overdue} now={now} />
-                          )}
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status={c.overdue ? 'RETURNED' : 'PENDING'} />
-                          <button type="button" className="button row-action" onClick={() => go('Projects')}>
-                            Manage pool
-                            <ArrowRight size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <ShieldCheck size={20} />
-                      <p>No overdue claims or extension requests.</p>
-                    </div>
-                  ))}
-              </>
-            ) : (
-              <>
-                {activeEmployeeTab === 'claimed' &&
-                  (myClaims.length ? (
-                    myClaims.map(c => (
-                      <div key={c.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <span className="queue-item__title">{c.video_id}</span>
-                          <span className="queue-item__meta">
-                            {project(c.project_id)?.name.split(' – ')[0]} · {account(c.account_id)?.name}
-                          </span>
-                          {c.deadline_at != null && (
-                            <ClaimBadge deadline={c.deadline_at} status={c.status} overdue={c.overdue} now={now} />
-                          )}
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status={c.overdue ? 'RETURNED' : 'RUNNING'} />
-                          <div className="queue-item__actions">
-                            <button
-                              type="button"
-                              className="button primary row-action"
-                              disabled={busy || claimingId === c.id || !!c.overdue || (c.deadline_at != null && c.deadline_at <= now)}
-                              onClick={() => void quickCompleteClaim(c)}
-                            >
-                              <Check size={13} />
-                              Submit
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <ListChecks size={20} />
-                      <p>No active claimed tasks right now.</p>
-                      <button type="button" className="button row-action" onClick={() => open('task')}>
-                        <Plus size={14} />
-                        Log a task
-                      </button>
-                    </div>
-                  ))}
-
-                {activeEmployeeTab === 'available' &&
-                  (availableClaims.length ? (
-                    availableClaims.slice(0, 10).map(c => {
-                      const limitReached =
-                        myClaims.filter(m => m.project_id === c.project_id).length >=
-                        (project(c.project_id)?.claim_max_active ?? 1);
-                      return (
-                        <div key={c.id} className="queue-item">
-                          <div className="queue-item__main">
-                            <span className="queue-item__title">{c.video_id}</span>
-                            <span className="queue-item__meta">
-                              {project(c.project_id)?.name.split(' – ')[0]} · {account(c.account_id)?.name}
-                              {c.duration_seconds > 0 ? ` · ${duration(c.duration_seconds)}` : ''}
+                  return (
+                    <article
+                      key={p.id}
+                      className={'overview-project-card' + (isScoped ? ' is-scoped' : '') + (isTracking ? ' is-tracking' : '')}
+                    >
+                      <button
+                        type="button"
+                        className="overview-project-card__select"
+                        aria-pressed={isScoped}
+                        onClick={() => setFilters(prev => ({
+                          ...prev,
+                          project: prev.project === p.id ? '' : p.id,
+                          account: prev.project === p.id ? '' : prev.account,
+                        }))}
+                      >
+                        <div className="overview-project-card__top">
+                          <h3 className="overview-project-card__title">{p.name}</h3>
+                          {isTracking && active ? (
+                            <span className="tracking-pill tabular">
+                              <span className="tracking-pill__dot" />
+                              Tracking · {duration((now - active.start_ms) / 1000)}
                             </span>
+                          ) : (
+                            <span className="badge active">
+                              <span />
+                              Active
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="overview-project-card__meta">
+                          <span className="overview-project-card__rate tabular">{rateLabel}</span>
+                          <span className="basis-chip">{PAY_BASES[basis]}</span>
+                        </div>
+
+                        <div className="project-progress-block">
+                          <div className="project-progress-track" aria-hidden="true">
+                            <span
+                              className={'project-progress-fill' + (isTracking ? ' is-tracking' : '')}
+                              style={{ width: `${Math.max(stats.totalTasks > 0 || stats.loggedSeconds > 0 ? 6 : 0, progressPct)}%` }}
+                            />
                           </div>
-                          <div className="queue-item__foot">
-                            <StatusBadge status="ACTIVE" />
+                          <div className="project-progress-caption tabular">
+                            {isTaskBasis ? (
+                              <>
+                                <b>{stats.approvedTasks}</b> approved · <span>{stats.pendingTasks} pending</span>
+                              </>
+                            ) : (
+                              <>
+                                <b>{hours(stats.loggedSeconds)} hrs</b> logged · <span>{stats.approvedTasks} approved</span> · <span>{stats.pendingTasks} pending</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {stats.projectAccounts.length > 0 && (
+                          <div className="project-account-chips">
+                            {stats.projectAccounts.slice(0, 2).map(acc => (
+                              <span key={acc.id} className="project-account-chip">{acc.name}</span>
+                            ))}
+                            {stats.projectAccounts.length > 2 && (
+                              <span className="project-account-chip is-more">+{stats.projectAccounts.length - 2}</span>
+                            )}
+                          </div>
+                        )}
+                      </button>
+
+                      <div className="overview-project-card__actions">
+                        {p.work_enabled === 1 && p.work_url && (
+                          <a
+                            className="button primary row-action"
+                            href={p.work_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            Start working
+                            <ExternalLink size={12} />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          className={'button row-action' + (!(p.work_enabled === 1 && p.work_url) ? ' primary' : '')}
+                          onClick={e => {
+                            e.stopPropagation();
+                            open('task');
+                            setForm(prev => ({ ...prev, project_id: p.id, account_id: '' }));
+                          }}
+                        >
+                          <Plus size={13} />
+                          Log task
+                        </button>
+                        {canTimer && (
+                          isTracking ? (
                             <button
                               type="button"
-                              className="button primary row-action"
-                              disabled={busy || claimingId === c.id || limitReached}
-                              onClick={() => void quickClaim(c)}
+                              className="button row-action timer-stop-chip"
+                              disabled={busy}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void act('timer', { action: 'stop' }, false);
+                              }}
                             >
-                              <Hand size={13} />
-                              {claimingId === c.id ? 'Claiming…' : limitReached ? 'Limit reached' : 'Claim'}
+                              <Square size={11} />
+                              Stop timer
                             </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="queue-empty">
-                      <Hand size={20} />
-                      <p>No open tasks in the claim pool.</p>
-                    </div>
-                  ))}
-
-                {activeEmployeeTab === 'returned' &&
-                  (returnedTasks.length ? (
-                    returnedTasks.map(t => (
-                      <div key={t.id} className="queue-item">
-                        <div className="queue-item__main">
-                          <button type="button" className="queue-item__title" onClick={() => open('task', t)}>
-                            {t.video_id}
-                          </button>
-                          <span className="queue-item__meta">
-                            {project(t.project_id)?.name.split(' – ')[0]} · {shortDate(t.date)}
-                          </span>
-                          {t.notes && <small className="queue-item__note">{t.notes}</small>}
-                        </div>
-                        <div className="queue-item__foot">
-                          <StatusBadge status="RETURNED" />
-                          <button
-                            type="button"
-                            className="button primary row-action"
-                            disabled={busy || !!mutationReason(t, false)}
-                            onClick={() => open('task', t)}
-                          >
-                            Fix task
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="queue-empty">
-                      <CheckCheck size={20} />
-                      <p>No returned tasks needing corrections.</p>
-                    </div>
-                  ))}
-              </>
-            )}
-          </div>
-
-          <div className="bento-queue__footer">
-            {isAdmin ? (
-              <button type="button" className="text-button" onClick={() => go('Task log')}>
-                Open full Task log
-                <ArrowRight size={14} />
-              </button>
-            ) : (
-              <button type="button" className="text-button" onClick={() => go('Task log')}>
-                Manage task claims &amp; log
-                <ArrowRight size={14} />
-              </button>
-            )}
-          </div>
-        </article>
-
-        {/* Column 1, Bottom — Expandable Details */}
-        <article className="bento-card bento-details">
-          <div className="bento-details__head">
-            <h2>{isAdmin ? 'Workspace details' : 'Assigned work & accounts'}</h2>
-          </div>
-
-          <div className="accordion-list">
-            {isAdmin ? (
-              <>
-                <details className="accordion-row" open>
-                  <summary>
-                    <span>
-                      <FolderKanban size={15} />
-                      Active projects
-                    </span>
-                    <b className="tabular">{activeProjects.length}</b>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    {activeProjects.length ? (
-                      activeProjects.slice(0, 5).map(p => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          className="detail-link-row"
-                          onClick={() => open('project', p)}
-                        >
-                          <div>
-                            <b>{p.name.split(' – ')[0]}</b>
-                            <small>
-                              {money(p.rate_cents / 100)} · {PAY_BASES[(p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES]}
-                            </small>
-                          </div>
-                          <ArrowUpRight size={14} />
-                        </button>
-                      ))
-                    ) : (
-                      <p className="detail-empty">No active projects yet.</p>
-                    )}
-                    <button type="button" className="text-button detail-more" onClick={() => go('Projects')}>
-                      Manage all projects
-                      <ArrowRight size={13} />
-                    </button>
-                  </div>
-                </details>
-
-                <details className="accordion-row">
-                  <summary>
-                    <span>
-                      <Hand size={15} />
-                      Task pool &amp; claims
-                    </span>
-                    <b className="tabular">{pool.filter(p => p.status !== 'COMPLETED' && p.status !== 'CANCELLED').length}</b>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    <div className="detail-kv">
-                      <span>Available in pool</span>
-                      <b className="tabular">{availableClaims.length}</b>
-                    </div>
-                    <div className="detail-kv">
-                      <span>Overdue claims</span>
-                      <b className="tabular">{overdueCount}</b>
-                    </div>
-                    <div className="detail-kv">
-                      <span>Lifetime auto-releases</span>
-                      <b className="tabular">{data.claim_counts?.expired ?? 0}</b>
-                    </div>
-                    <div className="detail-actions">
-                      <button type="button" className="button row-action" onClick={delegateTask}>
-                        <Plus size={13} />
-                        Delegate
-                      </button>
-                      <button type="button" className="button row-action" onClick={() => go('Projects')}>
-                        Manage pool
-                      </button>
-                    </div>
-                  </div>
-                </details>
-
-                <details className="accordion-row">
-                  <summary>
-                    <span>
-                      <FileSpreadsheet size={15} />
-                      Reports &amp; exports
-                    </span>
-                    <b>XLSX · PDF</b>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    <p className="detail-note">
-                      Download branded Excel (.xlsx) workbooks or print-ready PDF reports for all workspace data.
-                    </p>
-                    <div className="detail-actions">
-                      <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'xlsx', true)}>
-                        <FileSpreadsheet size={13} />
-                        Full Excel
-                      </button>
-                      <button type="button" className="button row-action" disabled={downloading} onClick={() => void exportFile('all', 'pdf', true)}>
-                        <FileText size={13} />
-                        Full PDF
-                      </button>
-                      <button type="button" className="text-button" onClick={() => open('export')}>
-                        Export builder…
-                      </button>
-                    </div>
-                  </div>
-                </details>
-              </>
-            ) : (
-              <>
-                <details className="accordion-row" open>
-                  <summary>
-                    <span>
-                      <FolderKanban size={15} />
-                      Assigned projects
-                    </span>
-                    <b className="tabular">{allowedProjects.length}</b>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    {allowedProjects.length ? (
-                      allowedProjects.map(p => (
-                        <div key={p.id} className="assigned-mini">
-                          <div className="assigned-mini__head">
-                            <b>{p.name}</b>
-                            <small>{PAY_BASES[(p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES]}</small>
-                          </div>
-                          <div className="assigned-mini__actions">
+                          ) : (
                             <button
                               type="button"
                               className="button row-action"
-                              onClick={() => {
-                                open('task');
-                                setForm(prev => ({ ...prev, project_id: p.id, account_id: '' }));
+                              disabled={busy || !!active}
+                              title={active ? 'Stop your active timer first' : 'Start focus timer for this project'}
+                              onClick={e => {
+                                e.stopPropagation();
+                                open('timer');
+                                setForm(prev => ({ ...prev, project_id: p.id }));
                               }}
                             >
-                              <Plus size={13} />
-                              Log task
+                              <Play size={12} />
+                              Start timer
                             </button>
-                            {p.work_enabled === 1 && p.work_url && (
-                              <a
-                                className="button primary row-action"
-                                href={p.work_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                Start working
-                                <ExternalLink size={12} />
-                              </a>
-                            )}
-                            {p.assistant_enabled === 1 && p.assistant_url && (
-                              <a
-                                className="button row-action"
-                                href={p.assistant_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                AI assistant
-                                <ExternalLink size={12} />
-                              </a>
+                          )
+                        )}
+                        {p.assistant_enabled === 1 && p.assistant_url && (
+                          <a
+                            className="button row-action"
+                            href={p.assistant_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            AI assistant
+                            <ExternalLink size={12} />
+                          </a>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="bento-card overview-projects-empty">
+                <FolderKanban size={24} />
+                <h3>
+                  {allowedProjects.length === 0
+                    ? 'No assigned projects yet'
+                    : 'No projects match this filter'}
+                </h3>
+                <p>
+                  {allowedProjects.length === 0
+                    ? 'Once an administrator assigns you to a project, it will appear here for one-click access.'
+                    : 'Switch back to All Assigned to view all of your active projects.'}
+                </p>
+                {employeeProjectFilter !== 'all' && (
+                  <button type="button" className="button row-action" onClick={() => setEmployeeProjectFilter('all')}>
+                    Show all assigned
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+
+          {summaryStrip}
+
+          {/* 3-Column Employee Supporting Metrics Row */}
+          <section className="overview-metrics-row is-employee" aria-label="Employee metrics and work queue">
+            {hoursCard}
+            {earningsCard}
+            {queueCard}
+          </section>
+        </>
+      ) : (
+        <>
+          {/* Admin 4-Card Command KPI Strip */}
+          <section className="admin-kpi-strip" aria-label="Admin command metrics">
+            <button
+              type="button"
+              className={'admin-kpi-card' + (adminTotalPending > 0 ? ' is-attention' : '')}
+              onClick={() => {
+                setQueueTab(pendingReviewTasks.length ? 'tasks' : pendingReviewHours.length ? 'hours' : submittedSheets.length ? 'sheets' : 'claims');
+                document.getElementById('pending-reviews-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              }}
+            >
+              <div className="admin-kpi-card__top">
+                <span>Pending Reviews</span>
+                <Clock3 size={16} aria-hidden="true" />
+              </div>
+              <strong className={'tabular' + (adminTotalPending > 0 ? ' text-warning' : '')}>
+                {adminTotalPending}
+              </strong>
+              <small className="tabular">
+                {pendingReviewTasks.length} tasks · {pendingReviewHours.length} hours · {submittedSheets.length} sheets · {attentionClaims.length} claims
+              </small>
+            </button>
+
+            <button type="button" className="admin-kpi-card" onClick={() => go('Projects')}>
+              <div className="admin-kpi-card__top">
+                <span>Active Projects</span>
+                <FolderKanban size={16} aria-hidden="true" />
+              </div>
+              <strong className="tabular">{activeProjects.length}</strong>
+              <small className="tabular">
+                {activeMembers.length} active members · {activeContributors} active in period
+              </small>
+            </button>
+
+            <button type="button" className="admin-kpi-card" onClick={() => go('Payroll')}>
+              <div className="admin-kpi-card__top">
+                <span>Payable Payroll</span>
+                <Wallet size={16} aria-hidden="true" />
+              </div>
+              <strong className="tabular">{money(selectedPay.total_cents / 100)}</strong>
+              <div className="admin-kpi-card__foot">
+                <small className="tabular">{selectedPay.people.length} ready</small>
+                {missingPayoutCount > 0 && (
+                  <span className="payout-warning-chip tabular">
+                    <AlertCircle size={12} aria-hidden="true" />
+                    {missingPayoutCount} missing payout info
+                  </span>
+                )}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="admin-kpi-card"
+              onClick={() => go(taskProgressView ? 'Task log' : 'Timesheets')}
+            >
+              <div className="admin-kpi-card__top">
+                <span>{taskProgressView ? 'Team Output' : 'Team Hours'}</span>
+                <ListChecks size={16} aria-hidden="true" />
+              </div>
+              <strong className="tabular">
+                {taskProgressView ? approvedPerTask.length.toLocaleString() : hours(totalSeconds)}
+                <span className="admin-kpi-unit">{taskProgressView ? 'tasks' : 'hrs'}</span>
+              </strong>
+              <small className="tabular">
+                This week: {chartValue(dailyBars.weekTotal)} {chartUnits}
+              </small>
+            </button>
+          </section>
+
+          {/* Admin Asymmetric Command Split: Active Projects (65%) + Pending Reviews (35%) */}
+          <section className="admin-command-split" aria-label="Projects and pending reviews">
+            <article className="bento-card admin-projects-panel">
+              <div className="overview-projects-head">
+                <div className="overview-projects-head__title">
+                  <h2>
+                    Active Projects
+                    <span className="count-pill tabular">{activeProjects.length}</span>
+                  </h2>
+                  {filters.project && (
+                    <button
+                      type="button"
+                      className="overview-scope-chip"
+                      onClick={() => setFilters(prev => ({ ...prev, project: '', account: '' }))}
+                      title="Clear project filter"
+                    >
+                      Scoped: {scopedProjectName.split(' – ')[0]}
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                <button type="button" className="text-button" onClick={() => go('Projects')}>
+                  Manage all
+                  <ArrowRight size={14} />
+                </button>
+              </div>
+
+              <div className="overview-project-filters" role="tablist" aria-label="Filter active projects">
+                {([
+                  ['all', 'All', activeProjects.length],
+                  ['needs_review', 'Needs Review', adminNeedsReviewCount],
+                  ['direct', 'Direct', adminDirectCount],
+                  ['leads', 'Leads-Linked', adminLeadsCount],
+                ] as const).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={adminProjectFilter === key}
+                    className={'overview-filter-chip' + (adminProjectFilter === key ? ' is-active' : '')}
+                    onClick={() => setAdminProjectFilter(key)}
+                  >
+                    {label}
+                    <span className="tabular">{count}</span>
+                  </button>
+                ))}
+              </div>
+
+              {adminProjects.length > 0 ? (
+                <div className="overview-projects-grid is-admin">
+                  {adminProjects.map(p => {
+                    const stats = projectStatsMap.get(String(p.id)) ?? emptyProjectStats;
+                    const basis = (p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES;
+                    const isLeadsLinked = !!p.is_leads_linked;
+                    const isScoped = filters.project === p.id;
+                    const rateLabel = basis === 'TASK'
+                      ? `${money(p.rate_cents / 100)} / task`
+                      : `${money(p.rate_cents / 100)} / hr`;
+
+                    return (
+                      <article
+                        key={p.id}
+                        className={'overview-project-card is-admin' + (isScoped ? ' is-scoped' : '')}
+                      >
+                        <button
+                          type="button"
+                          className="overview-project-card__select"
+                          aria-pressed={isScoped}
+                          onClick={() => setFilters(prev => ({
+                            ...prev,
+                            project: prev.project === p.id ? '' : p.id,
+                            account: prev.project === p.id ? '' : prev.account,
+                          }))}
+                        >
+                          <div className="overview-project-card__top">
+                            <h3 className="overview-project-card__title">{p.name}</h3>
+                            <span className={'origin-pill ' + (isLeadsLinked ? 'is-leads' : 'is-direct')}>
+                              {isLeadsLinked ? 'Leads-Linked' : 'Direct'}
+                            </span>
+                          </div>
+
+                          <div className="overview-project-card__meta">
+                            <span className="overview-project-card__rate tabular">{rateLabel}</span>
+                            <span className="basis-chip">{PAY_BASES[basis]}</span>
+                          </div>
+
+                          <div className="admin-project-card__status-row">
+                            <div className="project-avatar-stack">
+                              <div className="avatar-stack">
+                                {stats.assignedMembers.slice(0, 4).map(m => (
+                                  <AvatarCircle
+                                    key={m.id}
+                                    size="sm"
+                                    name={String(m.name)}
+                                    photo={(m.photo as string | null | undefined) ?? null}
+                                  />
+                                ))}
+                              </div>
+                              <span className="tabular">
+                                {stats.assignedMembers.length > 4
+                                  ? `+${stats.assignedMembers.length - 4} · ${stats.assignedMembers.length} members`
+                                  : `${stats.assignedMembers.length} ${stats.assignedMembers.length === 1 ? 'member' : 'members'}`}
+                              </span>
+                            </div>
+
+                            {stats.overdueClaims > 0 ? (
+                              <span className="attention-pill is-danger tabular">
+                                {stats.overdueClaims} overdue {stats.overdueClaims === 1 ? 'claim' : 'claims'}
+                              </span>
+                            ) : stats.pendingReviews > 0 ? (
+                              <span className="attention-pill is-warning tabular">
+                                {stats.pendingReviews} pending review
+                              </span>
+                            ) : (
+                              <span className="attention-pill is-ok">All reviewed</span>
                             )}
                           </div>
+                        </button>
+
+                        <div className="overview-project-card__actions is-admin">
+                          <button
+                            type="button"
+                            className="button primary row-action"
+                            onClick={e => {
+                              e.stopPropagation();
+                              open('project', p, 'team');
+                            }}
+                          >
+                            <Users size={13} />
+                            Manage Team
+                          </button>
+                          <button
+                            type="button"
+                            className="button row-action"
+                            onClick={e => {
+                              e.stopPropagation();
+                              open('project', p, 'settings');
+                            }}
+                          >
+                            <Settings size={13} />
+                            Settings
+                          </button>
                         </div>
-                      ))
-                    ) : (
-                      <p className="detail-empty">No active projects assigned yet.</p>
-                    )}
-                  </div>
-                </details>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="overview-projects-empty">
+                  <FolderKanban size={24} />
+                  <h3>No projects match this filter</h3>
+                  <p>Select another filter chip or create a new project.</p>
+                  {adminProjectFilter !== 'all' ? (
+                    <button type="button" className="button row-action" onClick={() => setAdminProjectFilter('all')}>
+                      Show all active projects
+                    </button>
+                  ) : (
+                    <button type="button" className="button primary row-action" onClick={() => open('project')}>
+                      <Plus size={14} />
+                      New project
+                    </button>
+                  )}
+                </div>
+              )}
+            </article>
 
-                <details className="accordion-row">
-                  <summary>
-                    <span>
-                      <Users size={15} />
-                      Work accounts
-                    </span>
-                    <b className="tabular">{myAccounts.length}</b>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    {myAccounts.length ? (
-                      myAccounts.map(a => (
-                        <div key={a.id} className="detail-kv">
-                          <span>{a.name}</span>
-                          <b>{project(a.project_id)?.name.split(' – ')[0]}</b>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="detail-empty">No work accounts assigned yet.</p>
-                    )}
-                  </div>
-                </details>
+            {queueCard}
+          </section>
 
-                <details className="accordion-row">
-                  <summary>
-                    <span>
-                      <FileText size={15} />
-                      Profile &amp; agreements
-                    </span>
-                    <ChevronDown size={15} className="accordion-chevron" />
-                  </summary>
-                  <div className="accordion-body">
-                    <div className="detail-kv">
-                      <span>Timezone</span>
-                      <b>Asia/Manila (UTC+08)</b>
-                    </div>
-                    <div className="detail-actions">
-                      <button type="button" className="text-button" onClick={() => go('Profile')}>
-                        View contracts &amp; profile
-                        <ArrowRight size={13} />
-                      </button>
-                    </div>
-                  </div>
-                </details>
-              </>
-            )}
-          </div>
-        </article>
+          {summaryStrip}
 
-        {/* Columns 2-3, Bottom — Double-Width Task History & Weekly Timesheet Card */}
+          {/* Lower Admin Insights Row */}
+          <section className="admin-insights-row" aria-label="Activity and operations shortcuts">
+            {hoursCard}
+            {adminInsightsCard}
+          </section>
+        </>
+      )}
+
+      {/* Full-Width Task History & Weekly Timesheet Card */}
+      <section className="overview-history-wrap" aria-label="Recent activity log">
         <article className="bento-card bento-history">
           <div className="bento-history__head">
             <div className="bento-history__title-group">
@@ -1634,7 +2079,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
             </>
           )}
         </article>
-      </div>
+      </section>
     </div>
   );
 }
