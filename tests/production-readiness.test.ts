@@ -237,3 +237,139 @@ test('resolveLeadsWorkzoneActorId maps valid UUID entries and falls back safely'
     else process.env.WZ_LEADS_STAFF_BINDINGS_JSON = saved;
   }
 });
+
+test('releaseP2P5 upgrades existing 0027 database with all P5 triggers through 0028 via db.migrate()', async () => {
+  const { createHash } = await import('node:crypto');
+  const dir = await mkdtemp(join(tmpdir(), 'wz-release-0028-triggers-'));
+  const db = createClient({ url: `file:${join(dir, 'prod-sim.db')}` });
+  try {
+    const files = readdirSync('drizzle')
+      .filter((f) => f.endsWith('.sql') && f !== '0028_direct_project_offers.sql')
+      .sort();
+    for (const file of files) {
+      const source = await readFile(join('drizzle', file), 'utf8');
+      for (const s of source.split('--> statement-breakpoint').map((x) => x.trim()).filter(Boolean)) {
+        await db.execute(s);
+      }
+    }
+    for (const tf of ['scripts/p5-enforcement-triggers.sql', 'scripts/p5-direct-assignment-trigger.sql']) {
+      const source = await readFile(tf, 'utf8');
+      for (const s of source.split('--> statement-breakpoint').map((x) => x.trim()).filter(Boolean)) {
+        await db.execute(s);
+      }
+    }
+    await db.execute(
+      'CREATE TABLE IF NOT EXISTS workhub_migrations (name TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+    );
+    const seedMigrations = [
+      ['0021_p2_p5_production.sql', 'drizzle/0021_p2_p5_production.sql'],
+      ['0023_unified_recruitment_marketplace_preview.sql', 'drizzle/0023_unified_recruitment_marketplace_preview.sql'],
+      ['0024_returning_employee.sql', 'drizzle/0024_returning_employee.sql'],
+      ['0025_password_reset.sql', 'drizzle/0025_password_reset.sql'],
+      ['0026_account_detection_index.sql', 'drizzle/0026_account_detection_index.sql'],
+      ['0027_direct_employee_assignment.sql', 'drizzle/0027_direct_employee_assignment.sql'],
+      ['p5-enforcement-triggers.sql', 'scripts/p5-enforcement-triggers.sql'],
+      ['p5-direct-assignment-trigger.sql', 'scripts/p5-direct-assignment-trigger.sql'],
+    ] as const;
+    for (const [name, relPath] of seedMigrations) {
+      const src = await readFile(relPath, 'utf8');
+      const checksum = createHash('sha256').update(src).digest('hex');
+      await db.execute({
+        sql: 'INSERT INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+        args: [name, checksum, 1],
+      });
+    }
+
+    await db.execute({
+      sql: "INSERT INTO users(id,name,email,role,active,password_hash,created_at) VALUES(?,?,?,?,?,?,?)",
+      args: ['u-admin', 'Admin', 'admin@example.test', 'ADMIN', 1, 'hash', 1],
+    });
+    await db.execute({
+      sql: "INSERT INTO users(id,name,email,role,active,password_hash,created_at) VALUES(?,?,?,?,?,?,?)",
+      args: ['u-emp', 'Emp', 'emp@example.test', 'EMPLOYEE', 1, 'hash', 1],
+    });
+    await db.execute(
+      "INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES('proj-linked','Linked','','active',10,100,'#000000','WORKING_HOUR','')",
+    );
+    await db.execute(
+      "INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES('proj-direct','Direct','','active',10,100,'#000000','WORKING_HOUR','')",
+    );
+    await db.execute(
+      "INSERT INTO wz_links(handoff,opportunity,project_id,creator,digest,terms,created) VALUES('h-1','o-1','proj-linked','u-admin','d-1','{}',1)",
+    );
+    await db.execute(
+      "INSERT INTO p5_assignments VALUES('a-existing','cand-1','proj-linked','Contributor','o-existing',NULL,NULL)",
+    );
+    await db.execute(
+      "INSERT INTO p5_offers VALUES('o-existing','a-existing',1,1,'{}','dig-1','u-admin',1,9999999999999,'2020-01-01','2099-01-01',10,'test-1')",
+    );
+    await db.execute(
+      "INSERT INTO p5_decisions VALUES('o-existing','r-1','cand-1',2,'sign',NULL,'dig-1','proj-linked','a-existing',1)",
+    );
+
+    await releaseP2P5(db, { includeTriggers: true });
+    await releaseP2P5(db, { includeTriggers: true });
+
+    assert.deepEqual((await db.execute('PRAGMA foreign_key_check')).rows, []);
+    const assignDdl = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_assignments'")).rows[0]?.sql ?? '',
+    );
+    const offersDdl = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_offers'")).rows[0]?.sql ?? '',
+    );
+    assert.ok(!/wz_links/i.test(assignDdl));
+    assert.ok(/REFERENCES\s+projects\s*\(\s*id\s*\)/i.test(assignDdl));
+    assert.ok(/REFERENCES\s+p5_assignments/i.test(offersDdl));
+    assert.ok(!/p5_assignments_v2/i.test(offersDdl));
+
+    const views = (
+      await db.execute(
+        "SELECT name FROM sqlite_master WHERE type='view' AND name IN ('p5_current','p5_eligible','p5_members','p5_ready') ORDER BY name",
+      )
+    ).rows.map((r) => String(r.name));
+    assert.deepEqual(views, ['p5_current', 'p5_eligible', 'p5_members', 'p5_ready']);
+    assert.equal(Number((await db.execute('SELECT count(*) c FROM p5_ready')).rows[0]?.c), 0);
+
+    const triggers = (
+      await db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'p5_%' ORDER BY name")
+    ).rows.map((r) => String(r.name));
+    assert.deepEqual(triggers, [
+      'p5_account',
+      'p5_assign_job',
+      'p5_cancel_notifications',
+      'p5_cleanup',
+      'p5_keep_offer',
+      'p5_keep_record',
+      'p5_keep_signature',
+      'p5_keep_terms',
+      'p5_membership',
+      'p5_new_job',
+      'p5_no_edit',
+      'p5_no_move',
+      'p5_no_reopen',
+      'p5_project_role',
+      'p5_task',
+    ]);
+    const membershipSql = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='p5_membership'")).rows[0]?.sql ?? '',
+    );
+    assert.ok(membershipSql.includes('wz_staffing'));
+
+    assert.equal(Number((await db.execute("SELECT count(*) c FROM p5_assignments WHERE id='a-existing'")).rows[0]?.c), 1);
+    assert.equal(Number((await db.execute("SELECT count(*) c FROM p5_offers WHERE id='o-existing'")).rows[0]?.c), 1);
+    assert.equal(Number((await db.execute("SELECT count(*) c FROM p5_decisions WHERE offer='o-existing'")).rows[0]?.c), 1);
+
+    await db.execute(
+      "INSERT INTO p5_assignments VALUES('a-direct','u-emp','proj-direct','Contributor',NULL,NULL,NULL)",
+    );
+    await db.execute('PRAGMA foreign_keys = ON');
+    await assert.rejects(
+      db.execute("INSERT INTO p5_assignments VALUES('a-bad','u-emp','nonexistent','Contributor',NULL,NULL,NULL)"),
+      /FOREIGN KEY constraint failed/i,
+    );
+  } finally {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+

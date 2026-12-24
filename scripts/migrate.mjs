@@ -21,20 +21,16 @@ try {
       if (previous.rows[0].checksum !== checksum) throw new Error('Applied migration changed: ' + name);
       continue;
     }
-    if (source.includes('-- execute-multiple')) {
+    if (source.includes('-- migrate-disable-fk')) {
       const statements = source.split('--> statement-breakpoint').map(stripLeadingComments).filter(Boolean);
-      const isOffPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*OFF|legacy_alter_table\s*=\s*ON)\s*;?$/i.test(s);
-      const isOnPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*ON|legacy_alter_table\s*=\s*OFF)\s*;?$/i.test(s);
-      const pre = [];
-      const post = [];
-      const inner = [];
-      for (const s of statements) {
-        if (!inner.length && isOffPragma(s)) pre.push(s.replace(/;?$/, ';'));
-        else if (isOnPragma(s)) post.push(s.replace(/;?$/, ';'));
-        else inner.push(s.replace(/;?$/, ';'));
-      }
-      const script = [...pre, 'BEGIN IMMEDIATE;', ...inner, 'COMMIT;', ...post].join('\n');
-      await client.executeMultiple(script);
+      const extraTriggers = (
+        await client.execute(
+          "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name<>'p5_cleanup' AND sql IS NOT NULL AND (sql LIKE '%p5_assignments%' OR sql LIKE '%p5_current%' OR sql LIKE '%p5_eligible%' OR sql LIKE '%p5_members%' OR sql LIKE '%p5_ready%') ORDER BY name",
+        )
+      ).rows;
+      const dropTriggers = extraTriggers.map((r) => `DROP TRIGGER IF EXISTS "${String(r.name).replace(/"/g, '""')}"`);
+      const recreateTriggers = extraTriggers.map((r) => String(r.sql));
+      await client.migrate([...dropTriggers, ...statements, ...recreateTriggers]);
       const fkIssues = await client.execute('PRAGMA foreign_key_check');
       if (fkIssues.rows.length) {
         throw new Error('Foreign key check failed after ' + name + ': ' + JSON.stringify(fkIssues.rows.slice(0, 5)));
