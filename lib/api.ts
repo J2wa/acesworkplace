@@ -15,6 +15,7 @@ import {
   ensureDirectAssignmentSchema,
   getDirectAssignmentWorkspace,
   removeDirectAssignment,
+  updateDirectAssignmentRole,
 } from './direct-assignment';
 import {
   activateOnboarding,
@@ -54,7 +55,17 @@ import {
   getActivePreview,
   listPreviewEmployees,
 } from './employee-preview';
-import { payoutProfile, paymentProof } from './payment-details';
+import { payoutProfile, paymentProof, validatePaymentImageFile } from './payment-details';
+import {
+  ensureProfilePayrollSchema,
+  genericPreviewProfile,
+  getProfilePayload,
+  removeProfilePhoto,
+  serveProfilePhoto,
+  updatePersonalProfile,
+  uploadProfilePhoto,
+} from './profile';
+import { previewPaidInvoiceEmail, sendPaidInvoiceEmail } from './payroll-email';
 import {contractRoute,employeeOnboarding,ensureContracts} from './contracts';
 import {ensureEmployeeApproval} from './employee-approval';
 import {returnTask,returnTasks} from './return-task';
@@ -115,6 +126,7 @@ function ensureAllSchemas() {
             ensureProjectGuidelineSchema(),
             ensureUnifiedSchema(),
             ensureDirectAssignmentSchema(),
+            ensureProfilePayrollSchema(),
         ]).catch(error => { schemasReady = undefined; throw error; });
     }
     return schemasReady;
@@ -448,8 +460,26 @@ export async function handle(req: Request) {
             }
             return await workzone(req, u);
         }
+        if (path === 'profile' && method === 'GET') {
+            if (preview?.mode === 'generic') return json(genericPreviewProfile());
+            return await getProfilePayload(u, { readOnly: Boolean(preview) });
+        }
+        if (path === 'profile' && method === 'POST') {
+            return json(await updatePersonalProfile(u, await req.json()));
+        }
+        if (path === 'profile/photo' && method === 'POST') {
+            return json(await uploadProfilePhoto(req, u));
+        }
+        if ((path === 'profile/photo' && method === 'DELETE') || (path === 'profile/photo/remove' && method === 'POST')) {
+            return json(await removeProfilePhoto(u));
+        }
+        const photoRoute = /^profile\/photo\/([^/]+)$/.exec(path);
+        if (photoRoute && method === 'GET') {
+            if (preview?.mode === 'generic') fail('Photo not found.', 404);
+            return await serveProfilePhoto(u, decodeURIComponent(photoRoute[1]));
+        }
         if (path === 'profile/payout') {
-            if (preview?.mode === 'generic') return json({ configured: false, methods: [] });
+            if (preview?.mode === 'generic') return json(null);
             return await payoutProfile(req, u);
         }
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
@@ -495,19 +525,60 @@ export async function handle(req: Request) {
         }
         if (['payroll/preview', 'payroll/pay'].includes(path) && method === 'POST') {
             admin(u);
-            const filtersInput = z.object({ from: date.optional(), to: date.optional(), employee: z.string().max(100).optional(), project: z.string().max(100).optional(), account: z.string().max(100).optional(), status: z.string().max(50).optional() }).strict();
+            const filtersInput = z.object({ from: date.optional(), to: date.optional(), employee: z.string().max(100).optional(), project: z.string().max(100).optional(), account: z.string().max(100).optional(), status: z.string().max(50).optional(), pay_basis: z.enum(['TASK', 'VIDEO_HOUR', 'WORKING_HOUR']).optional() }).strict();
             if (path === 'payroll/preview') {
                 const b = z.object({ filters: filtersInput }).strict().parse(await req.json());
                 if (b.filters.from && b.filters.to && b.filters.from > b.filters.to) fail('Choose a valid date range.');
                 return json(await paymentPreview(u, b.filters));
             }
-            const b = z.object({ filters: filtersInput, signature:z.string().regex(/^[a-f0-9]{64}$/), request_id:z.string().uuid(), reference:z.string().max(250).default(''), notes:z.string().max(2000).default('') }).strict().parse(await req.json());
-            const result = await recordPayment(u, b);
-
+            const contentType = (req.headers.get('content-type') || '').toLowerCase();
+            let rawPayload: unknown;
+            let proofImage: string | undefined;
+            if (contentType.includes('multipart/form-data')) {
+                if (Number(req.headers.get('content-length')) > 2 * 1024 * 1024 + 65536) {
+                    fail('Choose a proof image of 2 MB or less.', 413);
+                }
+                const form = await req.formData();
+                const payloadRaw = form.get('payload');
+                if (typeof payloadRaw !== 'string') fail('Missing payment payload.');
+                rawPayload = JSON.parse(payloadRaw);
+                const proofFile = form.get('proof');
+                if (proofFile instanceof File && proofFile.size > 0) {
+                    proofImage = await validatePaymentImageFile(proofFile);
+                } else if (proofFile && !(proofFile instanceof File)) {
+                    fail('Choose a PNG or JPEG proof image.');
+                }
+            } else {
+                rawPayload = await req.json();
+            }
+            const b = z.object({
+                filters: filtersInput,
+                signature: z.string().regex(/^[a-f0-9]{64}$/),
+                request_id: z.string().uuid(),
+                reference: z.string().max(250).default(''),
+                notes: z.string().max(2000).default(''),
+                adjustment_cents: z.number().int().min(-100_000_000).max(100_000_000).default(0),
+                adjustment_reason: z.string().trim().max(250).default(''),
+                expected_total_cents: z.number().int().positive().max(1_000_000_000).optional(),
+                period_type: z.enum(['weekly', 'monthly', 'custom']).optional(),
+                period_label: z.string().trim().max(160).optional(),
+            }).strict().parse(rawPayload);
+            if (b.filters.from && b.filters.to && b.filters.from > b.filters.to) fail('Choose a valid date range.');
+            const result = await recordPayment(u, { ...b, proof_image: proofImage });
             return json(result);
         }
         const proofRoute = /^invoices\/([^/]+)\/proof$/.exec(path);
         if (proofRoute) return await paymentProof(req, u, proofRoute[1]);
+        const emailPreviewRoute = /^invoices\/([^/]+)\/email-preview$/.exec(path);
+        if (emailPreviewRoute && method === 'GET') {
+            admin(u);
+            return json(await previewPaidInvoiceEmail(u, emailPreviewRoute[1]));
+        }
+        const sendEmailRoute = /^invoices\/([^/]+)\/send-email$/.exec(path);
+        if (sendEmailRoute && method === 'POST') {
+            admin(u);
+            return json(await sendPaidInvoiceEmail(u, sendEmailRoute[1], await req.json()));
+        }
         if (path.startsWith('invoices/') && method === 'GET') {
             const invoice = await invoiceDetail(u, path.slice('invoices/'.length));
             if (new URL(req.url).searchParams.get('format') === 'pdf') {
@@ -810,6 +881,10 @@ export async function handle(req: Request) {
             admin(u);
             return json(await removeDirectAssignment(u, await req.json()));
         }
+        if (path === 'projects/direct-assignment/role' && method === 'POST') {
+            admin(u);
+            return json(await updateDirectAssignmentRole(u, await req.json()));
+        }
         if (path === 'projects' && method === 'POST') {
             admin(u);
             const managed = workforceEnabled();
@@ -824,7 +899,7 @@ export async function handle(req: Request) {
                      ) LIMIT 1`, JSON.stringify(roster.employee_ids), roster.id
                 ))) fail('Manage project team access through Assign Employees (direct Workzone projects) or Project assignments (offers & Leads-linked projects). Refresh this form if the team has changed.', 403);
             }
-            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: managed ? z.array(uid).optional() : z.array(uid) }).parse(input);
+            const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: z.array(uid).optional() }).parse(input);
             const eid = b.id ?? id(), old = await one('SELECT p.*,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=?', eid);
             if (b.id && await one("SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?", b.id)) fail('Restore this deleted record before editing it.',409);
             if (b.id && !old)
@@ -834,8 +909,8 @@ export async function handle(req: Request) {
             const links=resolveProjectLinks(b,old);
             const employeeApproval = b.employee_approval_enabled ?? old?.employee_approval_enabled ?? 0;
             const timeTracking = b.time_tracking_enabled ?? old?.time_tracking_enabled ?? 0;
-            // Only the legacy, non-workforce mode may change assignments here.
-            const rosterWrites = !managed && b.employee_ids ? [
+            // Only the legacy, non-workforce mode may change assignments here, and only when explicitly supplied.
+            const rosterWrites = !managed && b.employee_ids !== undefined ? [
                 stmt('DELETE FROM project_assignments WHERE project_id=? AND user_id NOT IN (SELECT value FROM json_each(?))', eid, JSON.stringify(b.employee_ids)),
                 ...b.employee_ids.map(w => stmt('INSERT OR IGNORE INTO project_assignments(project_id,user_id) VALUES(?,?)', eid, w)),
             ] : [];

@@ -251,16 +251,24 @@ export function Avatar({
   photo?: string | null;
   size?: 'xs' | 'sm' | 'md';
 }) {
+  const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
   const label = String(name || '?');
   const [bg, fg] = AVATAR_TONES[hashString(label) % AVATAR_TONES.length];
-  if (photo) {
+  if (photo && failedPhoto !== photo) {
     return (
       <span
         className={`z-avatar z-avatar--${size}`}
         title={label}
         aria-label={label}
-        style={{ backgroundImage: `url(${JSON.stringify(photo)})` }}
-      />
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          className="z-avatar-img"
+          src={photo}
+          alt={label}
+          onError={() => setFailedPhoto(photo)}
+        />
+      </span>
     );
   }
   return (

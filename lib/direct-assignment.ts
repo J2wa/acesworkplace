@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { audit, fail, id, stmt } from './auth';
 import { ensureContracts } from './contracts';
 import { getClient } from './database';
+import { profilePhotoUrl } from './profile';
 import { ensureUnifiedSchema } from './unified-schema';
 
 export const DIRECT_ASSIGNMENT_SCHEMA = [
@@ -59,6 +60,7 @@ type OptionalTables = {
   hasP5Exit: boolean;
   hasWzRoles: boolean;
   hasWzStaff: boolean;
+  hasUserProfiles: boolean;
   hasWzOnboardings: boolean;
   hasDeletedRecords: boolean;
 };
@@ -112,6 +114,7 @@ export type CandidateEvaluation = {
   id: string;
   name: string;
   email: string;
+  photo: string | null;
   active: boolean;
   department: string;
   position: string;
@@ -155,6 +158,14 @@ const removeSchema = z
   })
   .strict();
 
+const updateRoleSchema = z
+  .object({
+    projectId: z.string().trim().min(1).max(100),
+    userId: z.string().trim().min(1).max(100),
+    projectRole: z.enum(['Contributor', 'Lead', 'QA', 'Manager']),
+  })
+  .strict();
+
 function requireAdmin(actor: { role: string }): void {
   if (actor.role !== 'ADMIN') {
     fail('Administrator access required.', 403);
@@ -164,7 +175,7 @@ function requireAdmin(actor: { role: string }): void {
 async function detectOptionalTables(db: DbExecutor): Promise<OptionalTables> {
   const res = await db.execute(
     `SELECT name FROM sqlite_master WHERE type='table' AND name IN (
-      'wz_links','wz_staffing','p5_people','p5_assignments','p5_tests','p5_exit','wz_roles','wz_staff','wz_recruitment_onboardings','deleted_records'
+      'wz_links','wz_staffing','p5_people','p5_assignments','p5_tests','p5_exit','wz_roles','wz_staff','user_profiles','wz_recruitment_onboardings','deleted_records'
     )`,
   );
   const names = new Set(res.rows.map((r) => String(r.name)));
@@ -177,6 +188,7 @@ async function detectOptionalTables(db: DbExecutor): Promise<OptionalTables> {
     hasP5Exit: names.has('p5_exit'),
     hasWzRoles: names.has('wz_roles'),
     hasWzStaff: names.has('wz_staff'),
+    hasUserProfiles: names.has('user_profiles'),
     hasWzOnboardings: names.has('wz_recruitment_onboardings'),
     hasDeletedRecords: names.has('deleted_records'),
   };
@@ -466,8 +478,10 @@ async function loadUsersForEvaluation(
     : `0 AS has_p5_person, NULL AS p5_approved_by, 0 AS p5_restricted`;
   const staffJoin = tables.hasWzStaff ? `LEFT JOIN wz_staff ws ON ws.user_id = u.id` : '';
   const staffSelect = tables.hasWzStaff
-    ? `COALESCE(ws.department, '') AS department, COALESCE(ws.position, '') AS position`
-    : `'' AS department, '' AS position`;
+    ? `COALESCE(ws.department, '') AS department, COALESCE(ws.position, '') AS position, ws.photo AS staff_photo`
+    : `'' AS department, '' AS position, NULL AS staff_photo`;
+  const profileJoin = tables.hasUserProfiles ? `LEFT JOIN user_profiles up ON up.user_id = u.id` : '';
+  const profileSelect = tables.hasUserProfiles ? `up.photo_updated_at AS photo_updated_at` : `NULL AS photo_updated_at`;
 
   const whereClause =
     userIds && userIds.length > 0
@@ -482,11 +496,13 @@ async function loadUsersForEvaluation(
               ${exitedExpr} AS is_exited,
               COALESCE(uo.require_password_change, 0) AS require_password_change,
               ${p5Select},
-              ${staffSelect}
+              ${staffSelect},
+              ${profileSelect}
        FROM users u
        LEFT JOIN user_onboarding uo ON uo.user_id = u.id
        ${p5Join}
        ${staffJoin}
+       ${profileJoin}
        ${whereClause}
        ORDER BY u.name ASC, u.email ASC`,
       ...args,
@@ -548,11 +564,14 @@ function evaluateCandidate(
     }
   }
 
+  const photo = row ? profilePhotoUrl(userId, row.photo_updated_at, row.staff_photo) : null;
+
   if (!row || String(row.role) !== 'EMPLOYEE') {
     return {
       id: userId,
       name: row ? String(row.name) : 'Unknown user',
       email: row ? String(row.email) : '',
+      photo,
       active: row ? Number(row.active) === 1 : false,
       department: row ? String(row.department ?? '') : '',
       position: row ? String(row.position ?? '') : '',
@@ -573,6 +592,7 @@ function evaluateCandidate(
     id: String(row.id),
     name: String(row.name),
     email: String(row.email),
+    photo,
     active: Number(row.active) === 1,
     department: String(row.department ?? ''),
     position: String(row.position ?? ''),
@@ -750,15 +770,25 @@ export async function getDirectAssignmentWorkspace(
   const deletedUserExpr = tables.hasDeletedRecords
     ? `EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id)`
     : '0';
+  const exitedUserExpr = tables.hasP5Exit
+    ? `EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id)`
+    : '0';
   const roleJoin = tables.hasWzRoles
     ? `LEFT JOIN wz_roles r ON r.project_id = pa.project_id AND r.user_id = pa.user_id`
     : '';
   const roleSelect = tables.hasWzRoles ? `COALESCE(r.role, 'Contributor')` : `'Contributor'`;
+  const teamStaffJoin = tables.hasWzStaff ? `LEFT JOIN wz_staff ws ON ws.user_id = u.id` : '';
+  const teamStaffSelect = tables.hasWzStaff ? `ws.photo AS staff_photo` : `NULL AS staff_photo`;
+  const teamProfileJoin = tables.hasUserProfiles ? `LEFT JOIN user_profiles up ON up.user_id = u.id` : '';
+  const teamProfileSelect = tables.hasUserProfiles ? `up.photo_updated_at AS photo_updated_at` : `NULL AS photo_updated_at`;
   const teamRes = await client.execute(
     stmt(
       `SELECT u.id, u.name, u.email, u.role AS workspace_role, u.active,
               ${deletedUserExpr} AS is_deleted,
+              ${exitedUserExpr} AS is_exited,
               ${roleSelect} AS project_role,
+              ${teamStaffSelect},
+              ${teamProfileSelect},
               EXISTS(
                 SELECT 1 FROM time_entries t
                 WHERE t.project_id = pa.project_id AND t.user_id = pa.user_id AND t.end_ms IS NULL
@@ -766,6 +796,8 @@ export async function getDirectAssignmentWorkspace(
        FROM project_assignments pa
        JOIN users u ON u.id = pa.user_id
        ${roleJoin}
+       ${teamStaffJoin}
+       ${teamProfileJoin}
        WHERE pa.project_id = ?
        ORDER BY u.name ASC, u.email ASC`,
       projectId,
@@ -775,13 +807,29 @@ export async function getDirectAssignmentWorkspace(
   const currentTeam = teamRes.rows.map((r) => {
     const uid = String(r.id);
     const otherProjects = ctx.otherProjectsByUser.get(uid) ?? [];
+    const isDeleted = Number(r.is_deleted) === 1;
+    const isExited = Number(r.is_exited) === 1;
+    const active = Number(r.active) === 1 && !isDeleted && !isExited;
+    const accessStatus: 'active' | 'inactive' | 'offboarded' | 'deleted' = isDeleted
+      ? 'deleted'
+      : isExited
+        ? 'offboarded'
+        : Number(r.active) === 1
+          ? 'active'
+          : 'inactive';
     return {
       id: uid,
       name: String(r.name),
       email: String(r.email),
+      photo: profilePhotoUrl(uid, r.photo_updated_at, r.staff_photo),
       workspaceRole: String(r.workspace_role),
       projectRole: String(r.project_role),
-      active: Number(r.active) === 1 && Number(r.is_deleted) === 0,
+      active,
+      isDeleted,
+      isExited,
+      accessStatus,
+      canUpdateRole: project.eligible && tables.hasWzRoles && active,
+      canRemove: project.eligible && !project.isLeadsLinked,
       otherProjectsCount: otherProjects.length,
       otherProjects,
       hasRunningTimer: Number(r.has_running_timer) === 1,
@@ -1172,3 +1220,128 @@ export async function removeDirectAssignment(
     tx.close();
   }
 }
+
+export async function updateDirectAssignmentRole(
+  actor: { id: string; role: string; name?: string; email?: string },
+  rawInput: unknown,
+) {
+  requireAdmin(actor);
+  const input = updateRoleSchema.parse(rawInput);
+
+  await Promise.all([ensureContracts(), ensureUnifiedSchema(), ensureDirectAssignmentSchema()]);
+
+  const tx = await getClient().transaction('write');
+  try {
+    const tables = await detectOptionalTables(tx);
+    const project = await evaluateProjectEligibility(tx, input.projectId, tables);
+    if (!project.eligible) {
+      fail(project.reason, 409);
+    }
+
+    const membership = await tx.execute(
+      stmt(
+        'SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=? LIMIT 1',
+        input.projectId,
+        input.userId,
+      ),
+    );
+    if (!membership.rows.length) {
+      fail('Employee is not assigned to this project.', 404);
+    }
+
+    const deletedExpr = tables.hasDeletedRecords
+      ? `EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id)`
+      : '0';
+    const exitedExpr = tables.hasP5Exit
+      ? `EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id)`
+      : '0';
+    const userRes = await tx.execute(
+      stmt(
+        `SELECT u.id, u.name, u.active, ${deletedExpr} AS is_deleted, ${exitedExpr} AS is_exited
+         FROM users u WHERE u.id=? LIMIT 1`,
+        input.userId,
+      ),
+    );
+    const userRow = userRes.rows[0];
+    if (!userRow || Number(userRow.is_deleted) === 1 || Number(userRow.is_exited) === 1 || Number(userRow.active) !== 1) {
+      fail('Only active employees can have their project role updated.', 409);
+    }
+
+    if (project.requiredQualifications.length > 0) {
+      const ctx = await loadEvaluationContext(
+        tx,
+        input.projectId,
+        tables,
+        project.requiredQualifications,
+        [input.userId],
+      );
+      const userPassed = ctx.passedTestsByUser.get(input.userId) ?? new Set<string>();
+      const roleTests = [
+        ...new Set(
+          project.requiredQualifications
+            .filter((q) => q.role.toLowerCase() === input.projectRole.toLowerCase())
+            .map((q) => q.qualificationTest),
+        ),
+      ];
+      const missingTests = roleTests.filter((test) => !userPassed.has(test));
+      if (missingTests.length > 0) {
+        fail(
+          `Missing required project qualification for ${input.projectRole} (${missingTests.join(', ')}).`,
+          409,
+        );
+      }
+    }
+
+    let previousRole = 'Contributor';
+    if (tables.hasWzRoles) {
+      const roleRes = await tx.execute(
+        stmt(
+          'SELECT role FROM wz_roles WHERE project_id=? AND user_id=? LIMIT 1',
+          input.projectId,
+          input.userId,
+        ),
+      );
+      if (roleRes.rows[0]?.role) previousRole = String(roleRes.rows[0].role);
+      await tx.execute(
+        stmt(
+          `INSERT INTO wz_roles(project_id, user_id, role, can_approve)
+           VALUES(?, ?, ?, 0)
+           ON CONFLICT(project_id, user_id) DO UPDATE SET role=excluded.role`,
+          input.projectId,
+          input.userId,
+          input.projectRole,
+        ),
+      );
+    } else {
+      fail('Project role storage is not available yet.', 503);
+    }
+
+    await tx.execute(
+      audit(
+        actor,
+        'projects',
+        input.projectId,
+        'direct_assignment_role_updated',
+        { userId: input.userId, projectRole: previousRole },
+        { userId: input.userId, projectRole: input.projectRole },
+      ),
+    );
+
+    await tx.commit();
+
+    return {
+      saved: true,
+      projectId: input.projectId,
+      userId: input.userId,
+      projectRole: input.projectRole,
+      previousRole,
+      message: `Updated ${String(userRow.name)}'s role to ${input.projectRole}.`,
+    };
+  } catch (error) {
+    if (!tx.closed) await tx.rollback();
+    throw error;
+  } finally {
+    tx.close();
+  }
+}
+

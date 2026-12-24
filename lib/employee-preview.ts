@@ -4,6 +4,7 @@ import { day } from './core.mjs';
 import { getClient } from './database';
 import { isEmployeePreviewEnabled } from './feature-flags';
 import { ensureUnifiedSchema } from './unified-schema';
+import { computeProfileCompletion } from './profile';
 import { type Actor, superAdmin } from './wz-access';
 
 export type PreviewContext = {
@@ -217,6 +218,7 @@ export function genericPreviewSnapshot(realAdmin: Actor & { name?: string }, cap
     email: 'employee.preview@synthetic.local',
     role: 'EMPLOYEE',
     active: 1,
+    photo: null,
   };
   const synProjectId = 'syn-proj-audio-01';
   const synAccountId = 'syn-acct-01';
@@ -226,6 +228,7 @@ export function genericPreviewSnapshot(realAdmin: Actor & { name?: string }, cap
     task_pool: [],
     user: synUser,
     users: [synUser],
+    profile_completion: computeProfileCompletion(null),
     projects: [
       {
         id: synProjectId,

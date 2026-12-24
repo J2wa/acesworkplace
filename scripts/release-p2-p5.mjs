@@ -305,6 +305,50 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
       args: [offersName, offersChecksum, now],
     });
   }
+
+  const profilePayrollName = '0029_profile_payroll_enhancements.sql';
+  const profilePayroll = parseSqlFile(
+    '../drizzle/' + profilePayrollName,
+    /^CREATE (TABLE|INDEX) IF NOT EXISTS (user_profiles|payout_profile_details|payment_invoice_metadata|payment_invoice_emails|idx_payment_invoice_emails_state)\b/,
+    '0029 migration',
+  );
+  if (profilePayroll.objects.length !== 5) throw new Error('Incomplete 0029 migration');
+  const ppTx = await db.transaction('write');
+  try {
+    const beforePp = (await ppTx.execute(snapshot)).rows[0];
+    await ppTx.batch(profilePayroll.statements);
+    await ppTx.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+      args: [profilePayrollName, profilePayroll.checksum, now],
+    });
+    const ppRecord = (
+      await ppTx.execute({ sql: 'SELECT checksum FROM workhub_migrations WHERE name=?', args: [profilePayrollName] })
+    ).rows[0];
+    if (ppRecord?.checksum !== profilePayroll.checksum) {
+      throw new Error('Migration 0029 checksum changed');
+    }
+    const ppRows = (
+      await ppTx.execute(
+        "SELECT type, name FROM sqlite_master WHERE name IN ('user_profiles','payout_profile_details','payment_invoice_metadata','payment_invoice_emails','idx_payment_invoice_emails_state')",
+      )
+    ).rows;
+    const missingPp = profilePayroll.objects.filter(
+      ([type, name]) => !ppRows.some((r) => String(r.type).toLowerCase() === type && String(r.name) === name),
+    );
+    if (missingPp.length) {
+      throw new Error(`Migration 0029 verification failed (missing: ${missingPp.map(([t, n]) => `${t}:${n}`).join(', ')})`);
+    }
+    const afterPp = (await ppTx.execute(snapshot)).rows[0];
+    if (snapshotChanged(beforePp, afterPp)) {
+      throw new Error('Historical totals changed during migration 0029.');
+    }
+    await ppTx.commit();
+  } catch (error) {
+    if (!ppTx.closed) await ppTx.rollback();
+    throw error;
+  } finally {
+    ppTx.close();
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -321,6 +365,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log('Password recovery migration 0025 verified.');
       console.log('Direct employee assignment migration 0027 verified.');
       console.log('Direct project offers migration 0028 verified.');
+      console.log('Profile & payroll enhancements migration 0029 verified.');
       console.log('Migration 0024 verified. Employee, password, membership, agreement and signature counts preserved.');
       console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');
       console.log(

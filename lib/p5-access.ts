@@ -12,7 +12,8 @@ export async function workforceAccess(
   if (
     (path === 'projects' && req.method === 'POST') ||
     path === 'projects/direct-assignment' ||
-    path === 'projects/direct-assignment/remove'
+    path === 'projects/direct-assignment/remove' ||
+    path === 'projects/direct-assignment/role'
   ) {
     if (user.role !== 'ADMIN') fail('Administrator access required.', 403);
     return;
