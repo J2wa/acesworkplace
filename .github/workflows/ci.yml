@@ -48,5 +48,8 @@ jobs:
       - name: Export tests
         run: pnpm test:exports
 
+      - name: Profile, team & payroll enhancement tests
+        run: pnpm test:enhancements
+
       - name: Production build
         run: pnpm build

@@ -7,6 +7,7 @@ import {reserved} from './wz-owner.mjs';
 import {companyProfitRows} from './profit-core.mjs';
 import {workspaceRange,taskQuery} from './workspace-query';
 import {enrichTaskHours} from './workspace-aggregation';
+import {computeProfileCompletion, profilePhotoUrl} from './profile';
 import type {Row} from '@/lib/workspace-row';
 type SnapshotRows = Row[];
 export async function snapshot(u: {id:string;role:string;email?:string}, q?: URLSearchParams, opts?: { readOnly?: boolean }) {
@@ -14,6 +15,18 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   if (!opts?.readOnly) {
     await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
   }
+  const optTablesRes = await client.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing')",
+  );
+  const optNames = new Set(optTablesRes.rows.map(r => String(r.name)));
+  const hasUserProfiles = optNames.has('user_profiles');
+  const hasWzStaff = optNames.has('wz_staff');
+  const hasPayoutProfiles = optNames.has('payout_profiles');
+  const hasPayoutDetails = optNames.has('payout_profile_details');
+  const hasPaymentProofs = optNames.has('payment_proofs');
+  const hasInvoiceMeta = optNames.has('payment_invoice_metadata');
+  const hasInvoiceEmails = optNames.has('payment_invoice_emails');
+
   const range = workspaceRange(q), lightTasks = q?.get('view') === 'tasks';
   const where = u.role === 'ADMIN' ? '' : ' WHERE t.user_id=?', args = u.role === 'ADMIN' ? [] : [u.id];
   const timeRange = lightTasks ? 't.end_ms IS NULL' : range ? '(t.end_ms IS NULL OR (t.start_ms<? AND t.end_ms>?) OR (t.start_ms<? AND t.end_ms>?))' : '1=1';
@@ -26,6 +39,20 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const isAdmin = u.role === 'ADMIN';
   const checkSuperAdmin = isAdmin && reserved(u.email ?? '');
 
+  const userPhotoSelect = `${hasUserProfiles ? 'up.photo_updated_at' : 'NULL'} AS photo_updated_at, ${hasWzStaff ? 'ws.photo' : 'NULL'} AS staff_photo`;
+  const userPhotoJoins = `${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=users.id' : ''}${hasWzStaff ? ' LEFT JOIN wz_staff ws ON ws.user_id=users.id' : ''}`;
+
+  const invoiceMetaCols = hasInvoiceMeta
+    ? `, m.project_id AS meta_project_id, m.project_name AS meta_project_name, m.pay_basis AS meta_pay_basis, m.period_type, m.period_from, m.period_to, m.period_label, m.subtotal_cents, m.adjustment_cents, m.adjustment_reason, m.payout_bank_name, m.payout_account_name, m.payout_account_number_masked, m.paid_by_name, m.paid_by_email`
+    : '';
+  const invoiceMetaJoin = hasInvoiceMeta ? ' LEFT JOIN payment_invoice_metadata m ON m.invoice_id=t.id' : '';
+  const invoiceProofCol = hasPaymentProofs ? ', CASE WHEN pp.invoice_id IS NOT NULL THEN 1 ELSE 0 END AS has_proof' : ', 0 AS has_proof';
+  const invoiceProofJoin = hasPaymentProofs ? ' LEFT JOIN payment_proofs pp ON pp.invoice_id=t.id' : '';
+  const invoiceEmailCols = hasInvoiceEmails
+    ? ', em.state AS email_state, em.attempts AS email_attempts, em.last_error AS email_last_error, em.sent_at AS email_sent_at, em.delivery_channel AS email_delivery_channel'
+    : ', NULL AS email_state, 0 AS email_attempts, NULL AS email_last_error, NULL AS email_sent_at, NULL AS email_delivery_channel';
+  const invoiceEmailJoin = hasInvoiceEmails ? ' LEFT JOIN payment_invoice_emails em ON em.invoice_id=t.id' : '';
+
   const buildBatch = () => {
     const entries: { key: string; s: ReturnType<typeof stmt> }[] = [
       { key: 'due', s: stmt("SELECT 1 FROM task_pool WHERE status='CLAIMED' AND overdue=0 AND deadline_at<=? LIMIT 1", Date.now()) },
@@ -33,7 +60,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
         key: 'task_pool',
         s: stmt(`SELECT p.*,d.english_subtitles,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_hours END AS extension_hours,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_reason END AS extension_reason,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_status END AS extension_status,(SELECT notes FROM task_entries t WHERE t.id=p.task_entry_id) AS task_notes,(SELECT status FROM task_entries t WHERE t.id=p.task_entry_id) AS task_status FROM task_pool p LEFT JOIN task_pool_details d ON d.pool_id=p.id WHERE ${isAdmin?'1=1':`p.claimed_by=? OR (p.status='AVAILABLE' AND EXISTS(SELECT 1 FROM project_task_claiming c WHERE c.project_id=p.project_id AND c.enabled=1) AND EXISTS(SELECT 1 FROM projects x WHERE x.id=p.project_id AND x.status='active') AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=p.account_id AND a.active=1) AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=p.project_id) AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=p.account_id) AND EXISTS(SELECT 1 FROM project_assignments WHERE project_id=p.project_id AND user_id=?) AND EXISTS(SELECT 1 FROM account_assignments WHERE account_id=p.account_id AND user_id=?))`} ORDER BY p.created_at,p.id`, ...(isAdmin?[]:[u.id,u.id,u.id])),
       },
-      { key: 'users', s: stmt('SELECT id,name,email,role,active,(SELECT deleted_at FROM deleted_records WHERE entity=\'users\' AND entity_id=users.id) AS deleted_at FROM users' + (isAdmin ? '' : ' WHERE id=?'), ...args) },
+      { key: 'users', s: stmt(`SELECT users.id,users.name,users.email,users.role,users.active,(SELECT deleted_at FROM deleted_records WHERE entity='users' AND entity_id=users.id) AS deleted_at,${userPhotoSelect} FROM users${userPhotoJoins}` + (isAdmin ? '' : ' WHERE users.id=?'), ...args) },
       { key: 'projects', s: stmt('SELECT p.*,(SELECT json_extract(data,\'$.fields\') FROM wz_spaces WHERE scope=p.id) AS task_fields,(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id' + (isAdmin ? '' : ' WHERE p.id IN (SELECT project_id FROM project_assignments WHERE user_id=?)'), ...args) },
       { key: 'accounts', s: stmt('SELECT accounts.*,(SELECT deleted_at FROM deleted_work_accounts WHERE account_id=accounts.id) AS deleted_at FROM accounts' + (isAdmin ? '' : ' WHERE id IN (SELECT a.account_id FROM account_assignments a JOIN project_assignments m ON m.user_id=a.user_id AND m.project_id=accounts.project_id WHERE a.user_id=?)'), ...args) },
       { key: 'assignments', s: stmt('SELECT * FROM project_assignments' + (isAdmin ? '' : ' WHERE user_id=?'), ...args) },
@@ -45,9 +72,19 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       { key: 'taskTargets', s: stmt('SELECT project_id,target FROM project_task_targets') },
       { key: 'reviews', s: stmt('SELECT r.* FROM task_hour_reviews r WHERE r.task_id IN ('+selectedTasks+')', ...args,...taskArgs) },
     ];
+    if (hasPayoutProfiles) {
+      const payoutSelect = hasPayoutDetails
+        ? 'p.user_id, p.bank_name, p.account_name, CASE WHEN length(trim(COALESCE(p.qr_image,\'\')))>0 THEN \'data:image/present\' ELSE \'\' END AS qr_image, COALESCE(d.account_number,\'\') AS account_number'
+        : 'p.user_id, p.bank_name, p.account_name, CASE WHEN length(trim(COALESCE(p.qr_image,\'\')))>0 THEN \'data:image/present\' ELSE \'\' END AS qr_image, \'\' AS account_number';
+      const payoutJoin = hasPayoutDetails ? ' LEFT JOIN payout_profile_details d ON d.user_id=p.user_id' : '';
+      entries.push({
+        key: 'payoutStatus',
+        s: stmt(`SELECT ${payoutSelect} FROM payout_profiles p${payoutJoin}` + (isAdmin ? '' : ' WHERE p.user_id=?'), ...args),
+      });
+    }
     if (!lightTasks) {
       entries.push(
-        { key: 'invoices', s: stmt('SELECT t.*,(SELECT deleted_at FROM deleted_records WHERE entity=\'invoices\' AND entity_id=t.id) AS deleted_at FROM payment_invoices t' + where + ' ORDER BY paid_at DESC,number DESC', ...args) },
+        { key: 'invoices', s: stmt(`SELECT t.*,(SELECT deleted_at FROM deleted_records WHERE entity='invoices' AND entity_id=t.id) AS deleted_at${invoiceMetaCols}${invoiceProofCol}${invoiceEmailCols} FROM payment_invoices t${invoiceMetaJoin}${invoiceProofJoin}${invoiceEmailJoin}` + where + ' ORDER BY paid_at DESC,number DESC', ...args) },
         { key: 'invoice_items', s: stmt('SELECT t.* FROM payment_invoice_items t' + where, ...args) },
       );
     }
@@ -77,6 +114,27 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     rows = await runRead();
   }
 
+  const users = rows.users.map(r => {
+    const uid = String(r.id);
+    const photo = profilePhotoUrl(uid, r.photo_updated_at, r.staff_photo);
+    return {
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      role: r.role,
+      active: r.active,
+      deleted_at: r.deleted_at,
+      photo,
+    };
+  });
+  const currentUserPhoto = users.find(r => String(r.id) === u.id)?.photo ?? null;
+
+  const payoutRowsByUser = new Map<string, Row>();
+  for (const r of rows.payoutStatus ?? []) {
+    payoutRowsByUser.set(String(r.user_id), r);
+  }
+  const profile_completion = computeProfileCompletion(payoutRowsByUser.get(u.id));
+
   const task_pool = rows.task_pool.map(p => {
     if (isAdmin) return p;
     const safe = { ...p };
@@ -96,11 +154,12 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     return { ...t, claim_id: c?.id ?? null, claim_status: c?.status ?? null, claim_deadline_at: c?.deadline_at ?? null, claim_overdue: c?.overdue ?? 0 };
   });
   const tasks = enrichTaskHours(baseTasks, rows.times, rows.reviews, rows.sheets);
-  const result = {
+  const result: Row = {
     task_pool,
     claim_counts: isAdmin ? { overdue: task_pool.filter(p => p.overdue === 1).length, expired: task_pool.reduce((n, p) => n + Number(p.expiry_count ?? 0), 0) } : undefined,
-    user: u,
-    users: rows.users,
+    user: { ...u, photo: currentUserPhoto },
+    profile_completion,
+    users,
     projects,
     accounts: rows.accounts,
     assignments: rows.assignments,
@@ -118,9 +177,20 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     super_admin: checkSuperAdmin ? !!rows.superAdmin?.[0] : false,
   };
   if (isAdmin) {
+    const payout_status_by_user: Record<string, { complete: boolean; missingFields: string[]; missingLabels: string[] }> = {};
+    for (const person of users) {
+      if (person.deleted_at) continue;
+      const uid = String(person.id);
+      const comp = computeProfileCompletion(payoutRowsByUser.get(uid));
+      payout_status_by_user[uid] = {
+        complete: comp.complete,
+        missingFields: comp.missingFields,
+        missingLabels: comp.missingLabels,
+      };
+    }
+    result.payout_status_by_user = payout_status_by_user;
+
     const clientRates = rows.clientRates;
-    const optRes = await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('wz_links','wz_staffing')");
-    const optNames = new Set(optRes.rows.map(r => String(r.name)));
     const linkedProjects = new Set<string>();
     const staffedProjects = new Set<string>();
     if (optNames.has('wz_links')) {

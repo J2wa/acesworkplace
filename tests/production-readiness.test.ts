@@ -204,6 +204,7 @@ test('releaseP2P5 applies 0021 atomically, upgrades to 0028 preserving existing 
       '0026_account_detection_index.sql',
       '0027_direct_employee_assignment.sql',
       '0028_direct_project_offers.sql',
+      '0029_profile_payroll_enhancements.sql',
       'p5-direct-assignment-trigger.sql',
       'p5-enforcement-triggers.sql',
     ]);

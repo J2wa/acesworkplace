@@ -30,6 +30,9 @@ export async function readZone(c: Context, url: URL) {
   const now = Date.now(),
     scope = [+admin, u.id],
     branch = p ? [p] : scope;
+  const hasUserProfiles = Boolean(
+    (await tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_profiles'")).rows.length,
+  );
 
   const queries: { key: string; s: ReturnType<typeof stmt> }[] = [
     {
@@ -142,7 +145,7 @@ export async function readZone(c: Context, url: URL) {
       {
         key: 'team',
         s: stmt(
-          `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}s.photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
+          `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}${hasUserProfiles ? "CASE WHEN up.photo_updated_at IS NOT NULL THEN '/api/profile/photo/' || u.id || '?v=' || up.photo_updated_at ELSE s.photo END" : 's.photo'} AS photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=u.id' : ''} WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
           p,
         ),
       },
@@ -198,7 +201,7 @@ export async function readZone(c: Context, url: URL) {
     queries.push({
       key: 'people',
       s: stmt(
-        `SELECT u.id,u.name,s.department,s.position,s.photo${
+        `SELECT u.id,u.name,s.department,s.position,${hasUserProfiles ? "CASE WHEN up.photo_updated_at IS NOT NULL THEN '/api/profile/photo/' || u.id || '?v=' || up.photo_updated_at ELSE s.photo END" : 's.photo'} AS photo${
           admin
             ? `,s.code,s.start,s.skills,s.languages,s.employment,s.availability,u.active,u.email,u.role,u.password_hash IS NULL pending,
  (SELECT group_concat(p.name||' · '||coalesce(r.role,'Contributor')) FROM project_assignments a JOIN projects p ON p.id=a.project_id LEFT JOIN wz_roles r USING(project_id,user_id) WHERE a.user_id=u.id) projects,
@@ -207,7 +210,7 @@ export async function readZone(c: Context, url: URL) {
  (SELECT count(*) FROM contract_templates t WHERE NOT EXISTS(SELECT 1 FROM contract_assignments a JOIN contract_signatures cs ON cs.assignment_id=a.id WHERE a.template_id=t.id AND a.user_id=u.id)) unsigned`
             : ''
         }
- FROM users u LEFT JOIN wz_staff s ON s.user_id=u.id WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id) AND (? OR u.active=1) ORDER BY u.name`,
+ FROM users u LEFT JOIN wz_staff s ON s.user_id=u.id${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=u.id' : ''} WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id) AND (? OR u.active=1) ORDER BY u.name`,
         +admin,
       ),
     });

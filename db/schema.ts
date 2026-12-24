@@ -74,3 +74,64 @@ export const paymentProofs = sqliteTable('payment_proofs', {
   uploaded_by: text('uploaded_by').notNull().references(() => users.id),
   uploaded_at: integer('uploaded_at').notNull(),
 });
+
+export const userProfiles = sqliteTable('user_profiles', {
+  user_id: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  preferred_name: text('preferred_name').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  address: text('address').notNull().default(''),
+  emergency_contact_name: text('emergency_contact_name').notNull().default(''),
+  emergency_contact_phone: text('emergency_contact_phone').notNull().default(''),
+  bio: text('bio').notNull().default(''),
+  photo_mime: text('photo_mime'),
+  photo_base64: text('photo_base64'),
+  photo_updated_at: integer('photo_updated_at'),
+  updated_at: integer('updated_at').notNull().default(0),
+});
+
+export const payoutProfileDetails = sqliteTable('payout_profile_details', {
+  user_id: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  account_number: text('account_number').notNull().default(''),
+  updated_at: integer('updated_at').notNull().default(0),
+});
+
+export const paymentInvoiceMetadata = sqliteTable('payment_invoice_metadata', {
+  invoice_id: text('invoice_id').primaryKey().references(() => paymentInvoices.id),
+  project_id: text('project_id'),
+  project_name: text('project_name').notNull().default(''),
+  pay_basis: text('pay_basis').notNull().default(''),
+  period_type: text('period_type', { enum: ['weekly', 'monthly', 'custom'] }).notNull().default('custom'),
+  period_from: text('period_from').notNull().default(''),
+  period_to: text('period_to').notNull().default(''),
+  period_label: text('period_label').notNull().default(''),
+  subtotal_cents: integer('subtotal_cents').notNull().default(0),
+  adjustment_cents: integer('adjustment_cents').notNull().default(0),
+  adjustment_reason: text('adjustment_reason').notNull().default(''),
+  payout_bank_name: text('payout_bank_name').notNull().default(''),
+  payout_account_name: text('payout_account_name').notNull().default(''),
+  payout_account_number_masked: text('payout_account_number_masked').notNull().default(''),
+  paid_by_name: text('paid_by_name').notNull().default(''),
+  paid_by_email: text('paid_by_email').notNull().default(''),
+  created_at: integer('created_at').notNull(),
+});
+
+export const paymentInvoiceEmails = sqliteTable('payment_invoice_emails', {
+  id: text('id').primaryKey(),
+  invoice_id: text('invoice_id').notNull().unique().references(() => paymentInvoices.id),
+  recipient_email: text('recipient_email').notNull(),
+  recipient_name: text('recipient_name').notNull(),
+  subject: text('subject').notNull(),
+  body_text: text('body_text').notNull(),
+  body_html: text('body_html').notNull(),
+  include_proof: integer('include_proof').notNull().default(1),
+  state: text('state', { enum: ['pending', 'sent', 'mock_sent', 'failed'] }).notNull().default('pending'),
+  delivery_channel: text('delivery_channel').notNull().default('mock_outbox'),
+  provider_id: text('provider_id'),
+  attempts: integer('attempts').notNull().default(0),
+  last_error: text('last_error'),
+  sent_by: text('sent_by').notNull().references(() => users.id),
+  sent_at: integer('sent_at'),
+  created_at: integer('created_at').notNull(),
+  updated_at: integer('updated_at').notNull(),
+}, t => [index('idx_payment_invoice_emails_state').on(t.state, t.updated_at)]);
+

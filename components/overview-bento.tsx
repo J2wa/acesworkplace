@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import {
-  ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown,
+  AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck, ChevronDown,
   Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
   ListChecks, Play, Plus, RotateCcw, Search, ShieldCheck, SlidersHorizontal,
   Square, Trash2, Users, Wallet, ExternalLink, FileText
@@ -18,10 +18,22 @@ const shortDate = (d: string) =>
   new Date(d + 'T00:00:00+08:00').toLocaleDateString('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric' });
 const initials = (s: string) => s.split(' ').map(x => x[0]).slice(0, 2).join('');
 
-function AvatarCircle({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' | 'lg' }) {
+function AvatarCircle({ name, photo, size = 'md' }: { name: string; photo?: string | null; size?: 'sm' | 'md' | 'lg' }) {
+  const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
   const hues = [217, 199, 162, 232, 32, 345];
   let hash = 0;
   for (const ch of name || 'U') hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  if (photo && failedPhoto !== photo) {
+    return (
+      /* eslint-disable-next-line @next/next/no-img-element */
+      <img
+        className={'avatar avatar-img ' + (size === 'sm' ? 'small' : size === 'lg' ? 'large' : '')}
+        src={photo}
+        alt={name || 'User avatar'}
+        onError={() => setFailedPhoto(photo)}
+      />
+    );
+  }
   return (
     <span
       className={'avatar ' + (size === 'sm' ? 'small' : size === 'lg' ? 'large' : '')}
@@ -96,6 +108,7 @@ export interface OverviewBentoProps {
   setError: (msg: string) => void;
   exportFile: (kind?: string, format?: string, allTime?: boolean) => Promise<void>;
   downloading: boolean;
+  onGoProfilePayment?: () => void;
 }
 
 export default function OverviewBento(props: OverviewBentoProps) {
@@ -107,7 +120,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
     canFailTask, canReturnTask,
     canSelectTask, mutationReason, go, open, setForm, act, mutate, reload,
     approveTasks, approveSelectedHours, confirmTaskDeletion, confirmTaskBulkAction,
-    delegateTask, setTimeUser, setWeek, setToast, setError, exportFile, downloading
+    delegateTask, setTimeUser, setWeek, setToast, setError, exportFile, downloading,
+    onGoProfilePayment
   } = props;
 
   const [queueTab, setQueueTab] = useState<string>('');
@@ -528,12 +542,34 @@ export default function OverviewBento(props: OverviewBentoProps) {
         </div>
       </section>
 
+      {/* Non-blocking Profile Incomplete notice for employees */}
+      {!isAdmin && data.profile_completion && !data.profile_completion.complete && (
+        <div className="dashboard-profile-notice" role="status">
+          <div className="dashboard-profile-notice__copy">
+            <AlertCircle size={17} aria-hidden="true" />
+            <div>
+              <strong>Profile Incomplete</strong>
+              <span>
+                Missing: {(data.profile_completion.missingLabels ?? []).join(', ')}. You still have access to your assigned projects.
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="button primary row-action"
+            onClick={() => (onGoProfilePayment ? onGoProfilePayment() : go('Profile'))}
+          >
+            Complete Payment Details
+          </button>
+        </div>
+      )}
+
       {/* 4-Column Bento Grid */}
       <div className="bento-grid">
         {/* Column 1, Top — Profile (Employee) / Operations Command (Admin) */}
         <article className={'bento-card bento-profile ' + (isAdmin ? 'is-admin' : 'is-employee')}>
           <div className="bento-profile__top">
-            <AvatarCircle name={user.name} size="lg" />
+            <AvatarCircle name={user.name} photo={user.photo} size="lg" />
             <span className={'role-pill ' + (isAdmin ? 'is-admin' : 'is-employee')}>
               {isAdmin ? <ShieldCheck size={13} /> : <Check size={13} />}
               {data.super_admin ? 'Super admin' : isAdmin ? 'Admin Console' : 'Annotator'}
