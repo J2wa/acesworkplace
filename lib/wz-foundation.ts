@@ -76,6 +76,14 @@ export async function foundationAction(
         );
       }
       data = publicData;
+    } else if (
+      action === 'p5.respond' &&
+      input &&
+      typeof input === 'object' &&
+      (input as { decision?: unknown }).decision === 'sign'
+    ) {
+      const { onContractSignedForOnboarding } = await import('./recruitment');
+      await onContractSignedForOnboarding(actor.id).catch(() => undefined);
     }
     return Response.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {

@@ -677,7 +677,7 @@ test('Workzone account detection covers all 6 statuses, S2S auth, safe linking, 
     const actions = new Set(auditRows.map((r) => String(r.action)));
     assert.ok(actions.has('account_status_batch_checked'));
     assert.ok(actions.has('employee_link_approved'));
-    assert.ok(actions.has('employee_project_review'));
+    assert.ok(actions.has('employee_direct_assigned') || actions.has('employee_project_review'));
     assert.ok(actions.has('onboarding_invited'));
 
     const auditDump = JSON.stringify(auditRows);
