@@ -109,12 +109,12 @@ test('Workzone origin validator and production switches default off and block HT
   }
 });
 
-test('releaseP2P5 applies 0021 atomically, defers and installs P5 triggers idempotently, and preserves totals', async () => {
+test('releaseP2P5 applies 0021 atomically, upgrades to 0028 preserving existing rows, defers and installs P5 triggers idempotently', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wz-release-p2p5-'));
   const db = createClient({ url: `file:${join(dir, 'release.db')}` });
   try {
     const files = readdirSync('drizzle')
-      .filter((f) => f.endsWith('.sql') && f !== '0021_p2_p5_production.sql')
+      .filter((f) => f.endsWith('.sql') && f !== '0021_p2_p5_production.sql' && f !== '0028_direct_project_offers.sql')
       .sort();
     for (const file of files) {
       const source = await readFile(join('drizzle', file), 'utf8');
@@ -126,15 +126,52 @@ test('releaseP2P5 applies 0021 atomically, defers and installs P5 triggers idemp
       sql: "INSERT INTO users(id,name,email,role,active,created_at) VALUES(?,?,?,?,?,?)",
       args: ['00000000-0000-4000-8000-000000000999', 'Snapshot User', 'snap@example.test', 'ADMIN', 1, Date.now()],
     });
+    await db.execute({
+      sql: "INSERT INTO users(id,name,email,role,active,password_hash,created_at) VALUES(?,?,?,?,?,?,?)",
+      args: ['00000000-0000-4000-8000-000000000888', 'Direct Emp', 'emp@example.test', 'EMPLOYEE', 1, 'hash', Date.now()],
+    });
+    await db.execute({
+      sql: "INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?, '', 'active', 10, 100, '#000000', 'WORKING_HOUR', '')",
+      args: ['proj-linked', 'Linked'],
+    });
+    await db.execute({
+      sql: "INSERT INTO projects(id,name,description,status,hourly_target,rate_cents,color,pay_basis,spreadsheet_id) VALUES(?,?, '', 'active', 10, 100, '#000000', 'WORKING_HOUR', '')",
+      args: ['proj-direct', 'Direct'],
+    });
+    // Simulate an existing 0021 database with populated p5_assignments/p5_offers/p5_decisions BEFORE 0028 runs
+    const mig0021 = await readFile('drizzle/0021_p2_p5_production.sql', 'utf8');
+    for (const s of mig0021.split('--> statement-breakpoint').map((x) => x.trim()).filter(Boolean)) {
+      await db.execute(s);
+    }
+    await db.execute(
+      "INSERT INTO wz_links(handoff,opportunity,project_id,creator,digest,terms,created) VALUES('h-mig','o-mig','proj-linked','00000000-0000-4000-8000-000000000999','d-mig','{}',1)",
+    );
+    await db.execute("INSERT INTO p5_assignments VALUES('a-existing','cand-existing','proj-linked','Contributor','o-existing',NULL,NULL)");
+    await db.execute("INSERT INTO p5_offers VALUES('o-existing','a-existing',1,1,'{}','dig-existing','00000000-0000-4000-8000-000000000999',1,9999999999999,'2020-01-01','2099-01-01',10,'test-1')");
+    await db.execute("INSERT INTO p5_decisions VALUES('o-existing','r-existing','cand-existing',2,'sign',NULL,'dig-existing','proj-linked','a-existing',1)");
 
-    // Pass 1 & 2 without triggers
+    // Pass 1 & 2 without triggers (applies 0028 and preserves populated rows)
     await releaseP2P5(db, { includeTriggers: false });
     await releaseP2P5(db, { includeTriggers: false });
+
+    const fkCheck = await db.execute('PRAGMA foreign_key_check');
+    assert.deepEqual(fkCheck.rows, []);
+    const preserved = await db.execute("SELECT id, project FROM p5_assignments WHERE id='a-existing'");
+    assert.equal(preserved.rows.length, 1);
+    assert.equal(String(preserved.rows[0].project), 'proj-linked');
+    const preservedOffer = await db.execute("SELECT id FROM p5_offers WHERE id='o-existing'");
+    assert.equal(preservedOffer.rows.length, 1);
+    const preservedDecision = await db.execute("SELECT offer FROM p5_decisions WHERE offer='o-existing'");
+    assert.equal(preservedDecision.rows.length, 1);
+    // Direct non-wz_links p5_assignments insert now succeeds!
+    await db.execute(
+      "INSERT INTO p5_assignments VALUES('a-direct','00000000-0000-4000-8000-000000000888','proj-direct','Contributor',NULL,NULL,NULL)",
+    );
 
     const tables = await db.execute(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('wz_service_nonces','p5_offers','p5_exit') ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('wz_service_nonces','p5_offers','p5_exit','wz_direct_assignment_history') ORDER BY name",
     );
-    assert.deepEqual(tables.rows.map((r) => String(r.name)), ['p5_exit', 'p5_offers', 'wz_service_nonces']);
+    assert.deepEqual(tables.rows.map((r) => String(r.name)), ['p5_exit', 'p5_offers', 'wz_direct_assignment_history', 'wz_service_nonces']);
     const noTrigger = await db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name='p5_membership'");
     assert.equal(noTrigger.rows.length, 0);
 
@@ -165,10 +202,13 @@ test('releaseP2P5 applies 0021 atomically, defers and installs P5 triggers idemp
       '0024_returning_employee.sql',
       '0025_password_reset.sql',
       '0026_account_detection_index.sql',
+      '0027_direct_employee_assignment.sql',
+      '0028_direct_project_offers.sql',
+      'p5-direct-assignment-trigger.sql',
       'p5-enforcement-triggers.sql',
     ]);
     const users = await db.execute('SELECT count(*) c FROM users');
-    assert.equal(Number(users.rows[0].c), 1);
+    assert.equal(Number(users.rows[0].c), 2);
   } finally {
     db.close();
     await rm(dir, { recursive: true, force: true });

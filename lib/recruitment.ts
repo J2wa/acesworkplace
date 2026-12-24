@@ -1178,9 +1178,10 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
   const b = previewInputSchema.parse(rawInput);
   const project = await resolveTargetProject(b.targetProjectId);
   if (project && await one("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'")) {
-    guard(b.targetProjectRole === 'Contributor', 'Select Contributor for a workforce-managed assignment.', 409);
-    guard(await one("SELECT 1 FROM wz_links WHERE project_id=?", project.id),
-      'Choose a workforce-linked project or select account onboarding only. Project assignment requires an approved workforce offer.', 409);
+    const isLeadsLinked = Boolean(await one('SELECT 1 FROM wz_links WHERE project_id=?', project.id));
+    if (isLeadsLinked) {
+      guard(b.targetProjectRole === 'Contributor', 'Select Contributor for a Leads-linked assignment.', 409);
+    }
   }
   const uniqueIds = [...new Set(b.applicantIds)].sort();
 
@@ -2245,15 +2246,66 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
       ).rows[0];
       guard(project, 'Target project is no longer active.', 409);
 
-      // Do not grant membership outside the existing workforce approval process.
+      // Do not grant membership outside the existing workforce approval process on Leads-linked projects,
+      // and retain project-specific qualification checks on direct projects with staffing requirements.
       const enforcement = (await tx.execute(stmt("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='p5_membership'"))).rows[0];
       if (enforcement) {
-        const eligible = (await tx.execute(stmt(
-          'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=? AND person_id=?',
-          ob.target_project_id, ob.workzone_user_id, ob.applicant_id,
-        ))).rows[0];
-        guard(eligible, 'Complete the workforce offer, qualification test and manager approval before assigning this project.', 409);
-        guard(ob.target_project_role === 'Contributor', 'Workforce assignments require the Contributor role.', 409);
+        const isLeadsLinked = Boolean(
+          (await tx.execute(stmt('SELECT 1 FROM wz_links WHERE project_id=?', ob.target_project_id))).rows[0],
+        );
+        if (isLeadsLinked) {
+          const eligible = (await tx.execute(stmt(
+            'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=? AND person_id=?',
+            ob.target_project_id, ob.workzone_user_id, ob.applicant_id,
+          ))).rows[0];
+          guard(eligible, 'Complete the workforce offer, qualification test and manager approval before assigning this project.', 409);
+          guard(ob.target_project_role === 'Contributor', 'Workforce assignments require the Contributor role.', 409);
+        } else {
+          const hasStaffingNeeds = Boolean(
+            (await tx.execute(stmt(
+              'SELECT 1 FROM wz_staffing w, json_each(w.needs) WHERE w.project_id=? LIMIT 1',
+              ob.target_project_id,
+            ))).rows[0],
+          );
+          if (hasStaffingNeeds) {
+            const eligibleOffer = Boolean(
+              (await tx.execute(stmt(
+                'SELECT 1 FROM p5_eligible WHERE project_id=? AND employee_id=?',
+                ob.target_project_id, ob.workzone_user_id,
+              ))).rows[0],
+            );
+            const passedTest = Boolean(
+              (await tx.execute(stmt(
+                `SELECT 1 FROM wz_staffing w, json_each(w.needs) n
+                 JOIN p5_tests pt ON pt.project=w.project_id
+                   AND pt.test=json_extract(n.value,'$.qualificationTest')
+                   AND pt.passed=1
+                   AND (
+                     pt.person=?
+                     OR pt.person=?
+                     OR pt.person IN (SELECT person FROM p5_people WHERE employee=? AND approved_by IS NOT NULL)
+                   )
+                 WHERE w.project_id=? LIMIT 1`,
+                ob.workzone_user_id,
+                ob.applicant_id,
+                ob.workzone_user_id,
+                ob.target_project_id,
+              ))).rows[0],
+            );
+            guard(
+              eligibleOffer || passedTest,
+              'Complete the required project qualification test or project offer before activating access to this project.',
+              409,
+            );
+          }
+          // All verification, contract, and qualification checks passed: clear restricted flag
+          // before inserting project_assignments so p5_membership validates cleanly inside this transaction.
+          if (!returning) {
+            await tx.execute(
+              stmt('UPDATE p5_people SET restricted=0 WHERE person=? AND employee=?', ob.applicant_id, ob.workzone_user_id),
+            );
+          }
+        }
       }
 
       // Enforce marketplace capacity atomically if the target project is managed as an opening.

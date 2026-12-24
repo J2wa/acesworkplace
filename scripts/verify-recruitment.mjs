@@ -8,6 +8,8 @@ if (process.env.VERCEL_ENV === 'preview') {
   execFileSync(process.execPath, [
     '--import', 'tsx', '--test', '--test-concurrency=1',
     'tests/project-settings.test.ts',
+    'tests/direct-assignment.test.ts',
+    'tests/direct-project-offers.test.ts',
     'tests/password-reset.test.ts',
     'tests/employee-preview.test.ts',
     'tests/marketplace.test.ts',

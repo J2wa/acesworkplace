@@ -295,11 +295,11 @@ export function Directory({ p, d, save }: Props) {
               'languages',
               'availability',
               'approved',
-              'invitation',
+              ...(!d.workforce ? ['invitation'] : []),
             ]
           : []),
       ];
-  const selectable = d.manage;
+  const selectable = d.manage && !(p && d.workforce);
   const allShownIds = filtered.filter((x) => !p || x.role !== 'Manager').map((x) => x.id);
 
   return (
@@ -513,6 +513,13 @@ export function Directory({ p, d, save }: Props) {
             )}
           </div>
         </form>
+      )}
+      {p && d.workforce && d.manage && (
+        <p className="z-help" style={{ marginTop: 14 }}>
+          {d.linkedProject
+            ? 'Leads-linked project: membership changes are managed through the Leads-linked workforce offer and Project Manager activation workflow above.'
+            : 'Direct Workzone project: assign active, fully onboarded employees through Project Management → Assign Employees, or manage staffing requests and project offers above.'}
+        </p>
       )}
     </article>
   );

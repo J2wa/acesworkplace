@@ -83,12 +83,47 @@ type PreviewResult = {
   }[];
 };
 
-const RESOLUTION_BADGE: Record<string, string> = {
-  new_pending_account: 'New pending account',
-  existing_verified_link: 'Verified link',
-  conflict_ambiguous: 'Conflict / Ambiguous',
-  blocked: 'Blocked',
+const RESOLUTION_BADGE: Record<string, { label: string; tone: string }> = {
+  new_pending_account: { label: 'New pending account', tone: 'pending' },
+  existing_verified_link: { label: 'Verified link', tone: 'active' },
+  conflict_ambiguous: { label: 'Conflict / Ambiguous', tone: 'returned' },
+  blocked: { label: 'Blocked', tone: 'returned' },
 };
+
+const BLOCKER_LABELS: Record<string, string> = {
+  account_banned: 'Account banned',
+  consent_withdrawn: 'Consent withdrawn',
+  consent_missing_or_legacy: 'Consent needs update',
+  ambiguous_identity: 'Ambiguous identity',
+  not_shortlisted: 'Not shortlisted',
+  duplicate_active_onboarding: 'Onboarding already active',
+  pending_identity_link_approval: 'Identity link approval pending',
+  linked_account_unavailable: 'Linked account unavailable',
+  reserved_or_admin_email_conflict: 'Admin email conflict',
+  existing_email_unlinked_requires_binding: 'Existing employee email — review match',
+  careers_record_unavailable: 'Careers record unavailable',
+  select_additional_project: 'Select a target project',
+  already_assigned_to_project: 'Already assigned to project',
+  application_already_activated: 'Application already activated',
+};
+
+const STATUS_TONE: Record<string, string> = {
+  active_assigned: 'active',
+  ready_for_activation: 'active',
+  email_verified: 'paid',
+  onboarding_invited: 'pending',
+  shortlisted: 'pending',
+  contract_pending: 'pending',
+  expired: 'returned',
+  failed: 'returned',
+  cancelled: 'inactive',
+  withdrawn: 'inactive',
+};
+
+const humanizeCode = (code: string) =>
+  code.replaceAll('_', ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+const formatBlocker = (code: string) => BLOCKER_LABELS[code] || humanizeCode(code);
 
 export default function RecruitmentPanel({
   onReload,
@@ -163,7 +198,26 @@ export default function RecruitmentPanel({
     return () => window.clearTimeout(timer);
   }, [subTab, loadApplicants, loadPipeline]);
 
+  useEffect(() => {
+    if (!pair && !modalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        if (pair) {
+          setPair(null);
+          setAttested(false);
+        } else {
+          setModalOpen(false);
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [pair, modalOpen, busy]);
+
   const selectableIds = applicants.filter((a) => a.canSelectForOnboarding).map((a) => a.applicantId);
+  const selectedVisibleCount = selectableIds.filter((id) => selected.includes(id)).length;
+  const allVisibleSelected = selectableIds.length > 0 && selectedVisibleCount === selectableIds.length;
 
   function openReviewModal(ids: string[]) {
     setSelected(ids);
@@ -331,20 +385,60 @@ export default function RecruitmentPanel({
       )}
 
       {pair?.linkCandidate && (
-        <div className="modal-backdrop">
-          <section className="modal" role="dialog" aria-modal="true" aria-label="Review employee identity">
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busy) {
+              setPair(null);
+              setAttested(false);
+            }
+          }}
+        >
+          <section className="modal" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title">
+            <div className="modal-heading">
+              <div>
+                <span className="eyebrow">IDENTITY VERIFICATION</span>
+                <h2 id="pair-modal-title">Review employee identity</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close identity review dialog"
+                disabled={busy}
+                onClick={() => {
+                  setPair(null);
+                  setAttested(false);
+                }}
+              >
+                <X size={20} />
+              </button>
+            </div>
             <div className="modal-body">
-              <h3>Review employee identity</h3>
-              <p>Careers · {pair.fullName} · {pair.email}</p>
-              <small>Applicant ID {pair.applicantId}</small>
-              <p>Workzone · {pair.linkCandidate.name} · {pair.linkCandidate.email}</p>
-              <small>Employee ID {pair.linkCandidate.id}</small>
-              <p>This records a verified link only. Projects, credentials and contracts stay unchanged.</p>
-              <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I checked both records and confirmed they belong to the same person.</label>
+              <p><b>Careers:</b> {pair.fullName} · {pair.email}</p>
+              <small className="cell-sub" style={{ display: 'block', marginBottom: 12 }}>Applicant ID {pair.applicantId}</small>
+              <p><b>Workzone:</b> {pair.linkCandidate.name} · {pair.linkCandidate.email}</p>
+              <small className="cell-sub" style={{ display: 'block', marginBottom: 12 }}>Employee ID {pair.linkCandidate.id}</small>
+              <p>This records a verified link only. Projects, credentials, and contracts stay unchanged.</p>
+              <label className="confirmation-check">
+                <input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} />
+                <span>I checked both records and confirmed they belong to the same person.</span>
+              </label>
             </div>
             <div className="modal-footer">
-              <button type="button" className="button" disabled={busy} onClick={()=>setPair(null)}>Cancel</button>
-              <button type="button" className="button primary" disabled={busy || !attested} onClick={()=>void linkEmployee()}>Verify and link</button>
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  setPair(null);
+                  setAttested(false);
+                }}
+              >
+                Cancel
+              </button>
+              <button type="button" className="button primary" disabled={busy || !attested} onClick={() => void linkEmployee()}>
+                {busy ? 'Linking…' : 'Verify and link'}
+              </button>
             </div>
           </section>
         </div>
@@ -392,10 +486,10 @@ export default function RecruitmentPanel({
             <button
               type="button"
               className="button primary"
-              disabled={!selected.length || busy}
-              onClick={() => openReviewModal(selected)}
+              disabled={!selectedVisibleCount || busy}
+              onClick={() => openReviewModal(selectableIds.filter((id) => selected.includes(id)))}
             >
-              <UserPlus size={15} /> Review &amp; Onboard ({selected.length})
+              <UserPlus size={15} /> Review &amp; Onboard ({selectedVisibleCount})
             </button>
           </div>
 
@@ -407,8 +501,19 @@ export default function RecruitmentPanel({
                     <input
                       type="checkbox"
                       aria-label="Select eligible applicants"
-                      checked={selectableIds.length > 0 && selected.length === selectableIds.length}
-                      onChange={(e) => setSelected(e.target.checked ? selectableIds : [])}
+                      disabled={!selectableIds.length}
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = selectedVisibleCount > 0 && !allVisibleSelected;
+                      }}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelected((prev) => [...new Set([...prev, ...selectableIds])]);
+                        } else {
+                          const visibleSet = new Set(selectableIds);
+                          setSelected((prev) => prev.filter((id) => !visibleSet.has(id)));
+                        }
+                      }}
                     />
                   </th>
                   <th>Applicant</th>
@@ -420,74 +525,80 @@ export default function RecruitmentPanel({
                 </tr>
               </thead>
               <tbody>
-                {applicants.map((a) => (
-                  <tr key={a.applicantId}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${a.fullName}`}
-                        disabled={!a.canSelectForOnboarding}
-                        checked={selected.includes(a.applicantId)}
-                        onChange={(e) =>
-                          setSelected((prev) =>
-                            e.target.checked ? [...prev, a.applicantId] : prev.filter((id) => id !== a.applicantId),
-                          )
-                        }
-                      />
-                    </td>
-                    <td>
-                      <b>{a.fullName}</b>
-                      <small className="cell-sub">{a.email}</small>
-                    </td>
-                    <td>
-                      {a.appliedRole || 'Talent pool profile'}
-                      <small className="cell-sub">{a.applicationStatus || 'No application'}</small>
-                    </td>
-                    <td>
-                      <span>{a.emailVerified ? 'Email verified' : 'Email unverified'}</span>
-                      <small className="cell-sub">
-                        Consent: {a.consent.current ? 'Current' : a.consent.state} ·{' '}
-                        {a.availability.availableHoursPerWeek != null
-                          ? `${a.availability.availableHoursPerWeek}h/wk`
-                          : 'Hours unset'}
-                      </small>
-                    </td>
-                    <td>
-                      <span className="badge">
-                        <span />
-                        {RESOLUTION_BADGE[a.workzoneResolution] || a.workzoneResolution}
-                      </span>
-                      {a.workzoneBlockers.length > 0 && (
-                        <small className="cell-sub">{a.workzoneBlockers.join(', ')}</small>
-                      )}
-                    </td>
-                    <td>
-                      {a.onboarding ? (
-                        <>
-                          <b>{a.onboarding.status}</b>
-                          {a.onboarding.targetProjectName && (
-                            <small className="cell-sub">{a.onboarding.targetProjectName}</small>
-                          )}
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                    <td>
-                      {a.linkCandidate && <button type="button" className="button row-action" disabled={busy}
-                        onClick={()=>{setAttested(false);setPair(a);}}>Review account match</button>}
-                      {a.canSelectForOnboarding && (
-                        <button
-                          type="button"
-                          className="button row-action"
-                          onClick={() => openReviewModal([a.applicantId])}
-                        >
-                          {a.workzoneResolution==='existing_verified_link' ? 'Review additional project' : 'Review & Onboard'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {applicants.map((a) => {
+                  const resBadge = RESOLUTION_BADGE[a.workzoneResolution] || { label: humanizeCode(a.workzoneResolution), tone: 'inactive' };
+                  return (
+                    <tr key={a.applicantId}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${a.fullName}`}
+                          disabled={!a.canSelectForOnboarding}
+                          checked={selected.includes(a.applicantId)}
+                          onChange={(e) =>
+                            setSelected((prev) =>
+                              e.target.checked ? [...prev, a.applicantId] : prev.filter((id) => id !== a.applicantId),
+                            )
+                          }
+                        />
+                      </td>
+                      <td>
+                        <b>{a.fullName}</b>
+                        <small className="cell-sub">{a.email}</small>
+                      </td>
+                      <td>
+                        {a.appliedRole || 'Talent pool profile'}
+                        <small className="cell-sub">{a.applicationStatus ? humanizeCode(a.applicationStatus) : 'No application'}</small>
+                      </td>
+                      <td>
+                        <span>{a.emailVerified ? 'Email verified' : 'Email unverified'}</span>
+                        <small className="cell-sub">
+                          Consent: {a.consent.current ? 'Current' : humanizeCode(a.consent.state)} ·{' '}
+                          {a.availability.availableHoursPerWeek != null
+                            ? `${a.availability.availableHoursPerWeek}h/wk`
+                            : 'Hours unset'}
+                        </small>
+                      </td>
+                      <td>
+                        <span className={`badge ${resBadge.tone}`}>
+                          <span />
+                          {resBadge.label}
+                        </span>
+                        {a.workzoneBlockers.length > 0 && (
+                          <small className="cell-sub">{a.workzoneBlockers.map(formatBlocker).join(', ')}</small>
+                        )}
+                      </td>
+                      <td>
+                        {a.onboarding ? (
+                          <>
+                            <span className={`badge ${STATUS_TONE[a.onboarding.status] || 'inactive'}`}>
+                              <span />
+                              {humanizeCode(a.onboarding.status)}
+                            </span>
+                            {a.onboarding.targetProjectName && (
+                              <small className="cell-sub">{a.onboarding.targetProjectName}</small>
+                            )}
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                      <td>
+                        {a.linkCandidate && <button type="button" className="button row-action" disabled={busy}
+                          onClick={()=>{setAttested(false);setPair(a);}}>Review account match</button>}
+                        {a.canSelectForOnboarding && (
+                          <button
+                            type="button"
+                            className="button row-action"
+                            onClick={() => openReviewModal([a.applicantId])}
+                          >
+                            {a.workzoneResolution==='existing_verified_link' ? 'Review additional project' : 'Review & Onboard'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {!loading && applicants.length === 0 && (
                   <tr>
                     <td colSpan={7}>
@@ -538,7 +649,7 @@ export default function RecruitmentPanel({
                       </small>
                     </td>
                     <td>
-                      <span className="badge">
+                      <span className={`badge ${STATUS_TONE[o.status] || 'inactive'}`}>
                         <span />
                         {o.label}
                       </span>
@@ -561,7 +672,7 @@ export default function RecruitmentPanel({
                     </td>
                     <td>
                       <small className="cell-sub">
-                        {o.latest_mail_state ? `Mail · ${o.latest_mail_state} (${o.latest_mail_mode})` : 'No email required'}
+                        {o.latest_mail_state ? `Mail · ${humanizeCode(o.latest_mail_state)} (${o.latest_mail_mode})` : 'No email required'}
                       </small>
                       <small className="cell-sub">
                         Pending sync: {o.pending_sync_events}
@@ -726,19 +837,26 @@ export default function RecruitmentPanel({
                         </tr>
                       </thead>
                       <tbody>
-                        {preview.items.map((item) => (
-                          <tr key={item.applicantId}>
-                            <td>
-                              <b>{item.fullName}</b>
-                              <small className="cell-sub">{item.email}</small>
-                            </td>
-                            <td>{RESOLUTION_BADGE[item.resolution] || item.resolution}
-                              {item.reuseVerified && <small className="cell-sub">No email · {item.unsignedContracts ? `${item.unsignedContracts} unsigned agreements` : 'Ready for review'}</small>}
-                            </td>
-                            <td>{item.emailVerified ? 'Verified' : 'Unverified (link proves)'}</td>
-                            <td>{item.blockers.length ? item.blockers.join(', ') : 'None'}</td>
-                          </tr>
-                        ))}
+                        {preview.items.map((item) => {
+                          const resBadge = RESOLUTION_BADGE[item.resolution] || { label: humanizeCode(item.resolution), tone: 'inactive' };
+                          return (
+                            <tr key={item.applicantId}>
+                              <td>
+                                <b>{item.fullName}</b>
+                                <small className="cell-sub">{item.email}</small>
+                              </td>
+                              <td>
+                                <span className={`badge ${resBadge.tone}`}>
+                                  <span />
+                                  {resBadge.label}
+                                </span>
+                                {item.reuseVerified && <small className="cell-sub">No email · {item.unsignedContracts ? `${item.unsignedContracts} unsigned agreements` : 'Ready for review'}</small>}
+                              </td>
+                              <td>{item.emailVerified ? 'Verified' : 'Unverified (link proves)'}</td>
+                              <td>{item.blockers.length ? item.blockers.map(formatBlocker).join(', ') : 'None'}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -756,7 +874,7 @@ export default function RecruitmentPanel({
               </button>
               {!preview ? (
                 <button type="button" className="button primary" disabled={busy} onClick={() => void runPreview()}>
-                  {busy ? <LoaderCircle size={15} /> : 'Preview changes'}
+                  {busy ? <LoaderCircle size={15} className="loading-spinner" /> : 'Preview changes'}
                 </button>
               ) : (
                 <button

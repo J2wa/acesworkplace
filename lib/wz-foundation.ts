@@ -106,8 +106,13 @@ export async function foundationPage(c: Context, view: string | null) {
   }
   const team = c.p && view === 'team';
   const dirAdmin = !c.p && c.admin && view === 'Directory';
+  const employeeHome = !c.p && !c.admin && view === 'Home';
+  const linkedProject = team
+    ? Boolean(await c.first('SELECT 1 FROM wz_links WHERE project_id=?', c.p))
+    : undefined;
   return {
     liveMail: Boolean(liveMailConfig()),
+    ...(team ? { linkedProject } : {}),
     ...(pilot()
       ? {
           workforce: true,
@@ -115,11 +120,12 @@ export async function foundationPage(c: Context, view: string | null) {
             ? {
                 assignments: await c.rows(
                   `SELECT a.id,a.person,a.role,a.current_offer offer,f.stage,f.passed_test,a.ended,
-                    p.employee employee_id,u.name employee_name
+                    COALESCE(p.employee, CASE WHEN NOT EXISTS(SELECT 1 FROM wz_links l WHERE l.project_id=a.project) THEN a.person END) employee_id,
+                    u.name employee_name
                   FROM p5_assignments a
                   LEFT JOIN p5_current f ON f.assignment=a.id
                   LEFT JOIN p5_people p ON p.person=a.person AND p.approved_by IS NOT NULL
-                  LEFT JOIN users u ON u.id=p.employee
+                  LEFT JOIN users u ON u.id=COALESCE(p.employee, CASE WHEN NOT EXISTS(SELECT 1 FROM wz_links l WHERE l.project_id=a.project) THEN a.person END)
                   WHERE a.project=?`,
                   c.p,
                 ),
@@ -130,6 +136,51 @@ export async function foundationPage(c: Context, view: string | null) {
                   WHERE p.approved_by IS NOT NULL
                   ORDER BY u.name,p.person`,
                 ),
+                ...(!linkedProject
+                  ? {
+                      directEmployees: await c.rows(
+                        `SELECT u.id, u.name, u.email, pp.person AS p5_person
+                         FROM users u
+                         LEFT JOIN p5_people pp ON pp.employee=u.id AND pp.approved_by IS NOT NULL
+                         WHERE u.role='EMPLOYEE' AND u.active=1
+                           AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id)
+                           AND NOT EXISTS(SELECT 1 FROM p5_exit x WHERE x.employee=u.id)
+                         ORDER BY u.name ASC, u.email ASC`,
+                      ),
+                      projectTests: await c.rows(
+                        `SELECT person, test, examiner, passed
+                         FROM p5_tests
+                         WHERE project=?`,
+                        c.p,
+                      ),
+                    }
+                  : {}),
+              }
+            : {}),
+          ...(employeeHome
+            ? {
+                myDirectOffers: (
+                  await c.rows(
+                    `SELECT f.offer offerId, f.project_id projectId, j.name projectName,
+                            f.role, f.version, f.stage, o.digest, f.expires, f.start, f.end, f.terms
+                     FROM p5_current f
+                     JOIN projects j ON j.id=f.project_id
+                     JOIN p5_offers o ON o.id=f.offer
+                     WHERE f.employee_id=?
+                       AND NOT EXISTS(SELECT 1 FROM wz_links l WHERE l.project_id=f.project_id)
+                     ORDER BY f.expires ASC`,
+                    c.u.id,
+                  )
+                ).map((r) => ({
+                  ...r,
+                  terms: (() => {
+                    try {
+                      return JSON.parse(String(r.terms || '{}'));
+                    } catch {
+                      return {};
+                    }
+                  })(),
+                })),
               }
             : {}),
           ...(dirAdmin

@@ -57,7 +57,7 @@ import {
   type Row,
   type KpiItem,
 } from './shared';
-import { EmployeeLink } from './workforce';
+import { EmployeeDirectOffers, EmployeeLink } from './workforce';
 import { FoundationPanel } from './foundation';
 import { Directory, Posts, Rich, Settings } from './content';
 import { Production, Reports } from './production';
@@ -558,15 +558,17 @@ function Projects({
                   </div>
                   <div className="z-project-team-row">
                     {members.length > 0 ? (
-                      <AvatarStack people={members} total={x.size} max={4} />
+                      <>
+                        <AvatarStack people={members} total={x.size} max={4} />
+                        <span className="z-muted z-inline-meta">
+                          {x.size} {x.size === 1 ? 'member' : 'members'}
+                        </span>
+                      </>
                     ) : (
                       <span className="z-muted z-inline-meta">
                         <Users size={13} /> {x.size} {x.size === 1 ? 'member' : 'members'}
                       </span>
                     )}
-                    <span className="z-muted z-inline-meta">
-                      {x.size} {x.size === 1 ? 'member' : 'members'}
-                    </span>
                   </div>
                 </div>
                 <div className="z-project-foot">
@@ -1120,7 +1122,12 @@ export default function Zone({
       <fieldset disabled={busy}>
         {page === 'Home' && (
           <>
-            {d.workforce && !d.admin && <EmployeeLink />}
+            {d.workforce && !d.admin && (
+              <>
+                <EmployeeDirectOffers d={d} save={save} />
+                <EmployeeLink />
+              </>
+            )}
             <header className="z-header-banner">
               <div className="z-accent-bar" aria-hidden="true" />
               <div className="z-greeting-row">
