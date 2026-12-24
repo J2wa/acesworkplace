@@ -4,23 +4,21 @@ import { readFileSync } from 'node:fs';
 
 if (!process.env.TURSO_DATABASE_URL) throw new Error('Set TURSO_DATABASE_URL.');
 
-const name = 'p5-enforcement-triggers.sql';
-const source = readFileSync(new URL('./p5-enforcement-triggers.sql', import.meta.url), 'utf8');
-const checksum = createHash('sha256').update(source).digest('hex');
-const statements = source
-  .split('--> statement-breakpoint')
-  .map((s) => s.trim())
-  .filter(Boolean);
+function stripLeadingComments(chunk) {
+  const lines = chunk.split(/\r?\n/);
+  while (lines.length && (!lines[0].trim() || lines[0].trim().startsWith('--'))) {
+    lines.shift();
+  }
+  return lines.join('\n').trim();
+}
 
-const client = createClient({
-  url: process.env.TURSO_DATABASE_URL,
-  authToken: process.env.TURSO_AUTH_TOKEN,
-});
-
-try {
-  await client.execute(
-    'CREATE TABLE IF NOT EXISTS workhub_migrations (name TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL)',
-  );
+async function applyScript(client, name) {
+  const source = readFileSync(new URL('./' + name, import.meta.url), 'utf8');
+  const checksum = createHash('sha256').update(source).digest('hex');
+  const statements = source
+    .split('--> statement-breakpoint')
+    .map(stripLeadingComments)
+    .filter(Boolean);
   const previous = await client.execute({
     sql: 'SELECT checksum FROM workhub_migrations WHERE name=?',
     args: [name],
@@ -43,6 +41,19 @@ try {
     );
     console.log('Applied ' + name);
   }
+}
+
+const client = createClient({
+  url: process.env.TURSO_DATABASE_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN,
+});
+
+try {
+  await client.execute(
+    'CREATE TABLE IF NOT EXISTS workhub_migrations (name TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+  );
+  await applyScript(client, 'p5-enforcement-triggers.sql');
+  await applyScript(client, 'p5-direct-assignment-trigger.sql');
 } finally {
   client.close();
 }

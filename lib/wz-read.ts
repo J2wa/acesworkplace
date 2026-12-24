@@ -309,6 +309,7 @@ export async function readZone(c: Context, url: URL) {
     .filter((n) => !muted.includes(String(n.kind)))
     .sort((a, b) => Number(b.created) - Number(a.created));
   const result: Record<string, unknown> = {
+    me: u.id,
     projects,
     config,
     version: space[0]?.version || 0,

@@ -425,8 +425,9 @@ export async function exitCompany(c: Context, input: unknown) {
     stmt('DELETE FROM account_assignments WHERE user_id=?', e),
     stmt('DELETE FROM wz_alerts WHERE recipient=?', e),
     stmt(
-      'UPDATE p5_assignments SET ended=coalesce(ended,?),manager=NULL WHERE person IN (SELECT person FROM p5_people WHERE employee=? AND approved_by IS NOT NULL)',
+      'UPDATE p5_assignments SET ended=coalesce(ended,?),manager=NULL WHERE person=? OR person IN (SELECT person FROM p5_people WHERE employee=? AND approved_by IS NOT NULL)',
       Date.now(),
+      e,
       e,
     ),
     stmt(

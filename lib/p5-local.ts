@@ -54,9 +54,12 @@ function mac(sender: string, body: string) {
     .update(sender + '\n' + body)
     .digest();
 }
+export function hasCareersPeer(): boolean {
+  return Boolean(parsePeerOrigin(process.env.P5_CAREERS));
+}
 export async function callOwner(payload: unknown) {
   check(pilot(), 404);
-  const base = parsePeerOrigin(process.env['P5_' + peer.toUpperCase()]);
+  const base = parsePeerOrigin(process.env.P5_CAREERS);
   check(base, 503);
   const body = JSON.stringify({ audience: peer, at: Date.now(), nonce: randomUUID(), payload });
   const r = await fetch(base + '/api/p5-owner', {

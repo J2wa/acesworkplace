@@ -125,7 +125,30 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   };
   if (isAdmin) {
     const clientRates = rows.clientRates;
-    projects = projects.map(p => ({ ...p, client_rate_cents: clientRates.find(r => r.project_id === p.id)?.rate_cents ?? null }));
+    const optRes = await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('wz_links','wz_staffing')");
+    const optNames = new Set(optRes.rows.map(r => String(r.name)));
+    const linkedProjects = new Set<string>();
+    const staffedProjects = new Set<string>();
+    if (optNames.has('wz_links')) {
+      const lr = await client.execute('SELECT project_id FROM wz_links');
+      for (const r of lr.rows) linkedProjects.add(String(r.project_id));
+    }
+    if (optNames.has('wz_staffing')) {
+      const sr = await client.execute('SELECT DISTINCT ws.project_id FROM wz_staffing ws, json_each(ws.needs)');
+      for (const r of sr.rows) staffedProjects.add(String(r.project_id));
+    }
+    projects = projects.map(p => {
+      const pid = String(p.id);
+      const isLinked = linkedProjects.has(pid);
+      return {
+        ...p,
+        client_rate_cents: clientRates.find(r => r.project_id === p.id)?.rate_cents ?? null,
+        is_leads_linked: isLinked,
+        project_source: isLinked ? 'leads_linked' : 'direct',
+        has_staffing_requirements: staffedProjects.has(pid),
+        requires_workforce_approval: isLinked,
+      };
+    });
     result.projects = projects;
     return { ...result, profit_rows: lightTasks ? [] : companyProfitRows(result, rows.workClientRates ?? []) };
   }

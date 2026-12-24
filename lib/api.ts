@@ -11,6 +11,12 @@ import {reserved} from './wz-owner.mjs';
 import {featureDisabled, isEmployeePreviewEnabled, isProjectMarketplaceEnabled, isUnifiedRecruitmentEnabled} from './feature-flags';
 import {ensureUnifiedSchema} from './unified-schema';
 import {
+  applyDirectAssignments,
+  ensureDirectAssignmentSchema,
+  getDirectAssignmentWorkspace,
+  removeDirectAssignment,
+} from './direct-assignment';
+import {
   activateOnboarding,
   approveEmployeeLink,
   approveEmployeeLinkFromService,
@@ -108,6 +114,7 @@ function ensureAllSchemas() {
             ensureClaimDetailsSchema(client),
             ensureProjectGuidelineSchema(),
             ensureUnifiedSchema(),
+            ensureDirectAssignmentSchema(),
         ]).catch(error => { schemasReady = undefined; throw error; });
     }
     return schemasReady;
@@ -283,7 +290,7 @@ export async function handle(req: Request) {
             return json({ error: 'Employee Preview is read-only. Exit preview to make changes.', code: 'preview_read_only' }, 403);
         }
         const u = preview ? preview.effectiveUser : realUser;
-        if (preview && (path.startsWith('admin/') || path.startsWith('recruitment/') || path.startsWith('marketplace/admin/'))) {
+        if (preview && (path.startsWith('admin/') || path.startsWith('recruitment/') || path.startsWith('marketplace/admin/') || path.startsWith('projects/direct-assignment'))) {
             fail('Access denied in Employee Preview.', 403);
         }
         if (preview && path === 'zone' && new URL(req.url).searchParams.get('view') === 'Executive') {
@@ -797,6 +804,19 @@ export async function handle(req: Request) {
             await DB().batch([stmt('INSERT INTO timesheets(id,user_id,week_start,start_ms,end_ms,status,comment,reviewed_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,week_start) DO UPDATE SET status=excluded.status,comment=excluded.comment,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at', eid, who, b.week_start, start, end, status, b.comment, b.action === 'submit' ? null : u.id, now), audit(u, 'timesheets', eid, b.action, old, { status, comment: b.comment })]);
             return json({ saved: true });
         }
+        if (path === 'projects/direct-assignment' && method === 'GET') {
+            admin(u);
+            const params = new URL(req.url).searchParams;
+            return json(await getDirectAssignmentWorkspace(u, params.get('project_id') ?? '', params.get('q'), params.get('role')));
+        }
+        if (path === 'projects/direct-assignment' && method === 'POST') {
+            admin(u);
+            return json(await applyDirectAssignments(u, await req.json()));
+        }
+        if (path === 'projects/direct-assignment/remove' && method === 'POST') {
+            admin(u);
+            return json(await removeDirectAssignment(u, await req.json()));
+        }
         if (path === 'projects' && method === 'POST') {
             admin(u);
             const managed = workforceEnabled();
@@ -809,7 +829,7 @@ export async function handle(req: Request) {
                     `SELECT 1 FROM json_each(?) requested WHERE NOT EXISTS (
                        SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=requested.value
                      ) LIMIT 1`, JSON.stringify(roster.employee_ids), roster.id
-                ))) fail('Add employees through Project assignments after workforce approval. Refresh this form if the team has changed.', 403);
+                ))) fail('Manage project team access through Assign Employees (direct Workzone projects) or Project assignments (offers & Leads-linked projects). Refresh this form if the team has changed.', 403);
             }
             const b = z.object({ ...projectLinkFields, ...claimProjectFields, id: uid.optional(), employee_approval_enabled: z.number().int().min(0).max(1).optional(), time_tracking_enabled: z.number().int().min(0).max(1).optional(), name, description: z.string().max(3000).default(''), status: z.enum(['active', 'archived']), pay_basis: z.enum(['TASK','VIDEO_HOUR','WORKING_HOUR']).default('WORKING_HOUR'), spreadsheet_id: z.string().regex(/^[a-zA-Z0-9_-]*$/).max(200).default(''), hourly_target: z.number().int().min(0).max(10000).nullable(), task_target: z.number().int().positive().max(1000000000).nullable().optional(), rate_cents: z.number().int().min(0).max(10000000), client_rate_cents:z.number().int().min(0).max(10000000).nullable().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#647c45'), employee_ids: managed ? z.array(uid).optional() : z.array(uid) }).parse(input);
             const eid = b.id ?? id(), old = await one('SELECT p.*,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=?', eid);

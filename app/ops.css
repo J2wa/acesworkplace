@@ -868,3 +868,439 @@ dialog.onboarding-dialog::backdrop,
     flex: 1;
   }
 }
+
+/* Employee Preview sticky banner docked below .app-header */
+.employee-preview-banner {
+  position: sticky;
+  top: 72px;
+  z-index: 38;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 20px;
+  background: #1e3a8a;
+  color: #fff;
+  font-size: 13px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.14);
+  box-shadow: 0 2px 10px rgb(15 23 42 / 0.18);
+}
+
+.employee-preview-banner__info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.employee-preview-banner__meta {
+  opacity: 0.85;
+}
+
+.employee-preview-banner__btn {
+  background: #fff;
+  color: #1e3a8a;
+  border-color: #fff;
+  flex-shrink: 0;
+}
+
+.employee-preview-banner__btn:hover:not(:disabled) {
+  background: #eff6ff;
+  border-color: #dbeafe;
+  color: #1e40af;
+}
+
+@media (max-width: 760px) {
+  .employee-preview-banner {
+    top: 59px;
+    padding: 10px 14px;
+  }
+}
+
+/* Project card action row */
+.project-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* Direct Employee Assignment Modal */
+.modal.direct-assign-modal {
+  width: min(980px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.direct-assign-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.direct-assign-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.direct-assign-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.direct-assign-tabs button:hover {
+  color: var(--text);
+}
+
+.direct-assign-tabs button.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.direct-assign-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.direct-assign-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 16px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.direct-assign-blocked-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: 1;
+}
+
+.direct-assign-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.direct-assign-search {
+  flex: 1 1 260px;
+  min-height: 40px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input);
+}
+
+.direct-assign-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 8px 0;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.direct-assign-role {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.direct-assign-role select {
+  min-height: 40px;
+  min-width: 160px;
+  padding: 7px 30px 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.direct-assign-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.direct-assign-chips > button {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.direct-assign-chips > button:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.direct-assign-chips > button.is-active {
+  background: var(--green-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.direct-assign-quick {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.direct-assign-scroll {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.direct-assign-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.direct-assign-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 14px;
+}
+
+.direct-assign-table td {
+  padding: 11px 14px;
+  vertical-align: top;
+}
+
+.direct-assign-table tbody tr.is-selected {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+
+.direct-assign-table tbody tr:hover {
+  background: var(--hover);
+}
+
+.direct-assign-check {
+  width: 40px;
+  text-align: center;
+}
+
+.direct-assign-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.direct-assign-person {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 180px;
+}
+
+.direct-assign-reason {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  display: block;
+  min-width: 180px;
+}
+
+.direct-assign-review {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--green-soft) 55%, var(--surface));
+  display: grid;
+  gap: 8px;
+}
+
+.direct-assign-review__counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.direct-assign-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.direct-assign-pill.is-eligible {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.direct-assign-pill.is-skip {
+  background: var(--green-soft);
+  color: var(--accent-strong);
+}
+
+.direct-assign-pill.is-blocked {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.direct-assign-review__note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.direct-assign-contract-opt {
+  margin-top: 4px;
+}
+
+.direct-assign-results {
+  margin-bottom: 16px;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, var(--line));
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.direct-assign-results__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.direct-assign-results__head h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.direct-assign-results__head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.direct-assign-confirm {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  border-radius: 12px;
+  background: var(--danger-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.direct-assign-confirm p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  max-width: 60ch;
+}
+
+.direct-assign-warn {
+  color: var(--danger) !important;
+  font-weight: 600;
+}
+
+.direct-assign-confirm__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loading-spinner {
+  animation: spin 0.9s linear infinite;
+}
+
+[data-theme='dark'] .direct-assign-table tbody tr.is-selected {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+}
+
+[data-theme='dark'] .direct-assign-review {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+@media (max-width: 760px) {
+  .direct-assign-tabs {
+    padding: 0 12px;
+  }
+
+  .direct-assign-quick {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .direct-assign-role {
+    width: 100%;
+  }
+
+  .direct-assign-role select {
+    width: 100%;
+  }
+}

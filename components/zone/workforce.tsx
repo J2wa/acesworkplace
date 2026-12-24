@@ -144,6 +144,121 @@ export function EmployeeLink() {
   );
 }
 
+export function EmployeeDirectOffers({ d, save }: { d: Row; save: Props['save'] }) {
+  const offers: Row[] = d.myDirectOffers || [];
+  const [signingId, setSigningId] = useState<string | null>(null);
+  const [signature, setSignature] = useState('');
+  const [agree, setAgree] = useState(false);
+
+  if (!offers.length) return null;
+
+  return (
+    <article className="z-card" aria-label="Direct project offers">
+      <h2>Direct project offers · {offers.length}</h2>
+      <p className="z-sub">
+        Review and sign or decline offers issued directly by Workzone administrators.
+      </p>
+      {offers.map((offer: Row) => {
+        const terms = (offer.terms || {}) as Row;
+        const isSigning = signingId === offer.offerId;
+        const rateDisplay =
+          Number.isFinite(Number(terms.rateCents)) && Number(terms.rateCents) > 0
+            ? `${terms.currency || 'PHP'} ${(Number(terms.rateCents) / 100).toFixed(2)} / ${terms.unit || 'hour'}`
+            : 'Rate specified in scope';
+        return (
+          <div className="z-block" key={offer.offerId}>
+            <div className="z-sec-head">
+              <strong>
+                {offer.projectName} · {offer.role} (v{offer.version})
+              </strong>
+              <span className="z-pill">{offer.stage}</span>
+            </div>
+            <p>{terms.scope || 'Project offer terms'}</p>
+            <p className="z-sub">
+              {rateDisplay} · {offer.start} – {offer.end} · Accept by {formatManila(Number(offer.expires))}
+            </p>
+            {offer.stage === 'pending' && !isSigning && (
+              <div className="z-line">
+                <button
+                  type="button"
+                  className="z-primary"
+                  onClick={() => {
+                    setSigningId(String(offer.offerId));
+                    setSignature('');
+                    setAgree(false);
+                  }}
+                >
+                  Review &amp; sign
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void save('p5.respond', { decision: 'decline', offerId: offer.offerId })
+                  }
+                >
+                  Decline
+                </button>
+              </div>
+            )}
+            {offer.stage === 'pending' && isSigning && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const ok = await save('p5.respond', {
+                    decision: 'sign',
+                    offerId: offer.offerId,
+                    digest: offer.digest,
+                    signature: signature.trim(),
+                    agree: true,
+                  });
+                  if (ok) {
+                    setSigningId(null);
+                    setSignature('');
+                    setAgree(false);
+                  }
+                }}
+                style={{ marginTop: 8, display: 'grid', gap: 8 }}
+              >
+                <label>
+                  Typed full name signature
+                  <input
+                    required
+                    minLength={2}
+                    maxLength={150}
+                    value={signature}
+                    onChange={(e) => setSignature(e.target.value)}
+                    placeholder="Type your full name"
+                  />
+                </label>
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input
+                    type="checkbox"
+                    required
+                    checked={agree}
+                    onChange={(e) => setAgree(e.target.checked)}
+                  />
+                  <span>I agree to these direct Workzone project offer terms.</span>
+                </label>
+                <div className="z-line">
+                  <button className="z-primary" disabled={!agree || signature.trim().length < 2}>
+                    Sign offer
+                  </button>
+                  <button type="button" onClick={() => setSigningId(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+            {offer.stage === 'signed' && (
+              <p className="z-sub">Signed and awaiting project activation.</p>
+            )}
+          </div>
+        );
+      })}
+    </article>
+  );
+}
+
 type PendingAction =
   | { kind: 'verify'; person: string; employee: string }
   | { kind: 'rejectLink'; person: string; employee: string }
@@ -159,6 +274,8 @@ export function Workforce({ d, p, save }: Props) {
   const [offerError, setOfferError] = useState('');
   const [appointText, setAppointText] = useState('');
   const [appointError, setAppointError] = useState('');
+  const [qualifyEmployee, setQualifyEmployee] = useState('');
+  const [qualifyTest, setQualifyTest] = useState('');
 
   if (!d.workforce) return null;
   const people: Row[] = d.people || [];
@@ -306,7 +423,7 @@ export function Workforce({ d, p, save }: Props) {
         <details className="z-block">
           <summary>Manager appointments (p2.appoint)</summary>
           <p className="z-sub">
-            Approve a project manager appointment for a verified ACES Leads handoff before project creation.
+            Optional ACES Leads integration: approve a project manager appointment for a verified ACES Leads handoff before creating a Leads-linked project.
           </p>
           {d.appointments?.length > 0 && (
             <div style={{ display: 'grid', gap: 6, marginBottom: 10 }}>
@@ -358,14 +475,30 @@ export function Workforce({ d, p, save }: Props) {
     );
 
   if (!d.assignments) return null;
+  const isLinked = Boolean(d.linkedProject);
   const verifiedPeople: Row[] = d.verifiedPeople || [];
+  const directEmployees: Row[] = d.directEmployees || [];
+  const coverageTests = [
+    ...new Set(((d.staffing?.coverage || []) as Coverage[]).map((n) => n.qualificationTest).filter(Boolean)),
+  ];
   const verifiedMap = new Map<string, string>(
     verifiedPeople.map((v: Row) => [String(v.person), v.name ? `${v.name} (${shortId(String(v.person))})` : shortId(String(v.person))]),
+  );
+  const directMap = new Map<string, string>(
+    directEmployees.map((emp: Row) => [String(emp.id), `${emp.name} (${emp.email})`]),
   );
 
   return (
     <article className="z-card">
-      <h2>Project assignments</h2>
+      <div className="z-sec-head" style={{ alignItems: 'center', marginBottom: 6 }}>
+        <h2 style={{ margin: 0 }}>Project assignments</h2>
+        <span className="z-pill">{isLinked ? 'Leads-linked project' : 'Direct Workzone project'}</span>
+      </div>
+      <p className="z-sub" style={{ marginBottom: 12 }}>
+        {isLinked
+          ? 'Created through the optional ACES Leads handoff. Offers require Careers verification and non-admin Project Manager activation.'
+          : 'Managed directly in Workzone without an ACES Leads handoff. Issue internal offers to existing employees or verified applicants, record project qualifications, and activate eligible contributors.'}
+      </p>
       {confirming && (
         <div className="z-block" role="region" aria-label="Confirm action" style={{ borderColor: 'var(--accent, #2563eb)' }}>
           <strong>Confirm action</strong>
@@ -389,7 +522,13 @@ export function Workforce({ d, p, save }: Props) {
         </div>
       )}
       {d.assignments.map((a: Row) => {
-        const displayName = a.employee_name || verifiedMap.get(String(a.person)) || shortId(String(a.person));
+        const displayName =
+          a.employee_name ||
+          verifiedMap.get(String(a.person)) ||
+          directMap.get(String(a.person)) ||
+          shortId(String(a.person));
+        const isSelf = Boolean(d.me && a.employee_id && String(a.employee_id) === String(d.me));
+        const canActivate = a.stage === 'signed' && !a.ended && (!isLinked || !d.admin) && !isSelf;
         return (
           <div key={a.id} className="z-block">
             <strong>
@@ -398,9 +537,14 @@ export function Workforce({ d, p, save }: Props) {
             <p>
               {a.ended ? 'Ended' : a.stage || 'Closed'} · {shortId(a.id)}
             </p>
-            {a.stage === 'signed' && !a.ended && d.admin && (
+            {a.stage === 'signed' && !a.ended && isLinked && d.admin && (
               <p className="z-sub">
                 Signed · Assigned Project Manager activates contributor (separation of duties).
+              </p>
+            )}
+            {a.stage === 'signed' && !a.ended && !isLinked && isSelf && (
+              <p className="z-sub">
+                Signed · Another administrator or assigned Project Manager must activate this offer.
               </p>
             )}
             {!a.ended && (
@@ -415,7 +559,7 @@ export function Workforce({ d, p, save }: Props) {
                     Confirm pass · {a.passed_test}
                   </button>
                 )}
-                {a.stage === 'signed' && !d.admin && (
+                {canActivate && (
                   <button
                     type="button"
                     onClick={() => save('p5.activate', { offerId: a.offer, projectId: p })}
@@ -440,6 +584,76 @@ export function Workforce({ d, p, save }: Props) {
           </div>
         );
       })}
+      {!isLinked && coverageTests.length > 0 && directEmployees.length > 0 && (
+        <details className="z-block">
+          <summary>Record project qualification</summary>
+          <p className="z-sub">
+            Record a pass or fail for a configured qualification test on this direct Workzone project.
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!qualifyEmployee || !qualifyTest) return;
+              await save('p5.qualify', {
+                applicant: qualifyEmployee,
+                test: qualifyTest,
+                passed: true,
+              });
+            }}
+          >
+            <div className="z-grid">
+              <label>
+                Employee
+                <select
+                  required
+                  value={qualifyEmployee}
+                  onChange={(e) => setQualifyEmployee(e.target.value)}
+                >
+                  <option value="">Select active employee</option>
+                  {directEmployees.map((emp: Row) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} · {emp.email}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Qualification test
+                <select
+                  required
+                  value={qualifyTest}
+                  onChange={(e) => setQualifyTest(e.target.value)}
+                >
+                  <option value="">Select test</option>
+                  {coverageTests.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="z-line" style={{ marginTop: 8 }}>
+              <button className="z-primary" type="submit">
+                Record pass
+              </button>
+              <button
+                type="button"
+                disabled={!qualifyEmployee || !qualifyTest}
+                onClick={() =>
+                  void save('p5.qualify', {
+                    applicant: qualifyEmployee,
+                    test: qualifyTest,
+                    passed: false,
+                  })
+                }
+              >
+                Record fail
+              </button>
+            </div>
+          </form>
+        </details>
+      )}
       {d.admin && (
         <>
           <datalist id="wz-verified-applicants">
@@ -448,6 +662,12 @@ export function Workforce({ d, p, save }: Props) {
                 {v.name ? `${v.name} · ${v.person}` : v.person}
               </option>
             ))}
+            {!isLinked &&
+              directEmployees.map((emp: Row) => (
+                <option key={emp.id} value={emp.id}>
+                  {`${emp.name} · Direct Workzone employee`}
+                </option>
+              ))}
           </datalist>
           {d.staffing.coverage.map((n: Coverage) => (
             <details key={n.role}>
@@ -468,7 +688,7 @@ export function Workforce({ d, p, save }: Props) {
                   setConfirming({
                     kind: 'issue',
                     replacing: Boolean(previous),
-                    label: verifiedMap.get(applicant) || shortId(applicant),
+                    label: verifiedMap.get(applicant) || directMap.get(applicant) || shortId(applicant),
                     payload: {
                       applicant,
                       previous,
@@ -487,8 +707,15 @@ export function Workforce({ d, p, save }: Props) {
                 }}
               >
                 <label>
-                  Verified applicant ID
-                  <input required name="applicant" list="wz-verified-applicants" placeholder="Select or paste applicant ID" />
+                  {isLinked ? 'Verified applicant ID' : 'Employee or verified applicant ID'}
+                  <input
+                    required
+                    name="applicant"
+                    list="wz-verified-applicants"
+                    placeholder={
+                      isLinked ? 'Select or paste applicant ID' : 'Select Workzone employee or applicant ID'
+                    }
+                  />
                 </label>
                 <label>
                   Scope

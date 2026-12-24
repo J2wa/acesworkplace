@@ -23,6 +23,37 @@ const money = (cents: number) =>
     maximumFractionDigits: 2,
   }).format(cents / 100);
 
+const STATUS_LABELS: Record<string, string> = {
+  submitted: 'Submitted',
+  under_review: 'Under Review',
+  shortlisted: 'Shortlisted',
+  accepted: 'Accepted',
+  waitlisted: 'Waitlisted',
+  not_selected: 'Not Selected',
+  withdrawn: 'Withdrawn',
+};
+
+const BLOCKER_LABELS: Record<string, string> = {
+  inactive_account: 'Inactive account',
+  exited_account: 'Offboarded',
+  onboarding_restricted: 'Awaiting activation',
+  missing_credentials: 'Credentials not set',
+  onboarding_incomplete: 'Onboarding incomplete',
+};
+
+const humanizeCode = (value: string) =>
+  value.replaceAll('_', ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+const statusTone = (status: string) => {
+  if (status === 'accepted' || status === 'open') return 'active';
+  if (['submitted', 'under_review', 'shortlisted', 'waitlisted'].includes(status)) return 'pending';
+  if (status === 'not_selected') return 'returned';
+  return 'inactive';
+};
+
+const formatStatus = (status: string) => STATUS_LABELS[status] || humanizeCode(status);
+const formatBlocker = (blocker: string) => BLOCKER_LABELS[blocker] || humanizeCode(blocker);
+
 type Question = { id: string; label: string; required: boolean };
 
 type AvailableProject = {
@@ -157,6 +188,18 @@ export function AvailableProjectsView({
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  useEffect(() => {
+    if (!applyTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        setApplyTarget(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [applyTarget, busy]);
+
   const filtered = projects.filter((p) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -258,7 +301,7 @@ export function AvailableProjectsView({
         </div>
       )}
 
-      {error && (
+      {error && !applyTarget && (
         <div role="alert" className="notice error" style={{ marginBottom: 12 }}>
           <AlertCircle size={16} />
           <span>{error}</span>
@@ -275,7 +318,7 @@ export function AvailableProjectsView({
                   <h3 style={{ margin: 0 }}>{p.projectName}</h3>
                   <small className="cell-sub">{p.roleTitle}</small>
                 </div>
-                <span className="badge">
+                <span className={`badge ${p.alreadyAssigned ? 'paid' : p.remainingSlots > 0 ? 'active' : 'inactive'}`}>
                   <span />
                   {p.alreadyAssigned ? 'Assigned' : `${p.remainingSlots} slot${p.remainingSlots === 1 ? '' : 's'} left`}
                 </span>
@@ -311,7 +354,7 @@ export function AvailableProjectsView({
                   </button>
                 ) : p.myApplicationStatus && p.myApplicationStatus !== 'withdrawn' ? (
                   <button type="button" className="button" onClick={() => setTab('applications')}>
-                    <CheckCircle2 size={15} /> Status: {p.myApplicationStatus}
+                    <CheckCircle2 size={15} /> Status: {formatStatus(p.myApplicationStatus)}
                   </button>
                 ) : (
                   <button
@@ -319,6 +362,7 @@ export function AvailableProjectsView({
                     className="button primary"
                     disabled={readOnlyPreview || p.remainingSlots === 0 || busy}
                     onClick={() => {
+                      setError('');
                       setApplyTarget(p);
                       setAnswers({});
                       setAvailabilityNote('');
@@ -364,9 +408,9 @@ export function AvailableProjectsView({
                       {a.expectedWorkload && <small className="cell-sub">{a.expectedWorkload}</small>}
                     </td>
                     <td>
-                      <span className="badge">
+                      <span className={`badge ${statusTone(a.status)}`}>
                         <span />
-                        {a.statusLabel}
+                        {a.statusLabel || formatStatus(a.status)}
                       </span>
                     </td>
                     <td>{a.decisionNote || '—'}</td>
@@ -450,6 +494,12 @@ export function AvailableProjectsView({
                     />
                   </label>
                 ))}
+                {error && (
+                  <div role="alert" className="error-inline">
+                    <AlertCircle size={15} />
+                    <span>{error}</span>
+                  </div>
+                )}
               </div>
               <div className="modal-footer">
                 <button type="button" className="button" disabled={busy} onClick={() => setApplyTarget(null)}>
@@ -511,6 +561,19 @@ export function ProjectMarketplaceAdmin({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [loadOpenings]);
+
+  useEffect(() => {
+    if (!editing && !reviewProject) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        if (editing) setEditing(null);
+        else setReviewProject(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [editing, reviewProject, busy]);
 
   async function saveOpening(e: React.FormEvent) {
     e.preventDefault();
@@ -596,7 +659,7 @@ export function ProjectMarketplaceAdmin({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Review action failed.');
       const conflictText = data.conflicts?.length ? ` (${data.conflicts.length} skipped/conflict)` : '';
-      onNotice(`Updated ${data.updated?.length ?? 0} application(s) to ${decision}${conflictText}.`);
+      onNotice(`Updated ${data.updated?.length ?? 0} application(s) to ${formatStatus(decision)}${conflictText}.`);
       setSelectedIds([]);
       await openApplicantReview(reviewProject.projectId);
       await loadOpenings();
@@ -608,6 +671,13 @@ export function ProjectMarketplaceAdmin({
     }
   }
 
+  const selectableApplicantIds = (reviewProject?.applicants ?? [])
+    .filter((a) => !['accepted', 'withdrawn'].includes(a.status))
+    .map((a) => a.id);
+  const selectedApplicantCount = selectableApplicantIds.filter((id) => selectedIds.includes(id)).length;
+  const allApplicantsSelected =
+    selectableApplicantIds.length > 0 && selectedApplicantCount === selectableApplicantIds.length;
+
   return (
     <section className="card" style={{ marginTop: 22 }}>
       <div className="card-title">
@@ -617,7 +687,7 @@ export function ProjectMarketplaceAdmin({
         </div>
       </div>
 
-      {error && (
+      {error && !editing && !reviewProject && (
         <div role="alert" className="notice error" style={{ marginBottom: 12 }}>
           <AlertCircle size={16} />
           <span>{error}</span>
@@ -644,7 +714,7 @@ export function ProjectMarketplaceAdmin({
                   <small className="cell-sub">{o.roleTitle || o.projectRole}</small>
                 </td>
                 <td>
-                  <span className="badge">
+                  <span className={`badge ${o.isOpen ? 'active' : 'inactive'}`}>
                     <span />
                     {o.isOpen ? 'Open' : 'Closed'}
                   </span>
@@ -661,7 +731,14 @@ export function ProjectMarketplaceAdmin({
                 <td>{o.visibility === 'groups' ? `Groups: ${o.talentGroups.join(', ')}` : 'All active'}</td>
                 <td>
                   <div className="record-actions">
-                    <button type="button" className="button row-action" onClick={() => setEditing({ ...o })}>
+                    <button
+                      type="button"
+                      className="button row-action"
+                      onClick={() => {
+                        setError('');
+                        setEditing({ ...o });
+                      }}
+                    >
                       <Settings2 size={14} /> Configure
                     </button>
                     <button type="button" className="button row-action" onClick={() => void openApplicantReview(o.projectId)}>
@@ -778,6 +855,12 @@ export function ProjectMarketplaceAdmin({
                   Eligibility criteria
                   <input value={editing.eligibilityCriteria} onChange={(e) => setEditing({ ...editing, eligibilityCriteria: e.target.value })} />
                 </label>
+                {error && (
+                  <div role="alert" className="error-inline">
+                    <AlertCircle size={15} />
+                    <span>{error}</span>
+                  </div>
+                )}
               </div>
               <div className="modal-footer">
                 <button type="button" className="button" disabled={busy} onClick={() => setEditing(null)}>
@@ -831,7 +914,18 @@ export function ProjectMarketplaceAdmin({
                 <table>
                   <thead>
                     <tr>
-                      <th />
+                      <th>
+                        <input
+                          type="checkbox"
+                          aria-label="Select all reviewable applicants"
+                          disabled={!selectableApplicantIds.length || busy}
+                          checked={allApplicantsSelected}
+                          ref={(el) => {
+                            if (el) el.indeterminate = selectedApplicantCount > 0 && !allApplicantsSelected;
+                          }}
+                          onChange={(e) => setSelectedIds(e.target.checked ? selectableApplicantIds : [])}
+                        />
+                      </th>
                       <th>Participant</th>
                       <th>Availability / experience</th>
                       <th>Eligibility</th>
@@ -862,11 +956,17 @@ export function ProjectMarketplaceAdmin({
                           <small className="cell-sub">{a.availabilityNote || '—'}</small>
                           <small className="cell-sub">{a.experienceNote || ''}</small>
                         </td>
-                        <td>{a.eligible ? 'Eligible' : a.eligibilityBlocker || 'Ineligible'}</td>
                         <td>
-                          <span className="badge">
+                          {a.eligible
+                            ? 'Eligible'
+                            : a.eligibilityBlocker
+                              ? formatBlocker(a.eligibilityBlocker)
+                              : 'Ineligible'}
+                        </td>
+                        <td>
+                          <span className={`badge ${statusTone(a.status)}`}>
                             <span />
-                            {a.statusLabel}
+                            {a.statusLabel || formatStatus(a.status)}
                           </span>
                         </td>
                         <td>
@@ -897,9 +997,15 @@ export function ProjectMarketplaceAdmin({
                   </tbody>
                 </table>
               </div>
+              {error && (
+                <div role="alert" className="error-inline" style={{ marginTop: 12 }}>
+                  <AlertCircle size={15} />
+                  <span>{error}</span>
+                </div>
+              )}
             </div>
             <div className="modal-footer">
-              <button type="button" className="button" onClick={() => setReviewProject(null)}>
+              <button type="button" className="button" disabled={busy} onClick={() => setReviewProject(null)}>
                 Close
               </button>
             </div>

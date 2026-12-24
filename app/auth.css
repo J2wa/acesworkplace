@@ -576,6 +576,19 @@ main.auth-shell > section {
   text-decoration: underline;
 }
 
+.auth-forgot-link {
+  justify-self: end;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+  margin: -4px 0 6px;
+}
+
+.auth-forgot-link:hover {
+  text-decoration: underline;
+}
+
 /* Loading screen parity */
 main.auth-loading {
   width: 100%;

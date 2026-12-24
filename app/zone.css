@@ -3215,6 +3215,11 @@ a.z-compact-row:hover {
   .main-shell .timer-bar {
     bottom: calc(64px + env(safe-area-inset-bottom));
   }
+
+  .toast {
+    bottom: calc(136px + env(safe-area-inset-bottom));
+    z-index: 45;
+  }
 }
 
 @media (max-width: 460px) {

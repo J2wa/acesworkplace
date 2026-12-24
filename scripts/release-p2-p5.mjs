@@ -73,6 +73,13 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     '0026 migration',
   );
   if (detection.objects.length !== 2) throw new Error('Incomplete 0026 migration');
+  const directName = '0027_direct_employee_assignment.sql';
+  const direct = parseSqlFile(
+    '../drizzle/' + directName,
+    /^CREATE (TABLE|INDEX) IF NOT EXISTS (wz_direct_assignment_history|idx_wz_direct_assign_\w+)\b/,
+    '0027 migration',
+  );
+  if (direct.objects.length !== 4) throw new Error('Incomplete 0027 migration');
   const triggers = includeTriggers
     ? parseSqlFile(
         '../scripts/p5-enforcement-triggers.sql',
@@ -80,9 +87,28 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
         'P5 trigger',
       )
     : null;
+  const directTriggerName = 'p5-direct-assignment-trigger.sql';
+  const directTrigger = includeTriggers
+    ? (() => {
+        const source = readFileSync(new URL('../scripts/' + directTriggerName, import.meta.url), 'utf8');
+        const checksum = createHash('sha256').update(source).digest('hex');
+        const statements = source
+          .split('--> statement-breakpoint')
+          .map(stripLeadingComments)
+          .filter(Boolean);
+        if (
+          statements.length !== 2 ||
+          statements[0] !== 'DROP TRIGGER IF EXISTS p5_membership;' ||
+          !/^CREATE TRIGGER p5_membership BEFORE INSERT ON project_assignments\b/.test(statements[1])
+        ) {
+          throw new Error('Unexpected P5 direct assignment trigger script');
+        }
+        return { checksum, statements };
+      })()
+    : null;
 
-  const expectedObjects = [...mig0021.objects, ...unified.objects, ...reset.objects, ...detection.objects, ...(triggers ? triggers.objects : [])];
-  const allStatements = [...mig0021.statements, ...unified.statements, ...reset.statements, ...detection.statements, ...(triggers ? triggers.statements : [])];
+  const expectedObjects = [...mig0021.objects, ...unified.objects, ...reset.objects, ...detection.objects, ...direct.objects, ...(triggers ? triggers.objects : [])];
+  const allStatements = [...mig0021.statements, ...unified.statements, ...reset.statements, ...detection.statements, ...direct.statements, ...(triggers ? triggers.statements : [])];
   const now = Date.now();
 
   const tx = await db.transaction('write');
@@ -118,6 +144,12 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     });
     const detectionRecord = await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[detectionName]});
     if (detectionRecord.rows[0]?.checksum !== detection.checksum) throw new Error('Migration 0026 checksum changed');
+    await tx.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+      args: [directName, direct.checksum, now],
+    });
+    const directRecord = await tx.execute({sql:'SELECT checksum FROM workhub_migrations WHERE name=?',args:[directName]});
+    if (directRecord.rows[0]?.checksum !== direct.checksum) throw new Error('Migration 0027 checksum changed');
     const name = '0024_returning_employee.sql';
     const source = readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8');
     const checksum = createHash('sha256').update(source).digest('hex');
@@ -134,11 +166,24 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     const index = (await tx.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='wz_onboarding_active_applicant'")).rows[0];
     if (!String(index?.sql).includes("NOT IN ('active_assigned','expired','failed','withdrawn','cancelled')"))
       throw new Error('Pending onboarding uniqueness check failed');
-    if (triggers) {
+    if (triggers && directTrigger) {
       await tx.execute({
         sql: 'INSERT OR IGNORE INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
         args: ['p5-enforcement-triggers.sql', triggers.checksum, now],
       });
+      const prevDirectTrigger = (
+        await tx.execute({ sql: 'SELECT checksum FROM workhub_migrations WHERE name=?', args: [directTriggerName] })
+      ).rows[0];
+      if (prevDirectTrigger && prevDirectTrigger.checksum !== directTrigger.checksum) {
+        throw new Error('Applied trigger script changed: ' + directTriggerName);
+      }
+      if (!prevDirectTrigger) {
+        await tx.batch(directTrigger.statements);
+        await tx.execute({
+          sql: 'INSERT INTO workhub_migrations(name, checksum, applied_at) VALUES(?,?,?)',
+          args: [directTriggerName, directTrigger.checksum, now],
+        });
+      }
     }
 
     const schemaRows = (
@@ -169,6 +214,68 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
   } finally {
     tx.close();
   }
+
+  const offersName = '0028_direct_project_offers.sql';
+  const offersSource = readFileSync(new URL('../drizzle/' + offersName, import.meta.url), 'utf8');
+  const offersChecksum = createHash('sha256').update(offersSource).digest('hex');
+  const offersApplied = (
+    await db.execute({ sql: 'SELECT checksum FROM workhub_migrations WHERE name=?', args: [offersName] })
+  ).rows[0];
+  if (offersApplied && offersApplied.checksum !== offersChecksum) {
+    throw new Error('Migration 0028 checksum changed');
+  }
+  const assignmentSql = String(
+    (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_assignments'")).rows[0]?.sql ?? '',
+  );
+  const currentViewSql = String(
+    (await db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='p5_current'")).rows[0]?.sql ?? '',
+  );
+  const needsOffersMigration =
+    !offersApplied || /wz_links/i.test(assignmentSql) || !/COALESCE/i.test(currentViewSql);
+  if (needsOffersMigration) {
+    const beforeOffers = (await db.execute(snapshot)).rows[0];
+    const statements = offersSource
+      .split('--> statement-breakpoint')
+      .map(stripLeadingComments)
+      .filter(Boolean);
+    const isOffPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*OFF|legacy_alter_table\s*=\s*ON)\s*;?$/i.test(s);
+    const isOnPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*ON|legacy_alter_table\s*=\s*OFF)\s*;?$/i.test(s);
+    const pre = [];
+    const post = [];
+    const inner = [];
+    for (const s of statements) {
+      if (!inner.length && isOffPragma(s)) pre.push(s.replace(/;?$/, ';'));
+      else if (isOnPragma(s)) post.push(s.replace(/;?$/, ';'));
+      else inner.push(s.replace(/;?$/, ';'));
+    }
+    const script = [...pre, 'BEGIN IMMEDIATE;', ...inner, 'COMMIT;', ...post].join('\n');
+    await db.executeMultiple(script);
+    const fkIssues = await db.execute('PRAGMA foreign_key_check');
+    if (fkIssues.rows.length) {
+      throw new Error('Foreign key check failed after ' + offersName);
+    }
+    const afterAssignmentSql = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_assignments'")).rows[0]?.sql ?? '',
+    );
+    const afterCurrentViewSql = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='p5_current'")).rows[0]?.sql ?? '',
+    );
+    if (
+      /wz_links/i.test(afterAssignmentSql) ||
+      !/REFERENCES\s+projects\s*\(\s*id\s*\)/i.test(afterAssignmentSql) ||
+      !/COALESCE/i.test(afterCurrentViewSql)
+    ) {
+      throw new Error('Direct project offers schema verification failed.');
+    }
+    const afterOffers = (await db.execute(snapshot)).rows[0];
+    if (snapshotChanged(beforeOffers, afterOffers)) {
+      throw new Error('Historical totals changed during migration 0028.');
+    }
+    await db.execute({
+      sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+      args: [offersName, offersChecksum, now],
+    });
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -183,6 +290,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await releaseP2P5(db, { includeTriggers });
       console.log('Account detection migration 0026 verified.');
       console.log('Password recovery migration 0025 verified.');
+      console.log('Direct employee assignment migration 0027 verified.');
+      console.log('Direct project offers migration 0028 verified.');
       console.log('Migration 0024 verified. Employee, password, membership, agreement and signature counts preserved.');
       console.log('Unified migration 0023 verified (7 tables, 8 indexes, checksum and historical totals).');
       console.log(
