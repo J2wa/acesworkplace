@@ -234,22 +234,23 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     !offersApplied || /wz_links/i.test(assignmentSql) || !/COALESCE/i.test(currentViewSql);
   if (needsOffersMigration) {
     const beforeOffers = (await db.execute(snapshot)).rows[0];
+    const p5Snapshot = `SELECT
+      (SELECT count(*) FROM p5_assignments) assignments,
+      (SELECT count(*) FROM p5_offers) offers,
+      (SELECT count(*) FROM p5_decisions) decisions`;
+    const beforeP5 = (await db.execute(p5Snapshot)).rows[0];
     const statements = offersSource
       .split('--> statement-breakpoint')
       .map(stripLeadingComments)
       .filter(Boolean);
-    const isOffPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*OFF|legacy_alter_table\s*=\s*ON)\s*;?$/i.test(s);
-    const isOnPragma = (s) => /^PRAGMA\s+(foreign_keys\s*=\s*ON|legacy_alter_table\s*=\s*OFF)\s*;?$/i.test(s);
-    const pre = [];
-    const post = [];
-    const inner = [];
-    for (const s of statements) {
-      if (!inner.length && isOffPragma(s)) pre.push(s.replace(/;?$/, ';'));
-      else if (isOnPragma(s)) post.push(s.replace(/;?$/, ';'));
-      else inner.push(s.replace(/;?$/, ';'));
-    }
-    const script = [...pre, 'BEGIN IMMEDIATE;', ...inner, 'COMMIT;', ...post].join('\n');
-    await db.executeMultiple(script);
+    const extraTriggers = (
+      await db.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name<>'p5_cleanup' AND sql IS NOT NULL AND (sql LIKE '%p5_assignments%' OR sql LIKE '%p5_current%' OR sql LIKE '%p5_eligible%' OR sql LIKE '%p5_members%' OR sql LIKE '%p5_ready%') ORDER BY name",
+      )
+    ).rows;
+    const dropTriggers = extraTriggers.map((r) => `DROP TRIGGER IF EXISTS "${String(r.name).replace(/"/g, '""')}"`);
+    const recreateTriggers = extraTriggers.map((r) => String(r.sql));
+    await db.migrate([...dropTriggers, ...statements, ...recreateTriggers]);
     const fkIssues = await db.execute('PRAGMA foreign_key_check');
     if (fkIssues.rows.length) {
       throw new Error('Foreign key check failed after ' + offersName);
@@ -257,19 +258,47 @@ export async function releaseP2P5(db, { includeTriggers = false } = {}) {
     const afterAssignmentSql = String(
       (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_assignments'")).rows[0]?.sql ?? '',
     );
+    const afterOffersSql = String(
+      (await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='p5_offers'")).rows[0]?.sql ?? '',
+    );
     const afterCurrentViewSql = String(
       (await db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='p5_current'")).rows[0]?.sql ?? '',
     );
     if (
       /wz_links/i.test(afterAssignmentSql) ||
       !/REFERENCES\s+projects\s*\(\s*id\s*\)/i.test(afterAssignmentSql) ||
+      !/REFERENCES\s+p5_assignments/i.test(afterOffersSql) ||
+      /p5_assignments_v2/i.test(afterOffersSql) ||
       !/COALESCE/i.test(afterCurrentViewSql)
     ) {
       throw new Error('Direct project offers schema verification failed.');
     }
+    const viewNames = new Set(
+      (
+        await db.execute(
+          "SELECT name FROM sqlite_master WHERE type='view' AND name IN ('p5_current','p5_eligible','p5_members','p5_ready')",
+        )
+      ).rows.map((r) => String(r.name)),
+    );
+    for (const v of ['p5_current', 'p5_eligible', 'p5_members', 'p5_ready']) {
+      if (!viewNames.has(v)) throw new Error('Missing view after migration 0028: ' + v);
+    }
+    await db.execute('SELECT count(*) c FROM p5_ready');
+    const triggerNames = new Set(
+      (await db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")).rows.map((r) => String(r.name)),
+    );
+    if (!triggerNames.has('p5_cleanup')) throw new Error('Missing trigger after migration 0028: p5_cleanup');
+    for (const r of extraTriggers) {
+      const name = String(r.name);
+      if (!triggerNames.has(name)) throw new Error('Missing trigger after migration 0028: ' + name);
+    }
     const afterOffers = (await db.execute(snapshot)).rows[0];
     if (snapshotChanged(beforeOffers, afterOffers)) {
       throw new Error('Historical totals changed during migration 0028.');
+    }
+    const afterP5 = (await db.execute(p5Snapshot)).rows[0];
+    if (snapshotChanged(beforeP5, afterP5)) {
+      throw new Error('P5 row counts changed during migration 0028.');
     }
     await db.execute({
       sql: 'INSERT OR IGNORE INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
