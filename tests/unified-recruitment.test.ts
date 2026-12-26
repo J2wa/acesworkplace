@@ -11,8 +11,9 @@ const CAREERS_TO_WZ_TOKEN = 'test-wz-careers-service-token-1234567890';
 const WZ_TO_CAREERS_TOKEN = 'test-careers-wz-service-token-1234567890';
 
 type MockApplicant = {
+  portalApplication?: boolean;
   onboardingConsent?: 'current' | 'missing' | 'withdrawn';
-  applications?: { applicationId: string; status: string; onboardingConsent: string }[];
+  applications?: { applicationId: string; status: string; portalApplication?: boolean; onboardingConsent: string }[];
   applicantId: string;
   fullName: string;
   email: string;
@@ -326,6 +327,28 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     })).status, 409);
     scopedApplicant.onboardingConsent = 'current';
 
+    // Only the selected application can supply the admin onboarding basis.
+    scopedApplicant.onboardingConsent = 'missing';
+    scopedApplicant.applications[0].portalApplication = true;
+    scopedApplicant.applications[0].status = 'submitted';
+    assert.equal((await check('other')).data.eligibleCount, 1);
+    assert.equal((await check('app-new')).data.eligibleCount, 0);
+    assert.equal((await check('wrong-owner')).status, 409);
+    scopedApplicant.portalApplication = true;
+    scopedApplicant.applications[0].portalApplication = false;
+    assert.equal((await check('other')).data.eligibleCount, 0);
+    scopedApplicant.consent.state = 'withdrawn';
+    for (const status of ['reviewing', 'shortlisted', 'not_selected', 'hired', 'submitted']) {
+      scopedApplicant.applicationStatus = status;
+      const preview = await check('app-new');
+      assert.equal(preview.data.eligibleCount, 1);
+      assert.equal(preview.data.items[0].portalApplication, true);
+      assert.equal(preview.data.items[0].consentCurrent, false);
+    }
+    scopedApplicant.banned = true;
+    assert.equal((await check('app-new')).data.eligibleCount, 0);
+    scopedApplicant.banned = false;
+
     // 4. Preview & confirm batch for cand-new, cand-existing, cand-conflict (simulating Careers sync failure first!)
     careers.setFailEvents(true);
     const previewRes = await call('recruitment/onboard/preview', 'POST', adminCookie, {
@@ -429,14 +452,15 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     assert.equal(inspectNew.status, 200);
     assert.equal(inspectNew.data.needsPassword, true);
 
-    scopedApplicant.onboardingConsent = 'withdrawn';
+    assert.equal((await client.execute({sql: 'SELECT consent_verified FROM wz_recruitment_onboardings WHERE id=?', args:[newItem.onboardingId]})).rows[0].consent_verified, 0);
+    scopedApplicant.portalApplication = false;
     assert.equal((await call('recruitment/onboard/resend', 'POST', adminCookie, {
       onboardingId: newItem.onboardingId,
     })).status, 409);
     assert.equal((await call('recruitment/onboard/complete', 'POST', '', {
       key: newToken, confirmEmailOwnership: true, password: 'CandidateOwnPassword!123',
     })).status, 409);
-    scopedApplicant.onboardingConsent = 'current';
+    scopedApplicant.portalApplication = true;
 
     // Rotate/resend token for cand-new -> old token revoked!
     const resendRes = await call('recruitment/onboard/resend', 'POST', adminCookie, {
@@ -467,17 +491,15 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
       ),
     );
 
-    // Withdrawn consent blocks activation!
-    careers.applicants.get('cand-new')!.consent.current = false;
-    careers.applicants.get('cand-new')!.consent.state = 'withdrawn';
+    // Losing the source application blocks activation. Talent-pool opt-out does not.
+    scopedApplicant.portalApplication = false;
     const blockedAct = await call('recruitment/onboard/activate', 'POST', adminCookie, {
       onboardingId: newItem.onboardingId,
     });
     assert.equal(blockedAct.status, 409);
 
-    // Restore consent -> activation succeeds & grants project assignment
-    careers.applicants.get('cand-new')!.consent.current = true;
-    careers.applicants.get('cand-new')!.consent.state = 'opted_in';
+    scopedApplicant.portalApplication = true;
+    assert.equal(scopedApplicant.consent.state, 'withdrawn');
     const actRes = await call('recruitment/onboard/activate', 'POST', adminCookie, {
       onboardingId: newItem.onboardingId,
     });
@@ -508,6 +530,10 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     assert.equal((await approve({...link,confirmed:false})).status,400);
     assert.equal((await approve({...link,employeeId:'emp-existing'})).status,409);
     const person=careers.applicants.get('cand-conflict')!;
+    person.portalApplication=true;
+    person.applicationStatus='reviewing';
+    person.consent.current=false;
+    person.consent.state='not_opted_in';
     person.emailVerified=false;
     assert.equal((await approve(link)).status,409);
     person.emailVerified=true;

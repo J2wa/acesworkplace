@@ -70,11 +70,13 @@ export const WORKZONE_ACCOUNT_STATUS_LABELS: Record<WorkzoneAccountStatus, strin
 type OnboardingConsent = 'current' | 'missing' | 'withdrawn';
 
 type CareersApplicantRecord = {
+  portalApplication?: boolean;
   onboardingConsent?: OnboardingConsent;
   applications?: {
     applicationId: string;
     status: string;
     jobTitle?: string;
+    portalApplication?: boolean;
     onboardingConsent?: OnboardingConsent;
   }[];
   applicantId: string;
@@ -251,17 +253,25 @@ type IdentityResolution =
       blockers: string[];
     };
 
+// This field is sourced only from the authenticated Careers read. The admin
+// supplies an application ID, never its source or a consent override.
+function isPortalApplication(record: CareersApplicantRecord) {
+  return record.portalApplication === true && Boolean(record.applicationId) &&
+    ['submitted', 'reviewing', 'shortlisted', 'hired', 'not_selected'].includes(record.applicationStatus ?? '');
+}
+
 // The top-level decision belongs only to Careers' default application.
 // A different selection must use its own decision, including withdrawals.
 function selectApplication(person: CareersApplicantRecord, applicationId: string) {
   if (person.applicationId === applicationId) return person;
   const chosen = person.applications?.find(a => a.applicationId === applicationId);
-  if (!chosen || chosen.status !== 'shortlisted') fail('Select a shortlisted application belonging to this candidate.', 409);
+  if (!chosen) fail('Select an application belonging to this candidate.', 409);
   return {
     ...person,
     applicationId,
     applicationStatus: chosen.status,
     appliedRole: chosen.jobTitle ?? null,
+    portalApplication: chosen.portalApplication === true,
     onboardingConsent: chosen.onboardingConsent,
   };
 }
@@ -280,24 +290,23 @@ async function recheckOnboarding(ob: Record<string, unknown>, actorId: string) {
   );
   const selected = selectApplication(applicant, String(ob.application_id));
   guard(selected.applicantId === ob.applicant_id && !selected.banned && !selected.ambiguousIdentity &&
-    selected.applicationStatus === 'shortlisted' &&
+    (isPortalApplication(selected) || selected.applicationStatus === 'shortlisted') &&
     selected.email.trim().toLowerCase() === String(ob.applicant_email).trim().toLowerCase(),
-    'Recheck the applicant, email and shortlisted application in Careers.', 409);
-  guard(onboardingConsent(selected) === 'current', 'Onboarding consent is missing, outdated or withdrawn.', 409);
+    'Recheck the applicant, email and application in Careers.', 409);
+  guard(isPortalApplication(selected) || onboardingConsent(selected) === 'current', 'Onboarding consent is missing, outdated or withdrawn.', 409);
   return selected;
 }
 
 async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Promise<IdentityResolution> {
   const blockers: string[] = [];
   if (applicant.banned) blockers.push('account_banned');
-  const consent = onboardingConsent(applicant);
-  if (consent === 'withdrawn') {
-    blockers.push('consent_withdrawn');
-  } else if (consent !== 'current') {
-    blockers.push('consent_missing_or_legacy');
+  if (!isPortalApplication(applicant)) {
+    const consent = onboardingConsent(applicant);
+    if (consent === 'withdrawn') blockers.push('consent_withdrawn');
+    else if (consent !== 'current') blockers.push('consent_missing_or_legacy');
+    if (applicant.applicationStatus !== 'shortlisted') blockers.push('not_shortlisted');
   }
   if (applicant.ambiguousIdentity) blockers.push('ambiguous_identity');
-  if (applicant.applicationStatus !== 'shortlisted') blockers.push('not_shortlisted');
 
   const activeOnboarding = await one(
     `SELECT id, status FROM wz_recruitment_onboardings WHERE applicant_id=? AND ${ACTIVE_STATUS_SQL} LIMIT 1`,
@@ -405,7 +414,8 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
 async function reviewableEmployee(person: CareersApplicantRecord) {
   const email = person.email.trim().toLowerCase();
   if (!person.emailVerified || person.banned || person.ambiguousIdentity || reserved(email) ||
-      onboardingConsent(person) !== 'current') return null;
+      (!isPortalApplication(person) && !person.applications?.some(a => a.portalApplication === true && a.applicationId) &&
+        onboardingConsent(person) !== 'current')) return null;
   const rows = await all(
     `SELECT u.id,u.name,u.email FROM users u
      WHERE lower(trim(u.email))=? AND u.role='EMPLOYEE' AND u.active=1
@@ -1450,6 +1460,7 @@ function buildPreviewHash(
     unsignedContracts: number;
     requiresAgreement: boolean;
     directAssignmentEligible: boolean;
+    portalApplication: boolean;
   }[],
 ) {
   return createHash('sha256')
@@ -1469,6 +1480,7 @@ function buildPreviewHash(
           i.unsignedContracts,
           i.requiresAgreement,
           i.directAssignmentEligible,
+          i.portalApplication,
         ]),
       ]),
     )
@@ -1571,6 +1583,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
         resolution: 'blocked' as const,
         existingWorkzoneUserId: null,
         emailVerified: false,
+        portalApplication: false,
         consentCurrent: false,
         blockers: ['careers_record_unavailable'],
         applicationId: null,
@@ -1594,7 +1607,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       if (project && await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', project.id, resolved.existingWorkzoneUserId)) {
         resolved.blockers.push('already_assigned_to_project');
       }
-      if (await one("SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND application_id=? AND status='active_assigned'", record.applicantId, record.applicationId)) {
+      if (!isPortalApplication(record) && await one("SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=? AND application_id=? AND status='active_assigned'", record.applicantId, record.applicationId)) {
         resolved.blockers.push('application_already_activated');
       }
       const gates = await evaluateExistingEmployeeGates(
@@ -1673,6 +1686,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       resolution: resolved.resolution,
       existingWorkzoneUserId: resolved.existingWorkzoneUserId,
       emailVerified: record.emailVerified,
+      portalApplication: isPortalApplication(record),
       consentCurrent: onboardingConsent(record) === 'current',
       blockers: resolved.blockers,
       applicationId: b.applicationMap?.[applicantId] ?? record.applicationId,
@@ -2278,11 +2292,12 @@ export async function confirmOnboardingBatch(
                  AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=u.id)
                  AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
                  AND NOT EXISTS(SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=u.id)
-                 AND NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=p.person AND application_id=? AND status='active_assigned')`,
+                 AND (?=1 OR NOT EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE applicant_id=p.person AND application_id=? AND status='active_assigned'))`,
                 item.applicantId,
                 createdUserId,
                 item.email.trim().toLowerCase(),
                 preview.targetProjectId,
+                item.portalApplication ? 1 : 0,
                 item.applicationId,
               ),
             )
@@ -2308,7 +2323,7 @@ export async function confirmOnboardingBatch(
               consent_verified, careers_email_verified_at, email_verified_at, email_verification_source,
               applicant_email, applicant_name, applied_role, invited_by, activated_by, activated_at,
               sync_sequence, created_at, updated_at
-            ) VALUES(?,?,?,?,?,'onboarding_invited',?,?,?,?,1,?,NULL,NULL,?,?,?,?,NULL,NULL,1,?,?)`,
+            ) VALUES(?,?,?,?,?,'onboarding_invited',?,?,?,?,?,?,NULL,NULL,?,?,?,?,NULL,NULL,1,?,?)`,
             onboardingId,
             item.applicantId,
             item.applicationId ?? null,
@@ -2318,6 +2333,7 @@ export async function confirmOnboardingBatch(
             preview.targetProjectId,
             preview.targetProjectName,
             preview.targetProjectId ? preview.targetProjectRole : null,
+            item.portalApplication ? 0 : 1,
             item.emailVerified ? now : null,
             item.email.toLowerCase(),
             item.fullName,
@@ -3091,8 +3107,8 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
     409,
   );
   guard(ob.email_verified_at != null, 'Candidate email verification is required.', 409);
-  guard(Number(ob.consent_verified) === 1, 'Onboarding consent is required.', 409);
   const current = await recheckOnboarding(ob, actor.id);
+  guard(isPortalApplication(current) || Number(ob.consent_verified) === 1, 'Onboarding consent is required.', 409);
   const returning = ob.identity_resolution === 'existing_verified_link';
   if (returning) {
     guard(current.emailVerified || ob.email_verification_source === 'onboarding_link_proof',
