@@ -22,6 +22,7 @@ import OnboardingEmailPreviewPanel, {
 type ProjectOption = { id: string; name: string; category: string | null };
 
 type ApplicantRow = {
+  portalApplication?: boolean;
   applicantId: string;
   fullName: string;
   email: string;
@@ -564,7 +565,7 @@ export default function RecruitmentPanel({
                       <td>
                         <span>{a.emailVerified ? 'Email verified' : 'Email unverified'}</span>
                         <small className="cell-sub">
-                          Talent pool: {a.consent.current ? 'Current' : humanizeCode(a.consent.state)} ·{' '}
+                          {a.portalApplication ? 'Careers application · no opt-in required' : <>Talent pool: {a.consent.current ? 'Current' : humanizeCode(a.consent.state)}</>} ·{' '}
                           {a.availability.availableHoursPerWeek != null
                             ? `${a.availability.availableHoursPerWeek}h/wk`
                             : 'Hours unset'}
