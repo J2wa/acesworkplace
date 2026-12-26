@@ -11,6 +11,8 @@ const CAREERS_TO_WZ_TOKEN = 'test-wz-careers-service-token-1234567890';
 const WZ_TO_CAREERS_TOKEN = 'test-careers-wz-service-token-1234567890';
 
 type MockApplicant = {
+  onboardingConsent?: 'current' | 'missing' | 'withdrawn';
+  applications?: { applicationId: string; status: string; onboardingConsent: string }[];
   applicantId: string;
   fullName: string;
   email: string;
@@ -302,6 +304,28 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     assert.equal(byId.get('cand-existing')?.workzoneResolution, 'existing_verified_link');
     assert.equal(byId.get('cand-conflict')?.workzoneResolution, 'conflict_ambiguous');
 
+    // A non-subscriber can consent to one application without authorizing any other.
+    const person = careers.applicants.get('cand-new')!;
+    person.consent = { state: 'not_opted_in', current: false, privacyNoticeVersion: null, decidedAt: null, withdrawnAt: null };
+    person.onboardingConsent = 'missing';
+    person.applications = [{ applicationId: 'other', status: 'shortlisted', onboardingConsent: 'current' }];
+    const scope = { applicantIds: ['cand-new'], targetProjectId: 'proj-target', targetProjectRole: 'Contributor' };
+    const check = (applicationId: string) => call('recruitment/onboard/preview', 'POST', adminCookie, {
+      ...scope, applicationMap: { 'cand-new': applicationId },
+    });
+    assert.equal((await check('app-new')).data.eligibleCount, 0);
+    assert.equal((await check('other')).data.eligibleCount, 1);
+    person.onboardingConsent = 'current';
+    person.applications[0].onboardingConsent = 'withdrawn';
+    assert.equal((await check('other')).data.eligibleCount, 0);
+    const approved = await check('app-new');
+    assert.equal(approved.data.eligibleCount, 1);
+    person.onboardingConsent = 'withdrawn';
+    assert.equal((await call('recruitment/onboard/confirm', 'POST', adminCookie, {
+      ...scope, previewHash: approved.data.previewHash, confirmed: true,
+    })).status, 409);
+    person.onboardingConsent = 'current';
+
     // 4. Preview & confirm batch for cand-new, cand-existing, cand-conflict (simulating Careers sync failure first!)
     careers.setFailEvents(true);
     const previewRes = await call('recruitment/onboard/preview', 'POST', adminCookie, {
@@ -404,6 +428,15 @@ test('Unified recruitment onboarding enforces roles, identity binding, email pro
     const inspectNew = await call('recruitment/onboard/inspect', 'POST', '', { key: newToken });
     assert.equal(inspectNew.status, 200);
     assert.equal(inspectNew.data.needsPassword, true);
+
+    person.onboardingConsent = 'withdrawn';
+    assert.equal((await call('recruitment/onboard/resend', 'POST', adminCookie, {
+      onboardingId: newItem.onboardingId,
+    })).status, 409);
+    assert.equal((await call('recruitment/onboard/complete', 'POST', '', {
+      key: newToken, confirmEmailOwnership: true, password: 'CandidateOwnPassword!123',
+    })).status, 409);
+    person.onboardingConsent = 'current';
 
     // Rotate/resend token for cand-new -> old token revoked!
     const resendRes = await call('recruitment/onboard/resend', 'POST', adminCookie, {
