@@ -67,7 +67,16 @@ export const WORKZONE_ACCOUNT_STATUS_LABELS: Record<WorkzoneAccountStatus, strin
   ambiguous_or_unavailable: 'Ambiguous match / unable to verify',
 };
 
+type OnboardingConsent = 'current' | 'missing' | 'withdrawn';
+
 type CareersApplicantRecord = {
+  onboardingConsent?: OnboardingConsent;
+  applications?: {
+    applicationId: string;
+    status: string;
+    jobTitle?: string;
+    onboardingConsent?: OnboardingConsent;
+  }[];
   applicantId: string;
   fullName: string;
   email: string;
@@ -242,12 +251,49 @@ type IdentityResolution =
       blockers: string[];
     };
 
+// The top-level decision belongs only to Careers' default application.
+// A different selection must use its own decision, including withdrawals.
+function selectApplication(person: CareersApplicantRecord, applicationId: string) {
+  if (person.applicationId === applicationId) return person;
+  const chosen = person.applications?.find(a => a.applicationId === applicationId);
+  if (!chosen || chosen.status !== 'shortlisted') fail('Select a shortlisted application belonging to this candidate.', 409);
+  return {
+    ...person,
+    applicationId,
+    applicationStatus: chosen.status,
+    appliedRole: chosen.jobTitle ?? null,
+    onboardingConsent: chosen.onboardingConsent,
+  };
+}
+
+function onboardingConsent(person: CareersApplicantRecord): OnboardingConsent {
+  if (person.consent.state === 'withdrawn') return 'withdrawn';
+  // Older Careers responses have no scoped field. Keep their original check.
+  if (person.onboardingConsent === undefined) return person.consent.current === true ? 'current' : 'missing';
+  return person.onboardingConsent;
+}
+
+async function recheckOnboarding(ob: Record<string, unknown>, actorId: string) {
+  const { applicant } = await callCareers<{ applicant: CareersApplicantRecord }>(
+    `/api/v1/workzone/recruitment/applicants/${encodeURIComponent(String(ob.applicant_id))}`,
+    'GET', actorId,
+  );
+  const selected = selectApplication(applicant, String(ob.application_id));
+  guard(selected.applicantId === ob.applicant_id && !selected.banned && !selected.ambiguousIdentity &&
+    selected.applicationStatus === 'shortlisted' &&
+    selected.email.trim().toLowerCase() === String(ob.applicant_email).trim().toLowerCase(),
+    'Recheck the applicant, email and shortlisted application in Careers.', 409);
+  guard(onboardingConsent(selected) === 'current', 'Onboarding consent is missing, outdated or withdrawn.', 409);
+  return selected;
+}
+
 async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Promise<IdentityResolution> {
   const blockers: string[] = [];
   if (applicant.banned) blockers.push('account_banned');
-  if (applicant.consent.state === 'withdrawn') {
+  const consent = onboardingConsent(applicant);
+  if (consent === 'withdrawn') {
     blockers.push('consent_withdrawn');
-  } else if (!applicant.consent.current) {
+  } else if (consent !== 'current') {
     blockers.push('consent_missing_or_legacy');
   }
   if (applicant.ambiguousIdentity) blockers.push('ambiguous_identity');
@@ -359,7 +405,7 @@ async function resolveApplicantIdentity(applicant: CareersApplicantRecord): Prom
 async function reviewableEmployee(person: CareersApplicantRecord) {
   const email = person.email.trim().toLowerCase();
   if (!person.emailVerified || person.banned || person.ambiguousIdentity || reserved(email) ||
-      !person.consent.current || person.consent.state==='withdrawn') return null;
+      onboardingConsent(person) !== 'current') return null;
   const rows = await all(
     `SELECT u.id,u.name,u.email FROM users u
      WHERE lower(trim(u.email))=? AND u.role='EMPLOYEE' AND u.active=1
@@ -1534,12 +1580,8 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       continue;
     }
     const selected = b.applicationMap?.[applicantId];
-    if (selected && selected !== record.applicationId) {
-      const choice = (record as CareersApplicantRecord & { applications?: { applicationId: string; status: string }[] })
-        .applications?.find((a) => a.applicationId === selected && a.status === 'shortlisted');
-      if (!choice) fail('Select a shortlisted application belonging to this candidate.', 409);
-      record = { ...record, applicationId: choice.applicationId, applicationStatus: choice.status };
-    }
+    guard(record.applicantId === applicantId, 'Careers returned a different applicant.', 409);
+    if (selected !== undefined) record = selectApplication(record, selected);
     const resolved = await resolveApplicantIdentity(record);
     const existing = resolved.resolution === 'existing_verified_link';
     let unsignedContracts = 0;
@@ -1631,7 +1673,7 @@ export async function previewOnboardingBatch(actorId: string, rawInput: unknown)
       resolution: resolved.resolution,
       existingWorkzoneUserId: resolved.existingWorkzoneUserId,
       emailVerified: record.emailVerified,
-      consentCurrent: record.consent.current,
+      consentCurrent: onboardingConsent(record) === 'current',
       blockers: resolved.blockers,
       applicationId: b.applicationMap?.[applicantId] ?? record.applicationId,
       appliedRole: record.appliedRole,
@@ -2719,6 +2761,15 @@ export async function completeOnboardingToken(req: Request, rawInput: unknown): 
     .parse(rawInput);
 
   const tokenHash = await sha(b.key);
+  // Check before consuming the token or writing credentials, outside the write transaction.
+  const pending = await one(
+    `SELECT o.applicant_id, o.application_id, o.applicant_email, o.invited_by
+       FROM wz_onboarding_tokens t JOIN wz_recruitment_onboardings o ON o.id=t.onboarding_id
+      WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>?`,
+    tokenHash, Date.now(),
+  );
+  guard(pending, 'This onboarding link is invalid, expired, revoked, or already used.', 409);
+  await recheckOnboarding(pending, String(pending.invited_by));
   const now = Date.now();
   const passwordHash = b.password ? await hashPassword(b.password) : null;
 
@@ -3040,25 +3091,12 @@ export async function activateOnboarding(actor: Actor, rawInput: unknown) {
     409,
   );
   guard(ob.email_verified_at != null, 'Candidate email verification is required.', 409);
-  guard(Number(ob.consent_verified) === 1, 'Talent-pool consent is required.', 409);
-
-  // Re-verify live Careers consent & ban state (fail closed).
-  const careers = await callCareers<{ applicant: CareersApplicantRecord }>(
-    `/api/v1/workzone/recruitment/applicants/${encodeURIComponent(String(ob.applicant_id))}`,
-    'GET',
-    actor.id,
-  );
-  guard(!careers.applicant.banned, 'Applicant account is blocked in Careers.', 409);
-  guard(careers.applicant.consent.current, 'Applicant consent is withdrawn or outdated in Careers.', 409);
-  const returning=ob.identity_resolution==='existing_verified_link';
+  guard(Number(ob.consent_verified) === 1, 'Onboarding consent is required.', 409);
+  const current = await recheckOnboarding(ob, actor.id);
+  const returning = ob.identity_resolution === 'existing_verified_link';
   if (returning) {
-    const current=careers.applicant as CareersApplicantRecord & {applications?: {applicationId:string;status:string}[]};
-    const shortlisted=current.applications?.some(a=>a.applicationId===ob.application_id && a.status==='shortlisted') ??
-      (current.applicationId===ob.application_id && current.applicationStatus==='shortlisted');
-    guard(shortlisted && current.applicantId===ob.applicant_id && !current.ambiguousIdentity &&
-      current.email.trim().toLowerCase()===String(ob.applicant_email).trim().toLowerCase() &&
-      (current.emailVerified || ob.email_verification_source==='onboarding_link_proof'),
-      'Recheck the employee email, identity and shortlisted application.',409);
+    guard(current.emailVerified || ob.email_verification_source === 'onboarding_link_proof',
+      'Recheck the employee email verification.', 409);
   }
 
   const now = Date.now();
@@ -3435,6 +3473,7 @@ export async function resendOnboardingLink(actor: Actor, rawInput: unknown) {
     409,
   );
 
+  await recheckOnboarding(ob, actor.id);
   const mailId = id();
   const live = isLiveOnboardingMailEnabled();
   const {nonce, rawToken} = issueKey(mailId, live);

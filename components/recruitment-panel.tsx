@@ -92,7 +92,7 @@ const RESOLUTION_BADGE: Record<string, { label: string; tone: string }> = {
 const BLOCKER_LABELS: Record<string, string> = {
   account_banned: 'Account banned',
   consent_withdrawn: 'Consent withdrawn',
-  consent_missing_or_legacy: 'Consent needs update',
+  consent_missing_or_legacy: 'Applicant can approve onboarding under Careers → My applications',
   ambiguous_identity: 'Ambiguous identity',
   not_shortlisted: 'Not shortlisted',
   duplicate_active_onboarding: 'Onboarding already active',
@@ -564,7 +564,7 @@ export default function RecruitmentPanel({
                       <td>
                         <span>{a.emailVerified ? 'Email verified' : 'Email unverified'}</span>
                         <small className="cell-sub">
-                          Consent: {a.consent.current ? 'Current' : humanizeCode(a.consent.state)} ·{' '}
+                          Talent pool: {a.consent.current ? 'Current' : humanizeCode(a.consent.state)} ·{' '}
                           {a.availability.availableHoursPerWeek != null
                             ? `${a.availability.availableHoursPerWeek}h/wk`
                             : 'Hours unset'}
