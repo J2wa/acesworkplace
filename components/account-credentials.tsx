@@ -108,6 +108,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               onChange={(e) => setLogin({ ...login, username: e.target.value })}
             />
           </label>
+          {!isAdmin && !url && <p>Use the platform link provided by your project manager to sign in.</p>}
           {url && (
             <a className="button" href={url} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={14} />

@@ -1,0 +1,214 @@
+// Run after pnpm build with node --import tsx tests/project-cards.browser.mjs.
+// Like foundation.browser.mjs, this uses the environment's Playwright installation.
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const dir = mkdtempSync(tmpdir() + '/http-accounts-');
+const s = () => randomBytes(32).toString('hex'),
+  password = s(),
+  external = s();
+const origin = 'http://127.0.0.1:31983';
+const env = {
+  PATH: process.env.PATH,
+  NODE_ENV: 'production',
+  APP_URL: origin,
+  TURSO_DATABASE_URL: 'file:' + dir + '/dev.db',
+  WORK_ACCOUNT_CREDENTIALS_KEY: s(),
+};
+Object.assign(process.env, env);
+execFileSync(process.execPath, ['scripts/migrate.mjs'], { env });
+const { getClient } = await import('../lib/database.ts');
+const { hashPassword } = await import('../lib/auth.ts');
+const { newAccountCredentialStatement } = await import('../lib/account-credentials.ts');
+const db = getClient();
+const passwordHash = await hashPassword(password);
+await db.batch(
+  [
+    {
+      sql: "INSERT INTO users(id,name,email,role,password_hash,created_at) VALUES('e','Test','test@example.test','EMPLOYEE',?,?)",
+      args: [passwordHash, Date.now()],
+    },
+    "INSERT INTO projects(id,name) VALUES('p','TAGALOG SPEECH QA')",
+    "INSERT INTO project_assignments VALUES('p','e')",
+    "INSERT INTO project_account_claiming VALUES('p',1)",
+  ],
+  'write',
+);
+for (const n of ['01', '02', '03', '04', '05']) {
+  const id = 't' + n;
+  await db.batch(
+    [
+      { sql: "INSERT INTO accounts(id,project_id,name) VALUES(?,'p',?)", args: [id, 'TL-' + n] },
+      newAccountCredentialStatement(id, { username: 'fixture' + n, password: external }),
+    ],
+    'write',
+  );
+}
+await db.execute("INSERT INTO project_links VALUES('p',1,'http://insecure.example.test',0,'')");
+let browser;
+const server = spawn(
+  process.execPath,
+  ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '31983'],
+  { env, stdio: ['ignore', 'pipe', 'pipe'] },
+);
+try {
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error('Startup timeout')), 15000);
+    server.stdout.on('data', (d) => {
+      if (/ready/i.test(String(d))) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    });
+  });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  const context = await browser.newContext();
+  await context.route('**/*', (r) =>
+    r
+      .request()
+      .url()
+      .startsWith(origin + '/')
+      ? r.continue()
+      : r.abort(),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.name));
+  page.setDefaultTimeout(7000);
+  const login = async (email = 'test@example.test') =>
+    assert.equal(
+      (
+        await context.request.post(origin + '/api/auth/login', {
+          headers: { Origin: origin },
+          data: { email, password },
+        })
+      ).status(),
+      200,
+    );
+  await login();
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const claim = button('Claim Account and Start Working');
+  const start = button('Start Working');
+  const dialog = page.getByRole('dialog', { name: 'Work Account' });
+  const check = async (locator) => {
+    await locator.waitFor();
+    assert(
+      await locator.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        return (
+          b.left >= -1 &&
+          b.right <= innerWidth + 1 &&
+          el.scrollWidth <= el.clientWidth + 1 &&
+          !el.closest('a')
+        );
+      }),
+      'work action should fit within viewport and have no enclosing link',
+    );
+  };
+  const paths = ['/', '/projects', '/work/Home', '/work/Project%20management'];
+  for (const width of [1440, 375, 320]) {
+    if (width === 375) await page.evaluate(() => localStorage.setItem('aces-theme', 'dark'));
+    await page.setViewportSize({ width, height: width > 600 ? 850 : 640 });
+    for (const path of paths) {
+      console.log('Checking', width, path);
+      await page.goto(origin + path);
+      await check(claim);
+      await claim.click();
+      await dialog.getByText('TL-03').waitFor();
+      await check(dialog);
+      assert.equal(await dialog.getByRole('radio').count(), 5);
+      assert(await button('Claim Account').isDisabled());
+      assert(
+        await button('Claim Account').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
+        'confirmation visible without scrolling',
+      );
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert(await claim.evaluate((el) => document.activeElement === el), 'focus returns after Escape');
+    }
+  }
+  await claim.click();
+  await dialog.getByText('TL-03').click();
+  page.once('dialog', (d) => d.dismiss());
+  await button('Claim Account').click();
+  assert(await button('Claim Account').isEnabled());
+  page.once('dialog', (d) => d.accept());
+  await button('Claim Account').click();
+  await dialog.getByText('My Work Account · TL-03').waitFor();
+  await dialog.getByText(/link provided by/).waitFor();
+  await check(dialog);
+  assert.equal(await dialog.getByRole('link').count(), 0);
+  assert.equal(await dialog.getByRole('radio').count(), 0);
+  await button('Reveal password').click();
+  await button('Hide password').waitFor();
+  await check(dialog);
+  await button('Close work account').click();
+  await check(start);
+  assert(await start.evaluate((el) => document.activeElement === el), 'focus returns after claim');
+  await context.request.post(origin + '/api/auth/logout', { headers: { Origin: origin }, data: {} });
+  await login();
+  await db.execute(
+    "UPDATE project_links SET work_url='https://platform.example.test' WHERE project_id='p'",
+  );
+  for (const path of paths) {
+    await page.goto(origin + path);
+    await check(start);
+    assert.equal(await claim.count(), 0);
+    await start.click();
+    await button('Reveal password').waitFor();
+    assert.equal(await dialog.getByRole('link').getAttribute('href'), 'https://platform.example.test/');
+    await check(dialog);
+    await button('Close work account').click();
+  }
+  // Exercise the transition on the other card surfaces and the all-assigned message.
+  for (const [i, path] of [...paths.slice(0, 3), '/projects'].entries()) {
+    await context.request.post(origin + '/api/auth/logout', { headers: { Origin: origin }, data: {} });
+    const id = 'member' + i;
+    const email = id + '@example.test';
+    await db.batch(
+      [
+        {
+          sql: "INSERT INTO users(id,name,email,role,password_hash,created_at) VALUES(?,'Test',?,'EMPLOYEE',?,?)",
+          args: [id, email, passwordHash, Date.now()],
+        },
+        { sql: "INSERT INTO project_assignments VALUES('p',?)", args: [id] },
+      ],
+      'write',
+    );
+    if (i === 3)
+      await db.execute(
+        "INSERT INTO work_account_controls(account_id,reserved) VALUES('t05',1) ON CONFLICT(account_id) DO UPDATE SET reserved=1",
+      );
+    await login(email);
+    await page.goto(origin + path);
+    await claim.click();
+    if (i === 3) {
+      await dialog
+        .getByText('All accounts are currently assigned. Please contact your project manager.')
+        .waitFor();
+      assert.equal(await button('Claim Account').count(), 0);
+      break;
+    }
+    await dialog.getByText(['TL-01', 'TL-02', 'TL-04'][i]).click();
+    page.once('dialog', (d) => d.accept());
+    await button('Claim Account').click();
+    await button('Reveal password').waitFor();
+    await button('Close work account').click();
+    await check(start);
+  }
+  assert.deepEqual(errors, []);
+  console.log('PASS project card states, layouts, confirmation, login privacy, persistence and focus');
+} finally {
+  await browser?.close();
+  db.close();
+  if (server.exitCode === null) {
+    server.kill();
+    await once(server, 'exit');
+  }
+  rmSync(dir, { recursive: true, force: true });
+}

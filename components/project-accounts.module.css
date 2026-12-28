@@ -96,3 +96,75 @@
   max-height: 280px;
   overflow: auto;
 }
+button.workAction.workAction {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 44px;
+  padding: 10px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: center;
+  white-space: normal;
+  text-wrap: balance;
+}
+.workAction svg {
+  flex-shrink: 0;
+}
+.panel.dialog {
+  margin: auto;
+  padding: clamp(16px, 4vw, 24px);
+  width: min(540px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 24%);
+}
+.dialog::backdrop {
+  background: rgb(9 20 43 / 55%);
+}
+:global(body):has(.dialog[open]) {
+  overflow: hidden;
+}
+.dialogHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+}
+.dialogHeader h2 {
+  font-size: 20px;
+  margin: 4px 0 0;
+}
+.dialogHeader button {
+  flex: none;
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0;
+}
+.dialog .grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+}
+.dialog .choice {
+  min-height: 56px;
+  padding: 10px;
+  gap: 8px;
+}
+.dialog .choice span {
+  min-width: 0;
+}
+.dialog .bar {
+  justify-content: flex-end;
+}
+.dialog > button {
+  width: 100%;
+  min-height: 44px;
+}

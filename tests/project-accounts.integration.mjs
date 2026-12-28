@@ -150,7 +150,13 @@ try {
   await call('admin', settings(false));
   assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
   for (const f of files.filter((f) => f > '0030_project_account_claiming.sql')) await migrate(f);
-  await call('admin', null, 200, 'workspace');
+  const card = async (who, project = 'p') =>
+    (await call(who, null, 200, 'workspace')).projects.find((p) => p.id === project);
+  assert.equal((await card('admin')).work_action, undefined);
+  assert.equal((await card('u')).work_action, 'support');
+  assert.equal((await card('manual')).work_action, 'start');
+  assert.equal(await card('outsider'), undefined);
+  assert.equal((await card('outsider', 'q')).work_action, 'start');
   await call('u', await select('03'), 403);
   await call('u', settings(true), 403);
   await call('admin', settings(true));
@@ -163,12 +169,15 @@ try {
   await call('off', await select('03'), 401);
   await call('u', { ...(await select('03')), account_id: 'other' }, 403);
   await credentials('u', 'other', 'reveal', 403);
+  assert.equal((await card('u')).work_action, 'claim');
   const candidate = await select('03');
   assert.equal((await send('u', candidate, accountPath, 'https://foreign.example.test')).status, 403);
   const race = await Promise.all(['u', 'v'].map((who) => send(who, candidate)));
   assert.deepEqual(race.map((r) => r.status).sort(), [200, 409]);
   const owner = race[0].ok ? 'u' : 'v',
     loser = owner === 'u' ? 'v' : 'u';
+  assert.equal((await card(owner)).work_action, 'start');
+  assert.equal((await card(loser)).work_action, 'claim');
   await call(loser, candidate, 409);
   await call(owner, await select('04'), 409);
   await call(owner, await select('03', 'release'), 403);
@@ -232,6 +241,7 @@ try {
   const signedIn = await send(owner, { email: owner + '@example.test', password: login }, 'auth/login');
   assert.equal(signedIn.status, 200);
   tokens[owner] = signedIn.headers.get('set-cookie').split(';')[0].split('=')[1];
+  assert.equal((await card(owner)).work_action, 'start');
   assert.equal((await list(owner)).items[0].id, '03');
   assert.equal((await credentials(owner, '03', 'reveal')).password, initial);
   await call('admin', settings(true));
@@ -271,12 +281,15 @@ try {
   await credentials('admin', '03', 'save', 200, rotation);
   await call('new', await select('03'), 403);
   await assign(200);
+  assert.equal((await card(owner)).work_action, 'claim');
+  assert.equal((await card('new')).work_action, 'start');
   await credentials(owner, '03', 'reveal', 403);
   assert.equal((await credentials('new', '03', 'reveal')).password, replacement);
   await sql("UPDATE project_links SET work_url='http://insecure.example.test' WHERE project_id='p'");
   assert.equal((await list()).unsafe, true);
   assert.equal((await credentials('new', '03')).login_url, '');
   await sql("DELETE FROM project_assignments WHERE project_id='p' AND user_id='new'");
+  assert.equal(await card('new'), undefined);
   await credentials('new', '03', 'read', 403);
   await credentials('new', '03', 'reveal', 403);
   await sql("INSERT INTO project_assignments VALUES('p','new')");
