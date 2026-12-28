@@ -1,7 +1,5 @@
 'use client';
 import { path } from './zone/shared';
-import { ProjectWorkAction } from './project-accounts';
-import {platformUrl} from '@/lib/platform-url';
 import { useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck,
@@ -99,6 +97,7 @@ export interface OverviewBentoProps {
   act: (path: string, body: Row, close?: boolean) => Promise<void>;
   mutate: (path: string, body: Row) => Promise<Row>;
   reload: () => Promise<void>;
+  renderProjectActions: (projectId: string) => React.ReactNode;
   approveTasks: (rows: Row[]) => Promise<void>;
   approveSelectedHours: () => Promise<void>;
   deleteLog: (kind: 'tasks' | 'time', row: Row) => Promise<void>;
@@ -1390,33 +1389,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                       </a>
 
                       <div className="overview-project-card__actions">
-                        {p.work_action ? (
-                          <ProjectWorkAction projectId={p.id} name={p.name} action={p.work_action}
-                            reload={reload} preview={data.employee_preview?.active} />
-                        ) : p.work_enabled === 1 && platformUrl(p.work_url) && (
-                          <a
-                            className="button primary row-action"
-                            href={platformUrl(p.work_url)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            Start working
-                            <ExternalLink size={12} />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          className={'button row-action' + (!p.work_action && !(p.work_enabled === 1 && platformUrl(p.work_url)) ? ' primary' : '')}
-                          onClick={e => {
-                            e.stopPropagation();
-                            open('task');
-                            setForm(prev => ({ ...prev, project_id: p.id, account_id: '' }));
-                          }}
-                        >
-                          <Plus size={13} />
-                          Log task
-                        </button>
+                        {props.renderProjectActions(p.id)}
                         {canTimer && (
                           isTracking ? (
                             <button

@@ -33,7 +33,10 @@ await db.batch(
       sql: "INSERT INTO users(id,name,email,role,password_hash,created_at) VALUES('e','Test','test@example.test','EMPLOYEE',?,?)",
       args: [passwordHash, Date.now()],
     },
-    "INSERT INTO projects(id,name) VALUES('p','TAGALOG SPEECH QA')",
+    "INSERT INTO projects(id,name) VALUES('a','Audio Review'),('p','TAGALOG SPEECH QA'),('z','Closed')",
+    "UPDATE projects SET status='archived' WHERE id='z'",
+    "INSERT INTO project_assignments VALUES('a','e'),('z','e')",
+    "INSERT INTO project_links VALUES('a',1,'https://example.test/work',0,'')",
     "INSERT INTO project_assignments VALUES('p','e')",
     "INSERT INTO project_account_claiming VALUES('p',1)",
   ],
@@ -92,8 +95,11 @@ try {
     );
   await login();
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const claim = button('Claim Account and Start Working');
-  const start = button('Start Working');
+  const actions = page.getByRole('group', { name: 'Actions for TAGALOG SPEECH QA' });
+  const start = actions.getByRole('button', { name: 'Start Working', exact: true });
+  const claim = start.filter({ hasText: 'Claim an account first' });
+  const log = actions.getByRole('button', { name: 'Log a Task', exact: true });
+  const projectPage = actions.getByRole('link', { name: 'Project Page', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Work Account' });
   const check = async (locator) => {
     await locator.waitFor();
@@ -104,13 +110,14 @@ try {
           b.left >= -1 &&
           b.right <= innerWidth + 1 &&
           el.scrollWidth <= el.clientWidth + 1 &&
-          !el.closest('a')
+          !el.parentElement.closest('a,button') &&
+          el.offsetHeight >= 44
         );
       }),
       'work action should fit within viewport and have no enclosing link',
     );
   };
-  const paths = ['/', '/projects', '/work/Home', '/work/Project%20management'];
+  const paths = ['/', '/projects', '/work/Home', '/work/Profile', '/work/Project%20management'];
   for (const width of [1440, 375, 320]) {
     if (width === 375) await page.evaluate(() => localStorage.setItem('aces-theme', 'dark'));
     await page.setViewportSize({ width, height: width > 600 ? 850 : 640 });
@@ -126,6 +133,27 @@ try {
         await page.goBack();
         await page.waitForURL(origin + '/');
       }
+      const direct = page.getByRole('group', { name: 'Actions for Audio Review' });
+      const externalWork = direct.getByRole('link', { name: 'Start Working', exact: true });
+      await check(externalWork);
+      assert.equal(await externalWork.getAttribute('href'), 'https://example.test/work');
+      assert.equal(await externalWork.getAttribute('target'), '_blank');
+      assert.equal(await page.getByRole('group', { name: 'Actions for Closed' }).count(), 0);
+      if (path === '/projects') {
+        await button('List view').click();
+        await check(projectPage);
+        await check(claim);
+        await check(log);
+        await button('Grid view').click();
+      }
+      await check(projectPage);
+      assert.equal(await projectPage.getAttribute('href'), '/projects/p');
+      await check(log);
+      await log.click();
+      const task = page.getByRole('dialog', { name: 'Log a task' });
+      assert.equal(await task.getByRole('combobox', { name: 'Project', exact: true }).inputValue(), 'p');
+      await button('Close dialog').click();
+      await task.waitFor({ state: 'hidden' });
       await check(claim);
       await claim.click();
       await dialog.getByText('TL-03').waitFor();

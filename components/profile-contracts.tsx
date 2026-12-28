@@ -94,6 +94,7 @@ type ProfilePayload = {
 type Props = {
   user: ContractUser;
   onPasswordChange?: () => void;
+  renderProjectActions?: (projectId: string) => React.ReactNode;
   onReload: () => Promise<unknown>;
   onboarding?: boolean;
   readOnly?: boolean;
@@ -386,6 +387,7 @@ function ProfileAvatar({
 export default function ProfileContracts({
   user,
   onPasswordChange,
+  renderProjectActions,
   onReload,
   onboarding = false,
   readOnly = false,
@@ -1398,6 +1400,7 @@ export default function ProfileContracts({
                       </div>
                     </div>
                   )}
+                  {proj.status === 'active' && renderProjectActions?.(proj.id)}
                 </article>
               ))}
             </div>
