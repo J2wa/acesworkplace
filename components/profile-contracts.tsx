@@ -20,12 +20,7 @@ import {
   Upload,
   UserCheck,
 } from 'lucide-react';
-import {
-  AuthOnboardingSteps,
-  AuthShell,
-  PasswordInput,
-  PasswordStrength,
-} from './auth-shell';
+import { AuthOnboardingSteps, AuthShell, PasswordInput, PasswordStrength } from './auth-shell';
 import { PAY_BASES } from '@/lib/core.mjs';
 import type { OnboardingRequirements } from '@/lib/contracts';
 import type { ProfileCompletion } from '@/lib/profile';
@@ -91,12 +86,19 @@ type ProfilePayload = {
   contracts_summary: { total: number; signed: number; pending: number };
 };
 
+type AgreementPhase = 'address' | 'review' | 'signature' | 'complete';
+
 type Props = {
   user: ContractUser;
   onPasswordChange?: () => void;
   renderProjectActions?: (projectId: string) => React.ReactNode;
   onReload: () => Promise<unknown>;
-  onboarding?: boolean;
+  onboarding?: {
+    phase: AgreementPhase;
+    go: (phase: AgreementPhase) => void;
+    signed: (more: boolean) => void;
+    setSaving: (saving: boolean) => void;
+  };
   readOnly?: boolean;
   focusSection?: string;
   onClearFocus?: () => void;
@@ -158,6 +160,8 @@ export function EmployeeOnboarding({
   signOutError,
 }: OnboardingProps) {
   const [saving, setSaving] = useState(false);
+  const [phase, go] = useState<AgreementPhase>('address');
+  const [signedCount, setSignedCount] = useState(0);
   const [passwordSaved, setPasswordSaved] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -200,33 +204,49 @@ export function EmployeeOnboarding({
   }
 
   const recruitmentPending = Boolean(requirements.recruitment_pending);
-  const subtitle =
-    needsPassword && needsSignature
-      ? 'Update your password, then review and sign your agreement to open Workplace.'
-      : needsPassword
-        ? 'Choose a personal password to open Workplace.'
-        : needsSignature
-          ? 'Review and sign your agreement to open Workplace.'
-          : 'Your verification and agreements are complete. Awaiting final administrator activation.';
+  const complete = !needsPassword && (!needsSignature || phase === 'complete');
+  const step = complete ? 4 : needsPassword ? 1 : phase === 'signature' ? 3 : 2;
+  const title = complete
+    ? recruitmentPending
+      ? 'Awaiting final activation'
+      : 'Welcome to ACES Intelligence!'
+    : needsPassword
+      ? 'Secure your account'
+      : phase === 'address'
+        ? 'Confirm your details'
+        : phase === 'review'
+          ? 'Review your agreement'
+          : 'Sign your agreement';
+  const subtitle = complete
+    ? 'Your required steps are complete.'
+    : needsPassword
+      ? 'Replace your temporary password with a personal password.'
+      : phase === 'address'
+        ? 'Your name and residential address will appear on your agreement.'
+        : phase === 'review'
+          ? 'Read all 23 pages, including the annexes, before you agree.'
+          : 'Sign only for yourself. Your signing date in Manila will be the effective date.';
+
+  async function refreshStatus() {
+    setSaving(true);
+    setError('');
+    try {
+      await onReload();
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <AuthShell
       wide
       brandTitle="Welcome to ACES Workzone"
-      brandSubtitle="Finish these quick steps to unlock your workspace."
-      brandBody={
-        <AuthOnboardingSteps
-          needsPassword={needsPassword}
-          passwordSaved={passwordSaved}
-          needsSignature={needsSignature}
-        />
-      }
-      eyebrow="EMPLOYEE ONBOARDING"
-      title={
-        recruitmentPending && !needsPassword && !needsSignature
-          ? 'Awaiting final activation'
-          : 'Complete your employee onboarding'
-      }
+      brandSubtitle="Finish these steps to set up your account."
+      brandBody={<AuthOnboardingSteps step={step} />}
+      eyebrow={complete ? 'Onboarding complete' : 'Step ' + step + ' of 3'}
+      title={title}
       subtitle={subtitle}
       footer={
         <div className="auth-onboarding-footer">
@@ -248,26 +268,35 @@ export function EmployeeOnboarding({
       }
     >
       <div className="auth-onboarding-stack">
-        {recruitmentPending && !needsPassword && !needsSignature && (
-          <section className="auth-onboarding-section">
+        <div className="setup-progress" aria-hidden="true">
+          {[1, 2, 3].map((n) => (
+            <span key={n} className={n <= step ? 'filled' : ''} />
+          ))}
+        </div>
+        {complete && (
+          <section className="setup-flow">
             <div className="auth-alert is-success" role="status">
-              <CheckCircle2 size={16} aria-hidden="true" />
+              <CheckCircle2 size={18} aria-hidden="true" />
               <span>
-                Verification and agreements complete — awaiting final administrator activation before
-                workspace and project access are unlocked.
+                {signedCount > 0 && 'Agreement signed. You can download your signed copy from Profile. '}
+                {recruitmentPending
+                  ? 'An administrator needs to activate your account before you can access projects.'
+                  : 'Your workspace is ready.'}
               </span>
             </div>
-            <div style={{ marginTop: 12 }}>
-              <button className="button primary" type="button" onClick={() => void onReload()}>
-                Check activation status
-                <ArrowRight size={15} aria-hidden="true" />
-              </button>
-            </div>
+            {error && (
+              <div className="auth-alert is-error" role="alert">
+                {error}
+              </div>
+            )}
+            <button className="button primary" type="button" disabled={saving} onClick={refreshStatus}>
+              {saving ? 'Checking…' : recruitmentPending ? 'Check activation status' : 'Go to my workspace'}
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>
           </section>
         )}
         {needsPassword && (
           <section className="auth-onboarding-section">
-            <h2>Update your password</h2>
             <form className="auth-form" onSubmit={updatePassword}>
               {passwordSaved ? (
                 <div className="auth-alert is-success" role="status">
@@ -280,7 +309,7 @@ export function EmployeeOnboarding({
                     label="Current password"
                     name="current_password"
                     autoComplete="current-password"
-                    placeholder="Enter your temporary password"
+                    placeholder="Temporary password"
                     value={currentPassword}
                     onChange={setCurrentPassword}
                     required
@@ -305,7 +334,7 @@ export function EmployeeOnboarding({
                     autoComplete="new-password"
                     minLength={12}
                     maxLength={128}
-                    placeholder="Re-enter your new password"
+                    placeholder="Repeat password"
                     value={confirmPassword}
                     onChange={setConfirmPassword}
                     required
@@ -329,7 +358,7 @@ export function EmployeeOnboarding({
                   'Refresh onboarding status'
                 ) : (
                   <>
-                    Update password
+                    Save password &amp; continue
                     <ArrowRight size={16} aria-hidden="true" />
                   </>
                 )}
@@ -337,8 +366,28 @@ export function EmployeeOnboarding({
             </form>
           </section>
         )}
-        {needsSignature && (
-          <ProfileContracts key={String(needsPassword)} user={user} onReload={onReload} onboarding />
+        {!needsPassword && needsSignature && !complete && (
+          <>
+            {signedCount > 0 && phase === 'address' && (
+              <div className="auth-alert is-success" role="status">
+                Agreement signed. Please review the next agreement.
+              </div>
+            )}
+            <ProfileContracts
+              key={signedCount}
+              user={user}
+              onReload={onReload}
+              onboarding={{
+                phase,
+                go,
+                setSaving,
+                signed: (more) => {
+                  setSignedCount((count) => count + 1);
+                  go(more ? 'address' : 'complete');
+                },
+              }}
+            />
+          </>
         )}
       </div>
     </AuthShell>
@@ -389,11 +438,12 @@ export default function ProfileContracts({
   onPasswordChange,
   renderProjectActions,
   onReload,
-  onboarding = false,
+  onboarding: guide,
   readOnly = false,
   focusSection,
   onClearFocus,
 }: Props) {
+  const onboarding = Boolean(guide);
   const [profile, setProfile] = useState<ProfilePayload | null>(null);
   const [profileLoading, setProfileLoading] = useState(!onboarding);
   const [personalForm, setPersonalForm] = useState({
@@ -462,9 +512,18 @@ export default function ProfileContracts({
 
   const loadContracts = useCallback(async () => {
     setLoading(true);
+    if (onboarding) setError('');
     try {
       const d = await (await request('contracts')).json();
-      setRecords(d.contracts);
+      if (onboarding) {
+        const pending = d.contracts.filter((c: Contract) => c.user_id === user.id && c.signed_at == null);
+        if (!d.consent || d.requires_password_change)
+          throw new Error('Refresh your onboarding status to continue.');
+        setSelected(pending[0] ?? null);
+        setRecords(pending);
+      } else {
+        setRecords(d.contracts);
+      }
       setRequired(d.requires_password_change);
       setPublished(d.template_published);
       setConsentText(d.consent);
@@ -473,7 +532,7 @@ export default function ProfileContracts({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onboarding, user.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -622,34 +681,54 @@ export default function ProfileContracts({
     ink.current = false;
   }
   function clear() {
-    canvas.current?.getContext('2d')?.clearRect(0, 0, 600, 160);
+    canvas.current?.getContext('2d')?.clearRect(0, 0, canvas.current.width, canvas.current.height);
     setSignature('');
     ink.current = false;
   }
   const point = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
-    return [((e.clientX - r.left) * 600) / r.width, ((e.clientY - r.top) * 160) / r.height];
+    return [((e.clientX - r.left) * e.currentTarget.width) / r.width, ((e.clientY - r.top) * e.currentTarget.height) / r.height];
   };
   async function previewContract() {
+    if (busy || !selected || address.trim().length < 8) return;
+    guide?.setSaving(true);
     setBusy(true);
     setError('');
     try {
-      const r = await request('contracts/preview', { assignment_id: selected!.id, address });
-      setPreview(URL.createObjectURL(await r.blob()));
+      const r = await request('contracts/preview', { assignment_id: selected.id, address });
+      const pdf = await r.blob();
+      if (pdf.type !== 'application/pdf' || (await pdf.slice(0, 5).text()) !== '%PDF-') {
+        throw new Error('The agreement could not be opened. Please try again.');
+      }
+      setPreview(URL.createObjectURL(pdf));
       setReviewed(true);
+      guide?.go('review');
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      guide?.setSaving(false);
     }
   }
   async function sign(event: React.FormEvent) {
     event.preventDefault();
-    if (!selected) return;
+    if (
+      busy ||
+      !selected ||
+      !reviewed ||
+      !preview ||
+      !agreed ||
+      !password ||
+      (method !== 'typed' && !signature)
+    )
+      return;
+    if (guide && (guide.phase !== 'signature' || selected.user_id !== user.id || selected.signed_at != null))
+      return;
+    guide?.setSaving(true);
     setBusy(true);
     setError('');
     try {
-      await request('contracts/sign', {
+      const response = await request('contracts/sign', {
         assignment_id: selected.id,
         address,
         method,
@@ -658,29 +737,34 @@ export default function ProfileContracts({
         template_sha256: selected.sha256,
         password,
       });
+      if (guide) {
+        if (!(await response.json()).signed)
+          throw new Error('Check your signing status before trying again.');
+        guide.signed(records.length > 1);
+        return;
+      }
       resetReview();
       setSelected(null);
       setPreview('');
       setNotice('Your contract is signed. You can download your signed copy from Profile.');
       await Promise.all([loadContracts(), loadProfile()]);
-      if (onboarding) {
-        try {
-          await onReload();
-        } catch {
-          setError('Your agreement was signed. Workplace will retry opening your workspace.');
-        }
-      }
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
       setPassword('');
       setBusy(false);
+      guide?.setSaving(false);
     }
   }
   async function uploadSignature(file?: File) {
     if (!file) return;
+    setBusy(true);
+    guide?.setSaving(true);
+    setSignature('');
     setError('');
     if (file.size > 2_000_000 || !['image/png', 'image/jpeg'].includes(file.type)) {
+      setBusy(false);
+      guide?.setSaving(false);
       setError('Choose a PNG or JPEG signature under 2 MB.');
       return;
     }
@@ -696,6 +780,9 @@ export default function ProfileContracts({
       setSignature(c.toDataURL('image/png').split(',')[1]);
     } catch {
       setError('This image could not be read. Choose a PNG or JPEG.');
+    } finally {
+      setBusy(false);
+      guide?.setSaving(false);
     }
   }
   async function publish(e: React.FormEvent) {
@@ -718,6 +805,275 @@ export default function ProfileContracts({
     } finally {
       setBusy(false);
     }
+  }
+
+  const signatureFields = (
+    <>
+      <fieldset className="signature-methods" disabled={busy}>
+        <legend>Choose your electronic signature</legend>
+        {[
+          ['typed', guide ? 'Use my name' : 'Type my name'],
+          ['drawn', 'Draw signature'],
+          ['uploaded', 'Upload signature'],
+        ].map(([value, label]) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name="signature-method"
+              checked={method === value}
+              onChange={() => {
+                setMethod(value);
+                setError('');
+                setSignature('');
+                ink.current = false;
+              }}
+            />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      {method === 'typed' ? (
+        <div className="typed-signature" aria-label="Typed signature preview">
+          {user.name}
+        </div>
+      ) : method === 'drawn' ? (
+        <>
+          <canvas
+            ref={canvas}
+            width={600}
+            height={guide ? 230 : 160}
+            className="signature-canvas"
+            aria-label="Draw your signature using a mouse, pen, or touch"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              drawing.current = true;
+              const ctx = e.currentTarget.getContext('2d')!;
+              const [x, y] = point(e);
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = '#152747';
+              ctx.lineCap = 'round';
+            }}
+            onPointerMove={(e) => {
+              if (!drawing.current) return;
+              const [x, y] = point(e);
+              const ctx = e.currentTarget.getContext('2d')!;
+              ctx.lineTo(x, y);
+              ctx.stroke();
+              ink.current = true;
+            }}
+            onPointerUp={() => {
+              drawing.current = false;
+              if (ink.current && canvas.current)
+                setSignature(canvas.current.toDataURL('image/png').split(',')[1]);
+            }}
+            onPointerCancel={() => {
+              drawing.current = false;
+            }}
+          />
+          <button className="button" type="button" onClick={clear}>
+            Clear signature
+          </button>
+          <small>You can also use your name or upload a signature.</small>
+        </>
+      ) : (
+        <label className="field">
+          Signature image · PNG or JPEG
+          <input
+            type="file"
+            accept="image/png,image/jpeg"
+            disabled={busy}
+            onChange={(e) => void uploadSignature(e.target.files?.[0])}
+          />
+        </label>
+      )}
+      {method === 'uploaded' && signature && (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          className="signature-image"
+          src={'data:image/png;base64,' + signature}
+          alt="Uploaded signature preview"
+        />
+      )}
+    </>
+  );
+
+  if (guide) {
+    const alert = error && (
+      <div role="alert" className="auth-alert is-error">
+        {error}
+      </div>
+    );
+    if (loading) return <div role="status">Loading your agreement…</div>;
+    if (!selected || required || !consentText) {
+      return (
+        <section className="setup-flow">
+          {alert || <p role="status">No unsigned agreements found. Refresh your status to continue.</p>}
+          {error && (
+            <button className="button primary" onClick={loadContracts}>
+              Try again
+            </button>
+          )}
+          <button
+            className="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onReload();
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Refresh onboarding status
+          </button>
+        </section>
+      );
+    }
+    if (guide.phase === 'address' || !preview) {
+      const valid = address.trim().length >= 8;
+      return (
+        <form
+          className="setup-flow"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void previewContract();
+          }}
+        >
+          <strong>{selected.title}</strong>
+          <label className="field auth-field">
+            Full name
+            <input readOnly value={user.name} />
+          </label>
+          <label className="field auth-field">
+            Residential address
+            <textarea
+              rows={3}
+              autoComplete="street-address"
+              required
+              maxLength={180}
+              disabled={busy}
+              value={address}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                setError('');
+              }}
+              placeholder="House number, street, city, province and postal code"
+              aria-describedby="address-help"
+            />
+          </label>
+          <p id="address-help" aria-live="polite">
+            {valid
+              ? 'Continue to open your personalized agreement.'
+              : 'Enter your complete residential address (at least 8 characters).'}
+          </p>
+          {alert}
+          <button className="button primary" disabled={busy || !valid} aria-busy={busy}>
+            {busy ? 'Preparing your agreement…' : error ? 'Try again' : 'Continue to agreement'}
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        </form>
+      );
+    }
+    if (guide.phase === 'review') {
+      return (
+        <section className="setup-flow">
+          <strong>{selected.title}</strong>
+          <div className="setup-links">
+            <a className="button" target="_blank" rel="noopener noreferrer" href={preview}>
+              <Eye size={16} /> Open full PDF
+            </a>
+            <a className="button" href={preview} download="My-agreement.pdf">
+              <Download size={16} /> Download PDF
+            </a>
+          </div>
+          {navigator.pdfViewerEnabled ? (
+            <>
+              <iframe className="contract-preview" title="Your personalized agreement" src={preview} />
+              <p>If the preview is incomplete, open the full PDF or download it to read every page.</p>
+            </>
+          ) : (
+            <p>Open or download the PDF above to read your agreement. Return here to confirm and sign.</p>
+          )}
+          <label className="contract-consent">
+            <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+            <span>{consentText}</span>
+          </label>
+          {!agreed && <p>Check the box after reviewing the agreement to continue.</p>}
+          <button className="button primary" disabled={!agreed} onClick={() => guide.go('signature')}>
+            Continue to signature <ArrowRight size={16} />
+          </button>
+          <button
+            className="button"
+            onClick={() => {
+              resetReview();
+              guide.go('address');
+            }}
+          >
+            Edit address
+          </button>
+        </section>
+      );
+    }
+    const missingSignature = method !== 'typed' && !signature;
+    return (
+      <form className="setup-flow" onSubmit={sign}>
+        <strong>{selected.title}</strong>
+        {signatureFields}
+        <PasswordInput
+          label="Confirm your Workzone password"
+          name="contract_password"
+          value={password}
+          onChange={setPassword}
+          required
+          autoComplete="current-password"
+          placeholder="Personal password"
+          disabled={busy}
+        />
+        <p>
+          Signing records your name, account, address, signature, agreement version and signing time. Your
+          signed copy cannot be edited. This signs only your contractor section.
+        </p>
+        {alert}
+        <div aria-live="polite">
+          {missingSignature
+            ? 'Draw or upload your signature to continue.'
+            : !password
+              ? 'Enter your password to sign.'
+              : ''}
+        </div>
+        <button
+          type="submit"
+          className="button primary"
+          disabled={busy || !agreed || !password || missingSignature}
+        >
+          {busy
+            ? 'Signing…'
+            : records.length > 1
+              ? 'Sign and review next agreement'
+              : 'Sign agreement & finish onboarding'}
+        </button>
+        <button
+          className="button"
+          disabled={busy}
+          type="button"
+          onClick={() => {
+            setPassword('');
+            setSignature('');
+            setMethod('typed');
+            setError('');
+            ink.current = false;
+            guide.go('review');
+          }}
+        >
+          Back to agreement
+        </button>
+      </form>
+    );
   }
 
   const completion = profile?.completion;
@@ -1212,91 +1568,7 @@ export default function ProfileContracts({
             </>
           )}
           <form onSubmit={sign}>
-            <fieldset className="signature-methods">
-              <legend>Choose your electronic signature</legend>
-              {[
-                ['typed', 'Type my name'],
-                ['drawn', 'Draw signature'],
-                ['uploaded', 'Upload signature'],
-              ].map(([value, label]) => (
-                <label key={value}>
-                  <input
-                    type="radio"
-                    name="signature-method"
-                    checked={method === value}
-                    onChange={() => {
-                      setMethod(value);
-                      setSignature('');
-                      ink.current = false;
-                    }}
-                  />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-            {method === 'typed' ? (
-              <div className="typed-signature" aria-label="Typed signature preview">
-                {user.name}
-              </div>
-            ) : method === 'drawn' ? (
-              <>
-                <canvas
-                  ref={canvas}
-                  width={600}
-                  height={160}
-                  className="signature-canvas"
-                  aria-label="Draw your signature using a mouse, pen, or touch"
-                  onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    drawing.current = true;
-                    const ctx = e.currentTarget.getContext('2d')!;
-                    const [x, y] = point(e);
-                    ctx.beginPath();
-                    ctx.moveTo(x, y);
-                    ctx.lineWidth = 2;
-                    ctx.strokeStyle = '#152747';
-                    ctx.lineCap = 'round';
-                  }}
-                  onPointerMove={(e) => {
-                    if (!drawing.current) return;
-                    const [x, y] = point(e);
-                    const ctx = e.currentTarget.getContext('2d')!;
-                    ctx.lineTo(x, y);
-                    ctx.stroke();
-                    ink.current = true;
-                  }}
-                  onPointerUp={() => {
-                    drawing.current = false;
-                    if (ink.current && canvas.current)
-                      setSignature(canvas.current.toDataURL('image/png').split(',')[1]);
-                  }}
-                  onPointerCancel={() => {
-                    drawing.current = false;
-                  }}
-                />
-                <button className="button" type="button" onClick={clear}>
-                  Clear signature
-                </button>
-                <small>Keyboard users can use Type my name or Upload signature.</small>
-              </>
-            ) : (
-              <label className="field">
-                Signature image · PNG or JPEG
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg"
-                  onChange={(e) => void uploadSignature(e.target.files?.[0])}
-                />
-              </label>
-            )}
-            {method === 'uploaded' && signature && (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                className="signature-image"
-                src={'data:image/png;base64,' + signature}
-                alt="Uploaded signature preview"
-              />
-            )}
+            {signatureFields}
             <label className="contract-consent">
               <input
                 type="checkbox"

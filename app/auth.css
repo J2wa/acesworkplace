@@ -827,3 +827,86 @@ main.auth-shell.is-wide {
     transition: none !important;
   }
 }
+
+/* Guided onboarding. The brand panel is hidden on phones. */
+.auth-shell.is-wide .auth-card-head h1:focus { outline: none; }
+.auth-shell.is-wide aces-logo.auth-brand-logo { width: 76px; }
+.setup-progress, .setup-links {
+  display: flex;
+  gap: 8px;
+}
+.setup-progress span {
+  flex: 1;
+  height: 5px;
+  border-radius: 10px;
+  background: var(--line);
+}
+.setup-progress .filled { background: var(--brand); }
+.setup-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.auth-onboarding-stack, .auth-onboarding-section, .auth-onboarding-stack .auth-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.auth-shell.is-wide .auth-card {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.auth-onboarding-stack *, .auth-onboarding-footer > * { min-width: 0; }
+.auth-shell.is-wide .auth-card .button {
+  min-height: 46px;
+  height: auto;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.4;
+}
+.setup-flow .auth-field, .setup-flow p, .setup-flow .auth-alert { margin: 0; }
+.setup-flow .auth-field textarea {
+  padding: 12px;
+  resize: vertical;
+  color: var(--text);
+  background: var(--input);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  width: 100%;
+}
+.setup-flow .contract-preview { height: clamp(280px, 50dvh, 600px); }
+.setup-flow .contract-consent {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.setup-flow .signature-methods { margin: 0; gap: 4px 16px; }
+.setup-flow .signature-methods label {
+  min-height: 44px;
+  align-items: center;
+  cursor: pointer;
+}
+.setup-flow input:is([type="checkbox"], [type="radio"]) {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 1px 0 0;
+  accent-color: var(--brand);
+  flex-shrink: 0;
+}
+.setup-flow .signature-image, .setup-flow input[type="file"] { max-width: 100%; }
+.setup-flow .signature-image { background: white; }
+.setup-links { flex-wrap: wrap; }
+.setup-links a { flex: 1 1 155px; }
+@media (max-width: 760px) {
+  .auth-shell.is-wide .auth-main { padding: 14px 10px 28px; }
+  .auth-onboarding-section { padding: 0; background: transparent; border: 0; }
+  .setup-flow :is(input, textarea) { font-size: 16px; }
+  .setup-flow .signature-methods { flex-direction: column; padding: 10px; }
+  .setup-flow .typed-signature { font-size: 24px; padding: 16px; }
+  .auth-shell.is-wide aces-logo.auth-mobile-logo { width: 44px; }
+  .auth-shell.is-wide .auth-theme-btn { flex-shrink: 0; }
+  .auth-onboarding-footer { justify-content: center; }
+}
