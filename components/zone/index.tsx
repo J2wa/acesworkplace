@@ -1,5 +1,5 @@
 'use client';
-import ProjectAccounts, { ProjectWorkAction } from '@/components/project-accounts';
+import ProjectAccounts from '@/components/project-accounts';
 import {platformUrl} from '@/lib/platform-url';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
@@ -301,15 +301,14 @@ function projectMembers(data: Row, projectId: string): Array<{ id: string; name:
 function Projects({
   projects,
   data,
-  reload,
+  renderProjectActions,
   compact = false,
 }: {
   projects: Row[];
   data: Row;
-  reload: () => Promise<void>;
+  renderProjectActions: (projectId: string) => React.ReactNode;
   compact?: boolean;
 }) {
-  const actions = new Map((data.projects as Row[]).map(p => [p.id, p.work_action]));
   const [list, setList] = useState(false),
     [status, setStatus] = useState(''),
     [category, setCategory] = useState(''),
@@ -487,9 +486,12 @@ function Projects({
             })}
             render={{
               name: (x) => (
-                <a className="z-proj-link" href={path(x.id)}>
-                  {x.name}
-                </a>
+                <>
+                  <a className="z-proj-link" href={path(x.id)}>
+                    {x.name}
+                  </a>
+                  {renderProjectActions(x.id)}
+                </>
               ),
               due: (x) =>
                 x.due ? (
@@ -525,6 +527,7 @@ function Projects({
             const { target, percent, units } = progress(x);
             const overdue = isOverdue(x);
             const members = projectMembers(data, x.id);
+            const actions = renderProjectActions(x.id);
             const coverStyle = x.cover
               ? {
                   backgroundImage: `linear-gradient(120deg, rgba(8,25,64,.68), rgba(8,25,64,.25)), url(${JSON.stringify(x.cover)})`,
@@ -592,12 +595,7 @@ function Projects({
                     </div>
                   </div>
                 </a>
-                {actions.get(x.id) && (
-                  <div className="z-project-action">
-                    <ProjectWorkAction projectId={x.id} name={x.name} action={actions.get(x.id)}
-                      reload={reload} preview={data.employee_preview?.active} />
-                  </div>
-                )}
+                {actions && <div className="z-project-action">{actions}</div>}
               </article>
             );
           })}
@@ -831,6 +829,7 @@ export default function Zone({
   now,
   onEditTask,
   onExportProject,
+  renderProjectActions,
 }: Nav & {
   onFinance: (v: { from: string; to: string }) => void;
   finance: { from: string; to: string };
@@ -843,6 +842,7 @@ export default function Zone({
   now: number;
   onEditTask: (task: Row) => void;
   onExportProject: (projectId: string) => void;
+  renderProjectActions: (projectId: string) => React.ReactNode;
 }) {
   const [index, setIndex] = useState(0),
     [version, setVersion] = useState(0),
@@ -1300,7 +1300,7 @@ export default function Zone({
 
             {visible.includes('Projects') && (
               <div className="z-block">
-                <Projects projects={projects} data={data} reload={reload} compact />
+                <Projects projects={projects} data={data} renderProjectActions={renderProjectActions} compact />
               </div>
             )}
           </>
@@ -1328,7 +1328,7 @@ export default function Zone({
                 )}
               </div>
             </div>
-            <Projects projects={projects} data={data} reload={reload} />
+            <Projects projects={projects} data={data} renderProjectActions={renderProjectActions} />
           </>
         )}
 
