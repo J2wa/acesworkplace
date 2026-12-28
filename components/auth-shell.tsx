@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -66,6 +66,13 @@ export function AuthShell({
   children,
   footer,
 }: AuthShellProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!wide) return;
+    heading.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [wide, title]);
+
   const storedDark = useSyncExternalStore(subscribeTheme, readStoredDark, getServerDark);
   const isControlled = typeof controlledDark === 'boolean' && typeof onToggleTheme === 'function';
   const isDark = isControlled ? controlledDark : storedDark;
@@ -159,7 +166,7 @@ export function AuthShell({
         <div className="auth-card">
           <div className="auth-card-head">
             <span className="auth-eyebrow">{eyebrow}</span>
-            <h1>{title}</h1>
+            <h1 ref={heading} tabIndex={wide ? -1 : undefined}>{title}</h1>
             {subtitle && <p className="auth-subtitle">{subtitle}</p>}
           </div>
 
@@ -241,26 +248,12 @@ export function AuthActivationSteps({ step }: { step: 1 | 2 }) {
   );
 }
 
-export function AuthOnboardingSteps({
-  needsPassword,
-  passwordSaved,
-  needsSignature,
-}: {
-  needsPassword: boolean;
-  passwordSaved: boolean;
-  needsSignature: boolean;
-}) {
-  const passwordDone = !needsPassword || passwordSaved;
-  const steps = [
-    { num: 1, label: 'Account active', state: 'is-done' },
-    { num: 2, label: 'Update password', state: passwordDone ? 'is-done' : 'is-active' },
-    {
-      num: 3,
-      label: 'Sign agreement',
-      state: !needsSignature ? 'is-done' : passwordDone ? 'is-active' : 'is-upcoming',
-    },
-    { num: 4, label: 'Open Workzone', state: 'is-upcoming' },
-  ];
+export function AuthOnboardingSteps({ step }: { step: number }) {
+  const steps = ['Secure your account', 'Review agreement', 'Sign agreement'].map((label, i) => ({
+    label,
+    num: i + 1,
+    state: i + 1 < step ? 'is-done' : i + 1 === step ? 'is-active' : 'is-upcoming',
+  }));
 
   return (
     <ol className="auth-steps" aria-label="Onboarding progress">
