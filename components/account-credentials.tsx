@@ -15,6 +15,7 @@ type Login = {
   login_url: string;
   revision?: number;
   rotation_required?: boolean;
+  can_update_password?: boolean;
   unsafe?: boolean;
   configured: boolean;
 };
@@ -34,6 +35,9 @@ async function request(account_id: string, action: string, fields = {}, signal?:
 
 function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
   const [login, setLogin] = useState<Login>();
+  const [editing, setEditing] = useState(false);
+  const [repeat, setRepeat] = useState('');
+  const [updated, setUpdated] = useState(false);
   const [secret, setSecret] = useState(''),
     [replacement, setReplacement] = useState(''),
     [confirmed, setConfirmed] = useState(false);
@@ -60,6 +64,32 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
       window.removeEventListener('pagehide', hide);
     };
   }, [secret]);
+  function toggleEditor(next: boolean) {
+    setSecret('');
+    setReplacement('');
+    setRepeat('');
+    setError('');
+    setUpdated(false);
+    setEditing(next);
+  }
+  async function updatePassword() {
+    if (!login?.can_update_password || !replacement || replacement !== repeat || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await request(accountId, 'update_password', {
+        password: replacement,
+        revision: login.revision,
+      });
+      setLogin({ ...login, revision: result.revision });
+      toggleEditor(false);
+      setUpdated(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(save: boolean) {
     if (!login) return;
     setError('');
@@ -118,7 +148,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               Open working site
             </a>
           )}
-          {login.configured && (
+          {login.configured && !editing && (
             <>
               {secret && (
                 <label className="field">
@@ -136,6 +166,56 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
                 {secret ? 'Hide password' : 'Reveal password'}
               </button>
             </>
+          )}
+          {!isAdmin && login.can_update_password && (
+            editing ? (
+              <fieldset className="assignment" disabled={busy}>
+                <legend>Update Password</legend>
+                <p>
+                  Change your password on the work site first. This saves a copy in Workzone
+                  that your administrator can view. Use a unique work password.
+                </p>
+                <label className="field">
+                  New work site password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    maxLength={2000}
+                    value={replacement}
+                    onChange={(e) => setReplacement(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  Confirm work site password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    maxLength={2000}
+                    value={repeat}
+                    onChange={(e) => setRepeat(e.target.value)}
+                  />
+                </label>
+                {repeat && repeat !== replacement && <p role="alert">Passwords do not match.</p>}
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={busy || !replacement || repeat !== replacement}
+                  onClick={() => void updatePassword()}
+                >
+                  {busy ? 'Saving…' : 'Save Password'}
+                </button>
+                <button type="button" className="button" onClick={() => toggleEditor(false)}>
+                  Cancel
+                </button>
+              </fieldset>
+            ) : (
+              <>
+                <button type="button" className="button" disabled={busy} onClick={() => toggleEditor(true)}>
+                  <KeyRound size={14} aria-hidden="true" /> Update Password
+                </button>
+                {updated && <p role="status">Password updated in Workzone.</p>}
+              </>
+            )
           )}
           {isAdmin ? (
             <fieldset className="assignment">
