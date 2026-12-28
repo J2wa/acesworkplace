@@ -1,6 +1,6 @@
 'use client';
-import ProjectAccounts from '@/components/project-accounts';
-import {securePlatformUrl} from '@/lib/platform-url';
+import ProjectAccounts, { ProjectWorkAction } from '@/components/project-accounts';
+import {platformUrl} from '@/lib/platform-url';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   Bell,
@@ -301,12 +301,15 @@ function projectMembers(data: Row, projectId: string): Array<{ id: string; name:
 function Projects({
   projects,
   data,
+  reload,
   compact = false,
 }: {
   projects: Row[];
   data: Row;
+  reload: () => Promise<void>;
   compact?: boolean;
 }) {
+  const actions = new Map((data.projects as Row[]).map(p => [p.id, p.work_action]));
   const [list, setList] = useState(false),
     [status, setStatus] = useState(''),
     [category, setCategory] = useState(''),
@@ -528,66 +531,74 @@ function Projects({
                 }
               : { backgroundImage: projectGradient(x) };
             return (
-              <a href={path(x.id)} className="z-card z-project" key={x.id}>
-                <div className="z-cover" style={coverStyle}>
-                  <StatusPill status={overdue ? 'Overdue' : phase(x)} className="z-cover-pill" />
-                  <ArrowUpRight size={17} className="z-cover-arrow" aria-hidden="true" />
-                </div>
-                <div className="z-cover-icon-wrap">
-                  <span className="z-cover-icon">{projectGlyph(x)}</span>
-                </div>
-                <div className="z-project-body">
-                  <small className="z-project-cat">{x.category || 'Project'}</small>
-                  <h3>{x.name}</h3>
-                  <div className="z-project-meta-row">
-                    <span className="z-person-mini">
-                      {x.managers ? (
+              <article className="z-card z-project" key={x.id}>
+                <a href={path(x.id)} className="z-project-main">
+                  <div className="z-cover" style={coverStyle}>
+                    <StatusPill status={overdue ? 'Overdue' : phase(x)} className="z-cover-pill" />
+                    <ArrowUpRight size={17} className="z-cover-arrow" aria-hidden="true" />
+                  </div>
+                  <div className="z-cover-icon-wrap">
+                    <span className="z-cover-icon">{projectGlyph(x)}</span>
+                  </div>
+                  <div className="z-project-body">
+                    <small className="z-project-cat">{x.category || 'Project'}</small>
+                    <h3>{x.name}</h3>
+                    <div className="z-project-meta-row">
+                      <span className="z-person-mini">
+                        {x.managers ? (
+                          <>
+                            <Avatar name={x.managers.split(',')[0]} size="xs" />
+                            <span>{x.managers}</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserRound size={14} className="z-muted-icon" />
+                            <span className="z-muted">No manager assigned</span>
+                          </>
+                        )}
+                      </span>
+                      <span className={`z-due-chip${overdue ? ' is-overdue' : ''}`}>
+                        <CalendarDays size={12} />
+                        {x.due ? `Due ${shortDate(x.due)}` : 'No deadline'}
+                      </span>
+                    </div>
+                    <div className="z-project-team-row">
+                      {members.length > 0 ? (
                         <>
-                          <Avatar name={x.managers.split(',')[0]} size="xs" />
-                          <span>{x.managers}</span>
+                          <AvatarStack people={members} total={x.size} max={4} />
+                          <span className="z-muted z-inline-meta">
+                            {x.size} {x.size === 1 ? 'member' : 'members'}
+                          </span>
                         </>
                       ) : (
-                        <>
-                          <UserRound size={14} className="z-muted-icon" />
-                          <span className="z-muted">No manager assigned</span>
-                        </>
-                      )}
-                    </span>
-                    <span className={`z-due-chip${overdue ? ' is-overdue' : ''}`}>
-                      <CalendarDays size={12} />
-                      {x.due ? `Due ${shortDate(x.due)}` : 'No deadline'}
-                    </span>
-                  </div>
-                  <div className="z-project-team-row">
-                    {members.length > 0 ? (
-                      <>
-                        <AvatarStack people={members} total={x.size} max={4} />
                         <span className="z-muted z-inline-meta">
-                          {x.size} {x.size === 1 ? 'member' : 'members'}
+                          <Users size={13} /> {x.size} {x.size === 1 ? 'member' : 'members'}
                         </span>
-                      </>
-                    ) : (
-                      <span className="z-muted z-inline-meta">
-                        <Users size={13} /> {x.size} {x.size === 1 ? 'member' : 'members'}
+                      )}
+                    </div>
+                  </div>
+                  <div className="z-project-foot">
+                    <div className="z-progress-label">
+                      <span>
+                        {units.toFixed(x.target ? 0 : 1)}
+                        {target ? ' / ' + target : ''} {x.target ? 'tasks' : 'h'}
                       </span>
-                    )}
+                      <b>{percent === null ? 'No target' : percent + '%'}</b>
+                    </div>
+                    <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
+                    <div className="z-project-subfoot">
+                      <span>Pending QA · {x.pending || 0}</span>
+                      {x.latest && <span className="z-project-latest">{x.latest}</span>}
+                    </div>
                   </div>
-                </div>
-                <div className="z-project-foot">
-                  <div className="z-progress-label">
-                    <span>
-                      {units.toFixed(x.target ? 0 : 1)}
-                      {target ? ' / ' + target : ''} {x.target ? 'tasks' : 'h'}
-                    </span>
-                    <b>{percent === null ? 'No target' : percent + '%'}</b>
+                </a>
+                {actions.get(x.id) && (
+                  <div className="z-project-action">
+                    <ProjectWorkAction projectId={x.id} name={x.name} action={actions.get(x.id)}
+                      reload={reload} preview={data.employee_preview?.active} />
                   </div>
-                  <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
-                  <div className="z-project-subfoot">
-                    <span>Pending QA · {x.pending || 0}</span>
-                    {x.latest && <span className="z-project-latest">{x.latest}</span>}
-                  </div>
-                </div>
-              </a>
+                )}
+              </article>
             );
           })}
         </div>
@@ -1289,7 +1300,7 @@ export default function Zone({
 
             {visible.includes('Projects') && (
               <div className="z-block">
-                <Projects projects={projects} data={data} compact />
+                <Projects projects={projects} data={data} reload={reload} compact />
               </div>
             )}
           </>
@@ -1317,7 +1328,7 @@ export default function Zone({
                 )}
               </div>
             </div>
-            <Projects projects={projects} data={data} />
+            <Projects projects={projects} data={data} reload={reload} />
           </>
         )}
 
@@ -1381,10 +1392,10 @@ export default function Zone({
                   {quick}
                   {(!!current.work_enabled || !!current.assistant_enabled) && (
                     <div className="z-quick-secondary">
-                      {!!current.work_enabled && !!securePlatformUrl(current.work_url) && (
+                      {!!current.work_enabled && !!platformUrl(current.work_url) && (
                         <a
                           className="z-link-pill"
-                          href={current.work_url}
+                          href={platformUrl(current.work_url)}
                           rel="noreferrer"
                           target="_blank"
                         >

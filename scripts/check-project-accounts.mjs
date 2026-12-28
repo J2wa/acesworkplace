@@ -1,6 +1,6 @@
 // Read-only rollout check. Never select or decrypt usernames, passwords, or ciphertext.
 import { createClient } from '@libsql/client';
-import { securePlatformUrl } from '../lib/platform-url.ts';
+import { platformUrl } from '../lib/platform-url.ts';
 
 const [name, ...labels] = process.argv.slice(2);
 if (!name || !labels.length || new Set(labels).size !== labels.length || !process.env.TURSO_DATABASE_URL)
@@ -47,7 +47,8 @@ try {
       throw Error('Resolve inactive, former or duplicate owners before activation.');
     if (accounts.some((a) => !a.configured || !a.active))
       throw Error('Review missing credentials or disabled accounts before activation.');
-    if (p.work_url && !securePlatformUrl(p.work_url)) throw Error('Review insecure platform URL.');
+    if (p.work_url && !platformUrl(p.work_url)) throw Error('Review invalid platform URL.');
+    if (platformUrl(p.work_url).startsWith('http:')) console.warn('The work platform uses HTTP.');
     console.log(
       'Verified',
       accounts.length,

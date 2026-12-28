@@ -1,6 +1,7 @@
 'use client';
-import { useState, useEffect } from 'react';
-import { KeyRound, RefreshCw } from 'lucide-react';
+import { useState, useEffect, useRef, useId, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { KeyRound, RefreshCw, Play, X } from 'lucide-react';
 import AccountCredentials from './account-credentials';
 import styles from './project-accounts.module.css';
 
@@ -24,6 +25,7 @@ type Data = {
   owns?: boolean;
   items: Account[];
   unsafe?: boolean;
+  http?: boolean;
   members?: { id: string; name: string }[];
   history?: Activity[];
 };
@@ -46,7 +48,74 @@ async function request(project_id: string, action: string, fields: object = {}, 
   if (!response.ok) throw Error(json.error || 'Unable to load accounts.');
   return json;
 }
-function Panel({ projectId, admin, reload }: Props) {
+type WorkActionProps = {
+  projectId: string;
+  name: string;
+  action: 'claim' | 'start' | 'support';
+  reload: Props['reload'];
+  preview?: boolean;
+};
+
+export function ProjectWorkAction(props: WorkActionProps) {
+  const [open, setOpen] = useState(false);
+  const start = props.action === 'start';
+  const Icon = start ? Play : KeyRound;
+  return (
+    <>
+      <button
+        type="button"
+        className={`button primary z-primary ${styles.workAction}`}
+        aria-haspopup="dialog"
+        disabled={props.preview}
+        onClick={() => setOpen(true)}
+      >
+        <Icon size={16} aria-hidden="true" />
+        <span>
+          {start
+            ? 'Start Working'
+            : props.action === 'claim'
+              ? 'Claim Account and Start Working'
+              : 'Work Account'}
+        </span>
+      </button>
+      {open &&
+        !props.preview &&
+        createPortal(<WorkDialog {...props} close={() => setOpen(false)} />, document.body)}
+    </>
+  );
+}
+
+function WorkDialog({ projectId, name, reload, close }: WorkActionProps & { close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    // Close while still attached so the browser restores focus to the card.
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className={`${styles.panel} ${styles.dialog}`}
+      aria-labelledby={title}
+      onCancel={close}
+    >
+      <header className={styles.dialogHeader}>
+        <div>
+          <small>{name}</small>
+          <h2 id={title}>Work Account</h2>
+        </div>
+        <button type="button" className="button" aria-label="Close work account" onClick={close}>
+          <X size={18} />
+        </button>
+      </header>
+      <Panel projectId={projectId} admin={false} reload={reload} inDialog />
+    </dialog>
+  );
+}
+
+function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: boolean }) {
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -57,7 +126,9 @@ function Panel({ projectId, admin, reload }: Props) {
   useEffect(() => {
     const controller = new AbortController();
     request(projectId, 'list', {}, controller.signal)
-      .then(setData)
+      .then((next) => {
+        if (!controller.signal.aborted) setData(next);
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       });
@@ -98,9 +169,7 @@ function Panel({ projectId, admin, reload }: Props) {
         ...(a ? { account_id: a.id, revision: a.revision } : {}),
         ...extra,
       });
-      setNotice(
-        action === 'claim' ? 'Account claimed. Use it for every batch.' : 'Account settings saved.',
-      );
+      setNotice(action === 'claim' ? 'Account claimed.' : 'Account settings saved.');
       await reload();
     } catch (e) {
       setError((e as Error).message);
@@ -113,37 +182,40 @@ function Panel({ projectId, admin, reload }: Props) {
   const available = data?.items.some((a) => a.status === 'Available');
   return (
     <>
-      <div className={styles.bar}>
-        {admin && data && (
-          <label>
-            <input
-              type="checkbox"
-              disabled={busy}
-              checked={data.enabled}
-              onChange={(e) => void change('configure', undefined, { enabled: e.target.checked })}
-            />{' '}
-            Self-service claiming
-          </label>
-        )}
-        <button
-          className="button"
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setError('');
-            setNotice('');
-            refresh();
-          }}
-        >
-          <RefreshCw size={14} />
-          Refresh
-        </button>
-      </div>
+      {(!inDialog || error || (data?.enabled && !data.owns && !available)) && (
+        <div className={styles.bar}>
+          {admin && data && (
+            <label>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={data.enabled}
+                onChange={(e) => void change('configure', undefined, { enabled: e.target.checked })}
+              />{' '}
+              Self-service claiming
+            </label>
+          )}
+          <button
+            className="button"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setError('');
+              setNotice('');
+              refresh();
+            }}
+          >
+            <RefreshCw size={14} />
+            Refresh
+          </button>
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {!data && !error && <p role="status">Loading accounts…</p>}
+      {data?.http && <p>The work platform uses HTTP. Login details will travel without encryption.</p>}
       {data?.unsafe && (
-        <p role="alert">Insecure platform link blocked. Update the project website to HTTPS.</p>
+        <p role="alert">Invalid platform link. Enter an HTTP or HTTPS URL without credentials.</p>
       )}
       {data &&
         !admin &&
@@ -167,6 +239,9 @@ function Panel({ projectId, admin, reload }: Props) {
           <p>Account claiming is off. Contact your project manager for an assignment.</p>
         ) : (
           <>
+            {available && (
+              <p>Choose an available account. You’ll use it for every batch in this project.</p>
+            )}
             <div className={styles.grid}>
               {data.items.map((a) => (
                 <label key={a.id} className={styles.choice}>

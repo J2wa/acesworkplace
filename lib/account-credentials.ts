@@ -2,7 +2,7 @@ import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { z } from 'zod';
 import { transaction, guard } from './wz-access';
 import { audit, stmt, fail } from './auth';
-import { securePlatformUrl } from './platform-url';
+import { platformUrl } from './platform-url';
 
 const input = z
   .object({
@@ -14,7 +14,7 @@ const input = z
       .string()
       .trim()
       .max(2048)
-      .refine((v) => !v || !!securePlatformUrl(v), 'Use an HTTPS login URL without credentials.')
+      .refine((v) => !v || !!platformUrl(v), 'Use an HTTP or HTTPS login URL without credentials.')
       .optional(),
     revision: z.number().int().nonnegative().optional(),
     rotated: z.boolean().optional(),
@@ -91,7 +91,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
     const old = row.ciphertext
       ? decrypt(String(row.ciphertext), b.account_id)
       : { username: '', password: '', login_url: '' };
-    const link = securePlatformUrl(old.login_url);
+    const link = platformUrl(old.login_url);
     if (b.action === 'save') {
       guard(b.username && b.password, 'Provide all credential fields.', 400);
       guard(
@@ -141,7 +141,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
     return {
       username: old.username,
       configured: !!row.ciphertext,
-      login_url: link || (!admin && row.work_enabled ? securePlatformUrl(String(row.work_url)) : ''),
+      login_url: link || (!admin && row.work_enabled ? platformUrl(String(row.work_url)) : ''),
       ...(admin
         ? {
             revision: row.revision,

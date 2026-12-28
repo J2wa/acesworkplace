@@ -125,13 +125,17 @@ try {
     version: 1,
     data: { objectives: 'Check audio', fields: 'Language, Tone', client: 'restricted', threshold: 90, work: 'https://work.example.test/tasks', assistant: '' },
   });
-  await post(manager, a, 'settings', { version: 2, data: { work: 'http://work.example.test/tasks', assistant: '' } }, 400);
+  await post(manager, a, 'settings', {
+    version: 2,
+    data: { ...(await get(manager, a)).config, work: 'http://10.0.0.8:8090/tasks', assistant: '' },
+  });
+  assert.equal((await get(employee, a)).config.work, 'http://10.0.0.8:8090/tasks');
   const savedLinks = (await db.execute({ sql: 'SELECT work_enabled, work_url, assistant_enabled, assistant_url FROM project_links WHERE project_id=?', args: [a] })).rows[0];
   assert.equal(savedLinks.work_enabled, 1);
-  assert.equal(savedLinks.work_url, 'https://work.example.test/tasks');
+  assert.equal(savedLinks.work_url, 'http://10.0.0.8:8090/tasks');
   assert.equal(savedLinks.assistant_enabled, 0);
-  await post(manager, a, 'settings', { version: 2, data: { work: 'javascript:alert(1)', assistant: '' } }, 400);
-  await post(manager, a, 'settings', { version: 2, data: { work: 'http://user:pass@work.example.test', assistant: '' } }, 400);
+  await post(manager, a, 'settings', { version: 3, data: { work: 'javascript:alert(1)', assistant: '' } }, 400);
+  await post(manager, a, 'settings', { version: 3, data: { work: 'http://user:pass@work.example.test', assistant: '' } }, 400);
   const notice = {
     kind: 'Announcement',
     title: 'New guideline',
