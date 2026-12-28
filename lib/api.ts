@@ -5,7 +5,7 @@ import {workforceAccess} from './p5-access';
 import {pilot as workforceEnabled} from './p5-local';
 import {workzone} from './workzone';
 import {ensureProjectGuidelineSchema} from './wz-guidelines';
-import {superAdmin} from './wz-access';
+import {superAdmin,transaction as accountTransaction} from './wz-access';
 import {activate} from './wz-import';
 import {reserved} from './wz-owner.mjs';
 import {featureDisabled, isEmployeePreviewEnabled, isProjectMarketplaceEnabled, isUnifiedRecruitmentEnabled} from './feature-flags';
@@ -73,6 +73,7 @@ import {snapshot, taskPage, employeeTaskArchive} from './workspace';
 import {passwordHashInfo, needsPasswordUpgrade} from './passwords.mjs';
 import {requestRecovery, finishRecovery} from './password-reset';
 import {throttleLogin} from './login-security';
+import {projectAccounts} from './project-accounts';
 import {accountCredentials,newAccountCredentialsSchema,newAccountCredentialStatement} from './account-credentials';
 import {claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
@@ -218,7 +219,7 @@ export async function handle(req: Request) {
         if(process.env.VERCEL_ENV==='preview' && ['admin/database-health','sync','auth/setup','accounts/credentials'].includes(path))fail('Unavailable in isolated previews.',403);
         if (path === 'auth/me') {
             const u = await session(req);
-            if (u) { await ensurePayrollSchema(); await ensureLogSchema(); await ensureTimerSchema(getClient()); await ensureEmployeeApproval(); await ensureDeletionSchema(); await ensureProfitSchema(getClient()); await ensureProjectLinks(); await ensureWorkAccountDeletion(); await ensureClaimsSchema(getClient()); }
+            // The authenticated workspace handler initializes its schemas. Keep the identity check lightweight.
             return json({ preview:process.env.VERCEL_ENV==='preview',user: u, setup: !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: googleEnabled, google_only: false });
         }
         if (!googleEnabled && (path === 'auth/google' || path === 'auth/google/callback')) fail('Sign in using your email and password.',404);
@@ -591,7 +592,12 @@ export async function handle(req: Request) {
             }
             return json(invoice);
         }
-        if (path==='accounts/credentials' && method==='POST') return json(await accountCredentials(u,await req.json()));
+        if (path==='accounts/project' && method==='POST') return json(await projectAccounts(u,await req.json()));
+        if (path==='accounts/credentials' && method==='POST') {
+            const response=json(await accountCredentials(u,await req.json().catch(()=>fail('Invalid credential request.'))));
+            response.headers.set('Cache-Control','private, no-store, max-age=0');
+            return response;
+        }
         if (path.startsWith('claims/') && method === 'POST') {
             const body=await req.json();
             if(path==='claims/details')return json(await updateClaimDetails(u,body));
@@ -949,7 +955,19 @@ export async function handle(req: Request) {
             // The existing credential key is checked before any write. Account metadata and the
             // encrypted credential are committed atomically or neither is persisted.
             const credentialStatement=credentials?newAccountCredentialStatement(eid,credentials):null;
-            await DB().batch([stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab), stmt('DELETE FROM account_assignments WHERE account_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', eid, w)), ...(credentialStatement?[credentialStatement]:[]), audit(u, 'accounts', eid, old ? 'updated' : 'created', old, b)]);
+            await accountTransaction(true,async tx=>{
+                const current=(await tx.execute(stmt('SELECT user_id FROM account_assignments WHERE account_id=?',eid))).rows;
+                const protectedOwner=(await tx.execute(stmt('SELECT 1 FROM dedicated_accounts WHERE id=?',eid))).rows.length;
+                const removed=current.filter(m=>!b.employee_ids.includes(String(m.user_id)));
+                const added=b.employee_ids.filter(w=>!current.some(m=>m.user_id===w));
+                if(protectedOwner && (removed.length || added.length))
+                    fail('Use Project management → Work Account to change ownership. Refresh if the assignment changed.',409);
+                await tx.execute(stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab));
+                if(credentialStatement) await tx.execute(credentialStatement);
+                for(const m of removed) await tx.execute(stmt('DELETE FROM account_assignments WHERE account_id=? AND user_id=?',eid,m.user_id));
+                for(const w of added) await tx.execute(stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)',eid,w));
+                await tx.execute(audit(u,'accounts',eid,old?'updated':'created',old,b));
+            });
 
             return json({ saved: true, id:eid });
         }
@@ -1022,11 +1040,15 @@ export async function handle(req: Request) {
         fail('Route not found.', 404);
     }
     catch (cause) { const error=cause as Error & {status?:number;existing_id?:string;existing?:unknown;duplicates?:unknown;duplicate?:boolean};
+        if (new URL(req.url).pathname.startsWith('/api/accounts') && error instanceof z.ZodError)
+            return json({error:'Invalid account request. Check required fields and use HTTPS links without credentials.'},400);
         if (error instanceof z.ZodError)
             return json({ error: error.issues.map(i => i.message).join(' ') }, 400);
         const message = String(error.message ?? '');
         if (message.startsWith('Use h:mm:ss') || message === 'Invalid date')
             return json({ error: message }, 400);
+        if (message.includes('dedicated_taken') || message.includes('dedicated_unavailable'))
+            return json({error:'This account or employee is unavailable. Check project membership, ownership and rotation.'},409);
         if (message.includes('SQLITE_BUSY') || message.includes('SQLITE_LOCKED'))
             return json({ error: 'Another payment or edit is in progress. Refresh and try again.' }, 409);
         if (message.includes('paid_work_locked') || message.includes('invoice_immutable'))
@@ -1050,6 +1072,8 @@ export async function handle(req: Request) {
         if (message.includes('claim_release_required')) return json({error:'Use the claim Release action for pooled tasks. Completed claims remain in history.'},409);
         if (message.includes('UNIQUE constraint failed'))
             return json({ error: 'This record already exists. Refresh to view the existing entry.', duplicate: message.includes('task_entries') }, 409);
+        if (new URL(req.url).pathname.startsWith('/api/accounts') && ![400,401,403,404,409,503].includes(error.status??500))
+            return json({error:'Unable to process this account request.'},500);
         if (error.status)
             return json({ error: message, existing_id: error.existing_id, existing: error.existing, duplicates: error.duplicates, duplicate: error.duplicate }, error.status);
         console.error('Workhub request failed:', message.slice(0, 300));

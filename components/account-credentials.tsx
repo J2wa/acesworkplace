@@ -1,13 +1,221 @@
 'use client';
-import {useState} from 'react';
-import {KeyRound,Eye,EyeOff,ExternalLink} from 'lucide-react';
-export default function AccountCredentials({accountId,isAdmin,workUrl}:{accountId:string;isAdmin:boolean;workUrl?:string}){
- const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[visible,setVisible]=useState(false),[saved,setSaved]=useState(false);
- const [value,setValue]=useState({username:'',password:'',login_url:''});
- async function request(action:'read'|'save'){
-  setBusy(true);setError('');setSaved(false);
-  try{const r=await fetch('/api/accounts/credentials',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({account_id:accountId,action,...(action==='save'?{username:value.username,password:value.password}:{})})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Unable to load account credentials.');if(action==='read')setValue(j);else setSaved(true);}catch(e){setError((e as Error).message);}finally{setBusy(false);}
- }
- function toggle(){if(open){setOpen(false);setValue({username:'',password:'',login_url:''});setVisible(false);}else{setOpen(true);void request('read');}}
- return <div className="task-credentials"><button type="button" className="button" aria-expanded={open} onClick={toggle}><KeyRound size={15}/>Account credentials</button>{open&&<div className="credentials-body"><p>External working-site login for this work account. This is separate from your Workzone sign-in.</p>{busy&&<p role="status">Loading…</p>}{error&&<p role="alert">{error}</p>}{!busy&&!error&&<><label className="field">Website username / email<input autoComplete="off" readOnly={!isAdmin} value={value.username} onChange={e=>setValue({...value,username:e.target.value})}/></label><label className="field">Website password<input autoComplete="new-password" type={visible?'text':'password'} readOnly={!isAdmin} value={value.password} onChange={e=>setValue({...value,password:e.target.value})}/></label><button type="button" className="button" onClick={()=>setVisible(!visible)}>{visible?<EyeOff size={14}/>:<Eye size={14}/>} {visible?'Hide password':'Show password'}</button>{workUrl&&/^https?:\/\//.test(workUrl)&&<a className="button" href={workUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={14}/>Open working site</a>}{isAdmin&&<button type="button" className="button primary" onClick={()=>void request('save')}>Save credentials</button>}{!isAdmin&&!value.username&&!value.password&&<p>No credentials added yet. Ask your administrator.</p>}{saved&&<p role="status">Credentials saved.</p>}</>}</div>}</div>;
+import { useEffect, useState } from 'react';
+import { KeyRound, Eye, EyeOff, ExternalLink } from 'lucide-react';
+import { securePlatformUrl } from '@/lib/platform-url';
+
+type Props = {
+  accountId: string;
+  isAdmin: boolean;
+  workUrl?: string;
+  expanded?: boolean;
+  onSaved?: () => void;
+};
+type Login = {
+  username: string;
+  login_url: string;
+  revision?: number;
+  rotation_required?: boolean;
+  unsafe?: boolean;
+  configured: boolean;
+};
+
+async function request(account_id: string, action: string, fields = {}, signal?: AbortSignal) {
+  const r = await fetch('/api/accounts/credentials', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    signal,
+    body: JSON.stringify({ account_id, action, ...fields }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Unable to load account credentials.');
+  return j;
+}
+
+function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
+  const [login, setLogin] = useState<Login>();
+  const [secret, setSecret] = useState(''),
+    [replacement, setReplacement] = useState(''),
+    [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    request(accountId, 'read', {}, controller.signal)
+      .then(setLogin)
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(e.message);
+      });
+    return () => controller.abort();
+  }, [accountId]);
+  useEffect(() => {
+    if (!secret) return;
+    const hide = () => setSecret('');
+    const timer = setTimeout(hide, 30000);
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', hide);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', hide);
+    };
+  }, [secret]);
+  async function submit(save: boolean) {
+    if (!login) return;
+    setError('');
+    setBusy(true);
+    setSecret('');
+    try {
+      if (save) {
+        await request(accountId, 'save', {
+          username: login.username,
+          password: replacement,
+          login_url: login.login_url,
+          revision: login.revision,
+          rotated: confirmed,
+        });
+        setReplacement('');
+        onSaved?.();
+      } else {
+        const result = await request(accountId, 'reveal');
+        if (!document.hidden) setSecret(result.password);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const url = securePlatformUrl(login?.login_url) || securePlatformUrl(workUrl);
+  return (
+    <div className="credentials-body">
+      {error && <p role="alert">{error}</p>}
+      {!login && !error && <p role="status">Loading login…</p>}
+      {login && (
+        <>
+          {login.unsafe && <p role="alert">Insecure login link blocked. Enter an HTTPS URL.</p>}
+          {login.rotation_required && (
+            <p role="alert">
+              Rotation required. Change the external password and end previous sessions before saving.
+            </p>
+          )}
+          <label className="field">
+            Website username / email
+            <input
+              autoComplete="off"
+              readOnly={!isAdmin}
+              value={login.username}
+              onChange={(e) => setLogin({ ...login, username: e.target.value })}
+            />
+          </label>
+          {url && (
+            <a className="button" href={url} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={14} />
+              Open working site
+            </a>
+          )}
+          {login.configured && (
+            <>
+              {secret && (
+                <label className="field">
+                  Password · hides after 30 seconds
+                  <input readOnly autoComplete="off" value={secret} />
+                </label>
+              )}
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => (secret ? setSecret('') : void submit(false))}
+              >
+                {secret ? <EyeOff size={14} /> : <Eye size={14} />}{' '}
+                {secret ? 'Hide password' : 'Reveal password'}
+              </button>
+            </>
+          )}
+          {isAdmin ? (
+            <fieldset className="assignment">
+              <legend>{login.rotation_required ? 'Rotate credentials' : 'Update credentials'}</legend>
+              <label className="field">
+                Login URL (optional)
+                <input
+                  type="url"
+                  placeholder="https://"
+                  autoComplete="off"
+                  value={login.login_url}
+                  onChange={(e) => setLogin({ ...login, login_url: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                New website password
+                <input
+                  autoComplete="new-password"
+                  type="password"
+                  value={replacement}
+                  onChange={(e) => setReplacement(e.target.value)}
+                />
+              </label>
+              {login.rotation_required && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(e) => setConfirmed(e.target.checked)}
+                  />{' '}
+                  I changed the password on the external platform and revoked prior sessions.
+                </label>
+              )}
+              <button
+                type="button"
+                className="button primary"
+                disabled={
+                  busy || !replacement || !login.username || (login.rotation_required && !confirmed)
+                }
+                onClick={() => void submit(true)}
+              >
+                Save credentials
+              </button>
+            </fieldset>
+          ) : (
+            !login.configured && <p>No credentials added yet. Ask your administrator.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function AccountCredentials(props: Props) {
+  const [open, setOpen] = useState(!!props.expanded),
+    [saved, setSaved] = useState(false);
+  return (
+    <div className="task-credentials">
+      {!props.expanded && (
+        <button
+          type="button"
+          className="button"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+            setSaved(false);
+          }}
+        >
+          <KeyRound size={15} />
+          Account credentials
+        </button>
+      )}
+      {open && (
+        <LoginFields
+          key={props.accountId}
+          {...props}
+          onSaved={() => {
+            setOpen(false);
+            setSaved(true);
+            props.onSaved?.();
+          }}
+        />
+      )}
+      {saved && <p role="status">Credentials saved.</p>}
+    </div>
+  );
 }

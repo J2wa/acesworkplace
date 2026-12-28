@@ -1,0 +1,303 @@
+// Isolated pre-upgrade fixture. No connection to an external work platform or production database.
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const dir = mkdtempSync(join(tmpdir(), 'work-account-'));
+const secret = () => randomBytes(24).toString('hex');
+const initial = secret(),
+  replacement = secret(),
+  login = secret();
+process.env.TURSO_DATABASE_URL = 'file:' + join(dir, 'test.db');
+process.env.WORK_ACCOUNT_CREDENTIALS_KEY = randomBytes(32).toString('hex');
+for (const k of [
+  'VERCEL',
+  'VERCEL_ENV',
+  'TURSO_AUTH_TOKEN',
+  'ADMIN_EMAIL',
+  'ADMIN_PASSWORD_HASH',
+  'APP_URL',
+])
+  delete process.env[k];
+const { getClient } = await import('../lib/database.ts');
+const { newAccountCredentialStatement } = await import('../lib/account-credentials.ts');
+const { handle } = await import('../lib/api.ts');
+const { sha, hashPassword } = await import('../lib/auth.ts');
+const db = getClient();
+const sql = async (sql, ...args) => (await db.execute({ sql, args })).rows;
+const tokens = {};
+const origin = 'https://workzone.example.test';
+const accountPath = 'accounts/project';
+let checks = 0;
+function send(who, body, path = accountPath, source = origin) {
+  return handle(
+    new Request(origin + '/api/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Origin: source,
+        'Content-Type': 'application/json',
+        Cookie: 'aces_session=' + (tokens[who] || ''),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+  );
+}
+async function call(who, body, status = 200, path = accountPath) {
+  const response = await send(who, body, path);
+  const j = await response.json();
+  assert.equal(response.status, status, body?.action + ' ' + path + ' ' + (j.error || ''));
+  if (body?.action !== 'reveal' || status !== 200)
+    for (const s of [initial, replacement]) assert(!JSON.stringify(j).includes(s));
+  if (path === 'accounts/credentials' && status === 200)
+    assert.match(response.headers.get('Cache-Control'), /private, no-store/);
+  checks++;
+  return j;
+}
+const list = (who = 'admin') => call(who, { action: 'list', project_id: 'p' });
+const settings = (enabled) => ({ action: 'configure', enabled, project_id: 'p' });
+const select = async (account_id, action = 'claim') => {
+  const { revision } = (await list()).items.find((a) => a.id === account_id);
+  return { project_id: 'p', account_id, revision, action };
+};
+const credentials = (who, account_id, action = 'read', status = 200, fields = {}) =>
+  call(who, { action, account_id, ...fields }, status, 'accounts/credentials');
+const migrate = async (name) =>
+  db.batch(
+    readFileSync('drizzle/' + name, 'utf8')
+      .split('--> statement-breakpoint')
+      .filter((s) => s.trim()),
+    'write',
+  );
+try {
+  const files = readdirSync('drizzle')
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+  for (const f of files.filter((f) => f < '0030')) await migrate(f);
+  const pw = await hashPassword(login);
+  for (const user of ['admin', 'u', 'v', 'manual', 'new', 'off', 'outsider']) {
+    await sql(
+      'INSERT INTO users(id,name,email,role,password_hash,active,created_at) VALUES(?,?,?,?,?,?,?)',
+      user,
+      'Name ' + user,
+      user + '@example.test',
+      user === 'admin' ? 'ADMIN' : 'EMPLOYEE',
+      pw,
+      +(user !== 'off'),
+      Date.now(),
+    );
+    tokens[user] = secret();
+    await sql(
+      'INSERT INTO sessions VALUES(?,?,?,?)',
+      await sha(tokens[user]),
+      user,
+      Date.now(),
+      Date.now() + 3600000,
+    );
+  }
+  await sql(
+    "INSERT INTO projects(id,name,status) VALUES('p','Speech fixture','active'),('q','Other','active')",
+  );
+  for (const user of ['u', 'v', 'manual', 'new', 'off'])
+    await sql("INSERT INTO project_assignments VALUES('p',?)", user);
+  await sql("INSERT INTO project_assignments VALUES('q','outsider')");
+  await sql("INSERT INTO project_links VALUES('p',1,'https://platform.example.test',0,'')");
+  for (const id of ['01', '02', '03', '04', '05', 'other']) {
+    await sql(
+      'INSERT INTO accounts(id,project_id,name) VALUES(?,?,?)',
+      id,
+      id === 'other' ? 'q' : 'p',
+      'QA-' + id,
+    );
+    await db.execute(
+      newAccountCredentialStatement(id, { username: 'private-' + id, password: initial }),
+    );
+  }
+  await sql("INSERT INTO account_assignments VALUES('01','manual'),('other','outsider')");
+  const snapshot = () =>
+    sql('SELECT account_id,ciphertext FROM work_account_credentials ORDER BY account_id');
+  const before = await snapshot();
+  const checkInventory = (...labels) =>
+    execFileSync(process.execPath, ['scripts/check-project-accounts.mjs', 'Speech fixture', ...labels], {
+      env: process.env,
+      stdio: 'pipe',
+    }).toString();
+  assert.throws(() => checkInventory('QA-01'));
+  assert.match(
+    checkInventory('QA-01', 'QA-02', 'QA-03', 'QA-04', 'QA-05'),
+    /Verified 5 existing accounts and 1 existing assignments/,
+  );
+  const { releaseProjectAccounts } = await import('../scripts/release-project-accounts.mjs');
+  await sql(
+    'CREATE TABLE workhub_migrations(name TEXT PRIMARY KEY,checksum TEXT NOT NULL,applied_at INTEGER NOT NULL)',
+  );
+  const config = JSON.stringify({
+    project: 'Speech fixture',
+    labels: ['QA-01', 'QA-02', 'QA-03', 'QA-04', 'QA-05'],
+  });
+  await assert.rejects(
+    releaseProjectAccounts(db, config.replace('QA-02', 'QA-99')),
+    /Inventory mismatch/,
+  );
+  assert.equal(
+    (await sql("SELECT name FROM sqlite_master WHERE name='work_account_controls'")).length,
+    0,
+  );
+  assert.match(await releaseProjectAccounts(db, config), /1 assigned, 4 available.*flag=1/);
+  assert.equal((await sql('SELECT project_id FROM project_account_claiming')).length, 1);
+  assert.deepEqual(await snapshot(), before);
+  await call('admin', settings(false));
+  assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
+  for (const f of files.filter((f) => f > '0030_project_account_claiming.sql')) await migrate(f);
+  await call('admin', null, 200, 'workspace');
+  await call('u', await select('03'), 403);
+  await call('u', settings(true), 403);
+  await call('admin', settings(true));
+  assert.deepEqual(await snapshot(), before);
+  assert.equal((await list()).items.length, 5);
+  assert.equal((await list('manual')).items.find((a) => a.mine).id, '01');
+  assert.equal((await credentials('manual', '01')).username, 'private-01');
+  await call('manual', await select('02'), 409);
+  await call('outsider', { action: 'list', project_id: 'p' }, 403);
+  await call('off', await select('03'), 401);
+  await call('u', { ...(await select('03')), account_id: 'other' }, 403);
+  await credentials('u', 'other', 'reveal', 403);
+  const candidate = await select('03');
+  assert.equal((await send('u', candidate, accountPath, 'https://foreign.example.test')).status, 403);
+  const race = await Promise.all(['u', 'v'].map((who) => send(who, candidate)));
+  assert.deepEqual(race.map((r) => r.status).sort(), [200, 409]);
+  const owner = race[0].ok ? 'u' : 'v',
+    loser = owner === 'u' ? 'v' : 'u';
+  await call(loser, candidate, 409);
+  await call(owner, await select('04'), 409);
+  await call(owner, await select('03', 'release'), 403);
+  await call(owner, { ...(await select('02', 'assign')), user_id: loser }, 403);
+  await assert.rejects(
+    sql("INSERT OR IGNORE INTO account_assignments VALUES('03',?)", loser),
+    /dedicated_taken/,
+  );
+  await assert.rejects(sql("INSERT INTO account_assignments VALUES('04',?)", owner), /dedicated_taken/);
+  await assert.rejects(
+    sql("UPDATE account_assignments SET user_id=? WHERE account_id='03'", loser),
+    /dedicated_taken/,
+  );
+  const edit = { id: '03', project_id: 'p', name: 'QA-03', active: 1, employee_ids: [owner] };
+  await call('admin', edit, 200, 'accounts');
+  await call('admin', { ...edit, employee_ids: [loser] }, 409, 'accounts');
+  await call('admin', { ...edit, employee_ids: [] }, 409, 'accounts');
+  const profile = await credentials(owner, '03');
+  assert.equal(profile.login_url, 'https://platform.example.test/');
+  assert(!('password' in profile));
+  assert.equal((await credentials(owner, '03', 'reveal')).password, initial);
+  await credentials(loser, '03', 'reveal', 403);
+  const visible = JSON.stringify(await list(loser));
+  for (const privateValue of ['private-', 'Name ', 'ciphertext', 'password', 'login_url', 'owner"'])
+    assert(!visible.includes(privateValue));
+  assert(!JSON.stringify(await list()).includes('private-'));
+  assert(!JSON.stringify(await call(owner, null, 200, 'workspace')).includes('private-'));
+  // Two successive batch claims across different dates use the same dedicated assignment.
+  await sql("INSERT OR REPLACE INTO project_task_claiming VALUES('p',1,24,1)");
+  const realNow = Date.now;
+  try {
+    for (const offset of [0, 86400000]) {
+      Date.now = () => realNow() + offset;
+      await sql('UPDATE sessions SET last_seen=?,expires_at=?', Date.now(), Date.now() + 3600000);
+      const video_id = 'batch-' + offset;
+      await call(
+        'admin',
+        {
+          action: 'add',
+          project_id: 'p',
+          account_id: '03',
+          items: [{ video_id, duration_seconds: 60 }],
+        },
+        200,
+        'claims/pool',
+      );
+      const [task] = await sql('SELECT id,version FROM task_pool WHERE video_id=?', video_id);
+      await call(loser, task, 403, 'claims/claim');
+      await call(owner, task, 200, 'claims/claim');
+      await call(owner, { id: task.id, version: 2 }, 200, 'claims/complete');
+      assert.equal((await list(owner)).items.find((a) => a.mine).id, '03');
+    }
+  } finally {
+    Date.now = realNow;
+    await sql('UPDATE sessions SET last_seen=?,expires_at=?', Date.now(), Date.now() + 3600000);
+  }
+  await call('admin', settings(false));
+  await call(loser, await select('02'), 403);
+  await call(owner, {}, 200, 'auth/logout');
+  await credentials(owner, '03', 'reveal', 401);
+  const signedIn = await send(owner, { email: owner + '@example.test', password: login }, 'auth/login');
+  assert.equal(signedIn.status, 200);
+  tokens[owner] = signedIn.headers.get('set-cookie').split(';')[0].split('=')[1];
+  assert.equal((await list(owner)).items[0].id, '03');
+  assert.equal((await credentials(owner, '03', 'reveal')).password, initial);
+  await call('admin', settings(true));
+  const secondRace = await Promise.all(
+    [await select('04'), await select('05')].map((b) => send(loser, b)),
+  );
+  assert.deepEqual(secondRace.map((r) => r.status).sort(), [200, 409]);
+  await call('admin', await select('02', 'reserve'));
+  await call('new', await select('02'), 403);
+  await call('admin', await select('02', 'unreserve'));
+  await call('admin', await select('02', 'disable'));
+  await call('new', await select('02'), 409);
+  await call('admin', await select('02', 'enable'));
+  const stale = await credentials('admin', '03');
+  await call('admin', await select('03', 'release'));
+  await credentials(owner, '03', 'reveal', 403);
+  const assign = async (status) =>
+    call('admin', { ...(await select('03', 'assign')), user_id: 'new' }, status);
+  await assign(409);
+  await call('admin', await select('03', 'unreserve'), 409);
+  await assert.rejects(
+    sql("INSERT INTO account_assignments VALUES('03','new')"),
+    /dedicated_unavailable/,
+  );
+  const rotation = {
+    username: 'private-03',
+    password: replacement,
+    rotated: true,
+    revision: (await credentials('admin', '03')).revision,
+  };
+  for (const fields of [{ revision: stale.revision }, { password: initial }, { rotated: false }])
+    await credentials('admin', '03', 'save', 409, { ...rotation, ...fields });
+  await credentials('admin', '03', 'save', 400, {
+    ...rotation,
+    login_url: 'https://user:pass@example.test',
+  });
+  await credentials('admin', '03', 'save', 200, rotation);
+  await call('new', await select('03'), 403);
+  await assign(200);
+  await credentials(owner, '03', 'reveal', 403);
+  assert.equal((await credentials('new', '03', 'reveal')).password, replacement);
+  await sql("UPDATE project_links SET work_url='http://insecure.example.test' WHERE project_id='p'");
+  assert.equal((await list()).unsafe, true);
+  assert.equal((await credentials('new', '03')).login_url, '');
+  await sql("DELETE FROM project_assignments WHERE project_id='p' AND user_id='new'");
+  await credentials('new', '03', 'read', 403);
+  await credentials('new', '03', 'reveal', 403);
+  await sql("INSERT INTO project_assignments VALUES('p','new')");
+  await credentials('new', '03', 'reveal', 403);
+  assert.equal((await list()).items.find((a) => a.id === '03').locked, 1);
+  const history = (await list()).history.filter((h) => h.id === '03');
+  for (const action of ['claim', 'released', 'rotated', 'reassigned'])
+    assert(history.some((h) => h.action === action));
+  const logs = JSON.stringify(await sql('SELECT * FROM audit_log'));
+  for (const s of [initial, replacement, 'private-']) assert(!logs.includes(s));
+  assert.deepEqual(
+    (await snapshot()).filter((r) => r.account_id !== '03'),
+    before.filter((r) => r.account_id !== '03'),
+  );
+  assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
+  console.log(
+    'PASS',
+    checks,
+    'project account API checks, upgrade preservation, competing claims, logout, privacy, rotation and revocation',
+  );
+} finally {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+}

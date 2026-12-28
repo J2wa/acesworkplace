@@ -1,4 +1,5 @@
 'use client';
+import {securePlatformUrl} from '@/lib/platform-url';
 import { useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck,
@@ -1392,7 +1393,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                       </button>
 
                       <div className="overview-project-card__actions">
-                        {p.work_enabled === 1 && p.work_url && (
+                        {p.work_enabled === 1 && securePlatformUrl(p.work_url) && (
                           <a
                             className="button primary row-action"
                             href={p.work_url}
@@ -1406,7 +1407,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                         )}
                         <button
                           type="button"
-                          className={'button row-action' + (!(p.work_enabled === 1 && p.work_url) ? ' primary' : '')}
+                          className={'button row-action' + (!(p.work_enabled === 1 && securePlatformUrl(p.work_url)) ? ' primary' : '')}
                           onClick={e => {
                             e.stopPropagation();
                             open('task');

@@ -1,3 +1,3 @@
 {
-  "buildCommand": "node scripts/verify-recruitment.mjs && node scripts/release-phase1.mjs && pnpm build && node scripts/release-workzone.mjs && node scripts/release-p2-p5.mjs"
+  "buildCommand": "node scripts/verify-recruitment.mjs && node scripts/release-phase1.mjs && pnpm build && node scripts/release-workzone.mjs && node scripts/release-p2-p5.mjs && node scripts/release-project-accounts.mjs"
 }

@@ -135,3 +135,14 @@ export const paymentInvoiceEmails = sqliteTable('payment_invoice_emails', {
   updated_at: integer('updated_at').notNull(),
 }, t => [index('idx_payment_invoice_emails_state').on(t.state, t.updated_at)]);
 
+
+export const projectAccountClaiming = sqliteTable('project_account_claiming', {
+  project_id: text('project_id').primaryKey().references(() => projects.id, { onDelete: 'cascade' }),
+  enabled: integer('enabled').notNull(),
+});
+export const workAccountControls = sqliteTable('work_account_controls', {
+  account_id: text('account_id').primaryKey().references(() => accounts.id, { onDelete: 'cascade' }),
+  reserved: integer('reserved').notNull().default(0),
+  rotation_required: integer('rotation_required').notNull().default(0),
+  revision: integer('revision').notNull().default(0),
+});
