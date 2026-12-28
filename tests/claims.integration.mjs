@@ -37,6 +37,29 @@ try{
  await sql("DELETE FROM account_assignments WHERE user_id='v' AND account_id='a'");
  await req('accounts/credentials','v',{action:'read',account_id:'a'},403);
  await sql("INSERT INTO account_assignments VALUES('a','v')");
+ // Creating an unassigned account with credentials must be atomic and must never audit plaintext.
+ const newAccount={project_id:'p',name:'Test Create Credential',active:1,employee_ids:[],external_credentials:{username:'synthetic-user-atomic',password:'synthetic-secret-atomic'}};
+ await req('accounts','u',newAccount,403);
+ await req('accounts','admin',{...newAccount,external_credentials:{username:'synthetic-user-atomic',password:''}},400);
+ assert(!await one('SELECT id FROM accounts WHERE name=?',newAccount.name));
+ const key=process.env.WORK_ACCOUNT_CREDENTIALS_KEY;delete process.env.WORK_ACCOUNT_CREDENTIALS_KEY;
+ await req('accounts','admin',newAccount,503);
+ assert(!await one('SELECT id FROM accounts WHERE name=?',newAccount.name));
+ process.env.WORK_ACCOUNT_CREDENTIALS_KEY=key;
+ const created=await req('accounts','admin',newAccount);assert(created.id);
+ assert.equal((await one('SELECT name FROM accounts WHERE id=?',created.id)).name,newAccount.name);
+ assert.equal((await sql('SELECT * FROM account_assignments WHERE account_id=?',created.id)).length,0);
+ assert(!JSON.stringify(await sql('SELECT * FROM work_account_credentials WHERE account_id=?',created.id)).includes('synthetic-secret-atomic'));
+ const atomicCreds=await req('accounts/credentials','admin',{action:'read',account_id:created.id}); assert.equal(atomicCreds.username,'synthetic-user-atomic'); assert.equal(atomicCreds.password,'synthetic-secret-atomic');
+ await req('accounts/credentials','u',{action:'read',account_id:created.id},403);
+ for(const secret of ['synthetic-user-atomic','synthetic-secret-atomic']){
+  assert(!JSON.stringify(await sql('SELECT * FROM audit_log WHERE entity_id=?',created.id)).includes(secret));
+  assert(!JSON.stringify(await req('workspace','admin')).includes(secret));
+ }
+ await req('accounts','admin',{...newAccount,id:created.id},409);
+ await req('accounts','admin',newAccount,409);
+ // The legacy metadata-only create remains supported without credentials.
+ const legacy=await req('accounts','admin',{project_id:'p',name:'Test Legacy Account',active:1,employee_ids:[]});assert(legacy.id);assert(!await one('SELECT 1 FROM work_account_credentials WHERE account_id=?',legacy.id));
  const p=await pool('000001');
 
  await pool('NUMBER-TWO');
