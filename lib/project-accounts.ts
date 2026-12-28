@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { audit, stmt } from './auth';
 import { context, guard, transaction, uid, type Actor } from './wz-access';
-import { securePlatformUrl } from './platform-url';
+import { platformUrl } from './platform-url';
 
 const project = { project_id: uid };
 const selected = { ...project, account_id: uid, revision: z.number().int().nonnegative() };
@@ -128,7 +128,8 @@ export async function projectAccounts(u: Actor, input: unknown) {
         items,
         members,
         history,
-        unsafe: !!settings.work_url && !securePlatformUrl(String(settings.work_url)),
+        unsafe: !!settings.work_url && !platformUrl(String(settings.work_url)),
+        http: platformUrl(String(settings.work_url)).startsWith('http:'),
       };
     }
 

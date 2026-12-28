@@ -3,7 +3,7 @@ import { createClient } from '@libsql/client';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { securePlatformUrl } from '../lib/platform-url.ts';
+import { platformUrl } from '../lib/platform-url.ts';
 const name = '0030_project_account_claiming.sql';
 const source = readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8');
 const checksum = createHash('sha256').update(source).digest('hex');
@@ -92,10 +92,10 @@ async function activate(tx, config) {
     'Review missing or malformed encrypted account records.',
   );
   const link =
-    p.work_url && !securePlatformUrl(p.work_url)
+    p.work_url && !platformUrl(p.work_url)
       ? 'unsafe URL blocked for admin review'
       : p.work_enabled && p.work_url
-        ? 'HTTPS project link'
+        ? platformUrl(p.work_url).startsWith('http:') ? 'HTTP project link (unencrypted)' : 'HTTPS project link'
         : 'no enabled project link';
   await tx.batch([
     {

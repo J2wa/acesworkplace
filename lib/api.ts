@@ -1041,7 +1041,7 @@ export async function handle(req: Request) {
     }
     catch (cause) { const error=cause as Error & {status?:number;existing_id?:string;existing?:unknown;duplicates?:unknown;duplicate?:boolean};
         if (new URL(req.url).pathname.startsWith('/api/accounts') && error instanceof z.ZodError)
-            return json({error:'Invalid account request. Check required fields and use HTTPS links without credentials.'},400);
+            return json({error:'Invalid account request. Check required fields and use HTTP or HTTPS links without credentials.'},400);
         if (error instanceof z.ZodError)
             return json({ error: error.issues.map(i => i.message).join(' ') }, 400);
         const message = String(error.message ?? '');

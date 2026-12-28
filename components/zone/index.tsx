@@ -1,6 +1,6 @@
 'use client';
 import ProjectAccounts, { ProjectWorkAction } from '@/components/project-accounts';
-import {securePlatformUrl} from '@/lib/platform-url';
+import {platformUrl} from '@/lib/platform-url';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   Bell,
@@ -1392,10 +1392,10 @@ export default function Zone({
                   {quick}
                   {(!!current.work_enabled || !!current.assistant_enabled) && (
                     <div className="z-quick-secondary">
-                      {!!current.work_enabled && !!securePlatformUrl(current.work_url) && (
+                      {!!current.work_enabled && !!platformUrl(current.work_url) && (
                         <a
                           className="z-link-pill"
-                          href={current.work_url}
+                          href={platformUrl(current.work_url)}
                           rel="noreferrer"
                           target="_blank"
                         >

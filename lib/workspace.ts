@@ -1,4 +1,4 @@
-import {securePlatformUrl} from './platform-url';
+import {platformUrl} from './platform-url';
 import {stmt,fail} from './auth';
 import {getClient} from './database';
 import {claimsReadTransaction,claimsTransaction} from './claims';
@@ -158,7 +158,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       if (account) p.work_action = account.active && !account.deleted_at ? 'start' : 'support';
       else if (p.account_claiming != null) p.work_action = p.account_claiming ? 'claim' : 'support';
     }
-    if (!isAdmin && !securePlatformUrl(p.work_url)) p={...p,work_enabled:0,work_url:''};
+    if (!isAdmin && !platformUrl(p.work_url)) p={...p,work_enabled:0,work_url:''};
     return { ...p, task_target: taskTargetsMap.get(p.id) ?? null, claiming_enabled: c?.enabled ?? 0, claim_deadline_hours: c?.deadline_hours ?? 24, claim_max_active: c?.max_active ?? 1 };
   });
   const claimMap = new Map(task_pool.map(c => [c.task_entry_id, c]));

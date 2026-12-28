@@ -25,6 +25,7 @@ type Data = {
   owns?: boolean;
   items: Account[];
   unsafe?: boolean;
+  http?: boolean;
   members?: { id: string; name: string }[];
   history?: Activity[];
 };
@@ -212,8 +213,9 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {!data && !error && <p role="status">Loading accounts…</p>}
+      {data?.http && <p>The work platform uses HTTP. Login details will travel without encryption.</p>}
       {data?.unsafe && (
-        <p role="alert">Insecure platform link blocked. Update the project website to HTTPS.</p>
+        <p role="alert">Invalid platform link. Enter an HTTP or HTTPS URL without credentials.</p>
       )}
       {data &&
         !admin &&

@@ -49,7 +49,7 @@ for (const n of ['01', '02', '03', '04', '05']) {
     'write',
   );
 }
-await db.execute("INSERT INTO project_links VALUES('p',1,'http://insecure.example.test',0,'')");
+await db.execute("INSERT INTO project_links VALUES('p',1,'http://192.168.1.7:8080/login',0,'')");
 let browser;
 const server = spawn(
   process.execPath,
@@ -117,6 +117,15 @@ try {
     for (const path of paths) {
       console.log('Checking', width, path);
       await page.goto(origin + path);
+      if (path === '/') {
+        const project = page.getByRole('link', { name: 'Open project TAGALOG SPEECH QA' });
+        assert.equal(await project.getAttribute('href'), '/projects/p');
+        await project.click();
+        await page.waitForURL(origin + '/projects/p');
+        await page.getByText('TL-03', { exact: true }).first().waitFor();
+        await page.goBack();
+        await page.waitForURL(origin + '/');
+      }
       await check(claim);
       await claim.click();
       await dialog.getByText('TL-03').waitFor();
@@ -140,9 +149,12 @@ try {
   page.once('dialog', (d) => d.accept());
   await button('Claim Account').click();
   await dialog.getByText('My Work Account · TL-03').waitFor();
-  await dialog.getByText(/link provided by/).waitFor();
+  await dialog.getByText(/HTTP connection/).waitFor();
   await check(dialog);
-  assert.equal(await dialog.getByRole('link').count(), 0);
+  const workLink = dialog.getByRole('link', { name: 'Open working site' });
+  assert.equal(await workLink.getAttribute('href'), 'http://192.168.1.7:8080/login');
+  assert.equal(await workLink.getAttribute('target'), '_blank');
+  assert.match(await workLink.getAttribute('rel'), /noreferrer/);
   assert.equal(await dialog.getByRole('radio').count(), 0);
   await button('Reveal password').click();
   await button('Hide password').waitFor();

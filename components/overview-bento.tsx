@@ -1,6 +1,7 @@
 'use client';
+import { path } from './zone/shared';
 import { ProjectWorkAction } from './project-accounts';
-import {securePlatformUrl} from '@/lib/platform-url';
+import {platformUrl} from '@/lib/platform-url';
 import { useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck,
@@ -1331,15 +1332,10 @@ export default function OverviewBento(props: OverviewBentoProps) {
                       key={p.id}
                       className={'overview-project-card' + (isScoped ? ' is-scoped' : '') + (isTracking ? ' is-tracking' : '')}
                     >
-                      <button
-                        type="button"
+                      <a
                         className="overview-project-card__select"
-                        aria-pressed={isScoped}
-                        onClick={() => setFilters(prev => ({
-                          ...prev,
-                          project: prev.project === p.id ? '' : p.id,
-                          account: prev.project === p.id ? '' : prev.account,
-                        }))}
+                        href={path(p.id)}
+                        aria-label={`Open project ${p.name}`}
                       >
                         <div className="overview-project-card__top">
                           <h3 className="overview-project-card__title">{p.name}</h3>
@@ -1391,16 +1387,16 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             )}
                           </div>
                         )}
-                      </button>
+                      </a>
 
                       <div className="overview-project-card__actions">
                         {p.work_action ? (
                           <ProjectWorkAction projectId={p.id} name={p.name} action={p.work_action}
                             reload={reload} preview={data.employee_preview?.active} />
-                        ) : p.work_enabled === 1 && securePlatformUrl(p.work_url) && (
+                        ) : p.work_enabled === 1 && platformUrl(p.work_url) && (
                           <a
                             className="button primary row-action"
-                            href={p.work_url}
+                            href={platformUrl(p.work_url)}
                             target="_blank"
                             rel="noopener noreferrer"
                             onClick={e => e.stopPropagation()}
@@ -1411,7 +1407,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                         )}
                         <button
                           type="button"
-                          className={'button row-action' + (!p.work_action && !(p.work_enabled === 1 && securePlatformUrl(p.work_url)) ? ' primary' : '')}
+                          className={'button row-action' + (!p.work_action && !(p.work_enabled === 1 && platformUrl(p.work_url)) ? ' primary' : '')}
                           onClick={e => {
                             e.stopPropagation();
                             open('task');
@@ -1635,15 +1631,10 @@ export default function OverviewBento(props: OverviewBentoProps) {
                         key={p.id}
                         className={'overview-project-card is-admin' + (isScoped ? ' is-scoped' : '')}
                       >
-                        <button
-                          type="button"
+                        <a
                           className="overview-project-card__select"
-                          aria-pressed={isScoped}
-                          onClick={() => setFilters(prev => ({
-                            ...prev,
-                            project: prev.project === p.id ? '' : p.id,
-                            account: prev.project === p.id ? '' : prev.account,
-                          }))}
+                          href={path(p.id)}
+                          aria-label={`Open project ${p.name}`}
                         >
                           <div className="overview-project-card__top">
                             <h3 className="overview-project-card__title">{p.name}</h3>
@@ -1688,7 +1679,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                               <span className="attention-pill is-ok">All reviewed</span>
                             )}
                           </div>
-                        </button>
+                        </a>
 
                         <div className="overview-project-card__actions is-admin">
                           <button

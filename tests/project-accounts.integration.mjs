@@ -285,9 +285,25 @@ try {
   assert.equal((await card('new')).work_action, 'start');
   await credentials(owner, '03', 'reveal', 403);
   assert.equal((await credentials('new', '03', 'reveal')).password, replacement);
-  await sql("UPDATE project_links SET work_url='http://insecure.example.test' WHERE project_id='p'");
+  const httpUrl = 'http://192.168.1.7:8080/login';
+  await sql("UPDATE project_links SET work_url=? WHERE project_id='p'", httpUrl);
+  assert.equal((await list()).unsafe, false);
+  assert.equal((await list()).http, true);
+  assert.equal((await credentials('new', '03')).login_url, httpUrl);
+  await sql("UPDATE project_links SET work_url='javascript:alert(1)' WHERE project_id='p'");
   assert.equal((await list()).unsafe, true);
+  assert.equal((await card('new')).work_url, '');
   assert.equal((await credentials('new', '03')).login_url, '');
+  const editLogin = {
+    username: 'private-03',
+    password: replacement,
+    revision: (await credentials('admin', '03')).revision,
+  };
+  for (const login_url of ['//example.test', 'http://name:pass@example.test', 'javascript:alert(1)', 'ftp://example.test', 'http:///example.test'])
+    await credentials('admin', '03', 'save', 400, { ...editLogin, login_url });
+  await credentials('admin', '03', 'save', 200, { ...editLogin, login_url: httpUrl });
+  assert.equal((await credentials('new', '03')).login_url, httpUrl);
+  await credentials(owner, '03', 'read', 403);
   await sql("DELETE FROM project_assignments WHERE project_id='p' AND user_id='new'");
   assert.equal(await card('new'), undefined);
   await credentials('new', '03', 'read', 403);

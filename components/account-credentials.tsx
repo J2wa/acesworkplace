@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { KeyRound, Eye, EyeOff, ExternalLink } from 'lucide-react';
-import { securePlatformUrl } from '@/lib/platform-url';
+import { platformUrl } from '@/lib/platform-url';
 
 type Props = {
   accountId: string;
@@ -86,14 +86,14 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
       setBusy(false);
     }
   }
-  const url = securePlatformUrl(login?.login_url) || securePlatformUrl(workUrl);
+  const url = platformUrl(login?.login_url) || platformUrl(workUrl);
   return (
     <div className="credentials-body">
       {error && <p role="alert">{error}</p>}
       {!login && !error && <p role="status">Loading login…</p>}
       {login && (
         <>
-          {login.unsafe && <p role="alert">Insecure login link blocked. Enter an HTTPS URL.</p>}
+          {login.unsafe && <p role="alert">Invalid login link. Enter an HTTP or HTTPS URL without credentials.</p>}
           {login.rotation_required && (
             <p role="alert">
               Rotation required. Change the external password and end previous sessions before saving.
@@ -109,6 +109,9 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
             />
           </label>
           {!isAdmin && !url && <p>Use the platform link provided by your project manager to sign in.</p>}
+          {url.startsWith('http:') && (
+            <p>HTTP connection. This site does not encrypt your login details.</p>
+          )}
           {url && (
             <a className="button" href={url} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={14} />
@@ -141,7 +144,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
                 Login URL (optional)
                 <input
                   type="url"
-                  placeholder="https://"
+                  placeholder="http:// or https://"
                   autoComplete="off"
                   value={login.login_url}
                   onChange={(e) => setLogin({ ...login, login_url: e.target.value })}
