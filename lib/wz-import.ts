@@ -38,7 +38,7 @@ export async function processRows(c: Context, body: unknown, write: boolean) {
       );
   const accounts = p
     ? await rows(
-        'SELECT id,name,EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=accounts.id) protected,EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=accounts.id) deleted FROM accounts WHERE project_id=?',
+        'SELECT id,name,EXISTS(SELECT 1 FROM dedicated_accounts WHERE id=accounts.id) protected,EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=accounts.id) deleted FROM accounts WHERE project_id=?',
         p,
       )
     : [];

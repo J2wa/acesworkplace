@@ -1,3 +1,4 @@
+import { securePlatformUrl } from './platform-url';
 import { pilot } from './p5-local';
 import { z } from 'zod';
 import { localFoundation, localFoundationStore } from './wz-handoff';
@@ -66,7 +67,7 @@ const project = template
     hidden: layout(modules),
     target: number,
     tracking: z.boolean(),
-    work: webLink,
+    work: webLink.refine(v=>!v||!!securePlatformUrl(v),'Use an HTTPS platform URL without credentials.'),
     assistant: webLink,
     description: copy.max(3000),
     name: short.min(1),

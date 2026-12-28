@@ -1,4 +1,6 @@
 'use client';
+import ProjectAccounts from '@/components/project-accounts';
+import {securePlatformUrl} from '@/lib/platform-url';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import {
   Bell,
@@ -1379,7 +1381,7 @@ export default function Zone({
                   {quick}
                   {(!!current.work_enabled || !!current.assistant_enabled) && (
                     <div className="z-quick-secondary">
-                      {!!current.work_enabled && (
+                      {!!current.work_enabled && !!securePlatformUrl(current.work_url) && (
                         <a
                           className="z-link-pill"
                           href={current.work_url}
@@ -1404,6 +1406,10 @@ export default function Zone({
                 </div>
               </div>
             </header>
+
+            {current.status==='active' && !data.employee_preview && (
+              <ProjectAccounts projectId={p} admin={d.admin} reload={reload} expanded={view==='overview'&&!d.admin}/>
+            )}
 
             <nav className="z-tabs" aria-label="Project sections">
               {tabs.map((k) => {

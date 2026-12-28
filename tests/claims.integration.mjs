@@ -27,16 +27,20 @@ try{
  for(const u of ['u','v','inactive']){await sql('INSERT INTO project_assignments VALUES(?,?)','p',u);for(const a of ['a','b'])await sql('INSERT INTO account_assignments VALUES(?,?)',a,u);}
  await req('workspace');
  const settings={id:'p',name:'Claim QA',status:'active',pay_basis:'VIDEO_HOUR',rate_cents:12000,spreadsheet_id:'sandbox-sheet',hourly_target:40,employee_ids:['u','v','inactive'],claiming_enabled:1,claim_deadline_hours:24,claim_max_active:100};
- await req('accounts/credentials','admin',{action:'save',account_id:'a',username:'work-login',password:'test-only-password',login_url:'https://work.example.test'});
+ // Shared batch trackers may not be turned into a shared login.
+ await req('accounts/credentials','admin',{action:'save',account_id:'a',username:'work-login',password:'test-only-password'},409);
+ await sql("INSERT INTO accounts(id,project_id,name,active) VALUES('personal','p','Personal',1)");
+ await sql("INSERT INTO account_assignments VALUES('personal','u')");
+ await req('accounts/credentials','admin',{action:'save',account_id:'personal',username:'work-login',password:'test-only-password',login_url:'https://work.example.test'});
  assert(!JSON.stringify(await sql('SELECT * FROM work_account_credentials')).includes('test-only-password'));
- const creds=await req('accounts/credentials','u',{action:'read',account_id:'a'});assert.equal(creds.username,'work-login');assert.equal(creds.password,'test-only-password');
- await req('accounts/credentials','outsider',{action:'read',account_id:'a'},403);
- await req('accounts/credentials','u',{action:'save',account_id:'a',username:'x',password:'x',login_url:''},403);
- await req('accounts/credentials','admin',{action:'save',account_id:'a',username:'x',password:'x',login_url:'javascript:alert(1)'},400);
+ const creds=await req('accounts/credentials','u',{action:'read',account_id:'personal'});assert.equal(creds.username,'work-login');assert(!('password' in creds));assert.equal((await req('accounts/credentials','u',{action:'reveal',account_id:'personal'})).password,'test-only-password');
+ await req('accounts/credentials','outsider',{action:'read',account_id:'personal'},403);
+ await req('accounts/credentials','u',{action:'save',account_id:'personal',username:'x',password:'x',login_url:''},403);
+ await req('accounts/credentials','admin',{action:'save',account_id:'personal',username:'x',password:'x',login_url:'javascript:alert(1)'},400);
  assert(!JSON.stringify(await req('workspace','u')).includes('test-only-password'));
- await sql("DELETE FROM account_assignments WHERE user_id='v' AND account_id='a'");
- await req('accounts/credentials','v',{action:'read',account_id:'a'},403);
- await sql("INSERT INTO account_assignments VALUES('a','v')");
+ await sql("DELETE FROM account_assignments WHERE user_id='u' AND account_id='personal'");
+ await req('accounts/credentials','u',{action:'reveal',account_id:'personal'},403);
+
  // Creating an unassigned account with credentials must be atomic and must never audit plaintext.
  const newAccount={project_id:'p',name:'Test Create Credential',active:1,employee_ids:[],external_credentials:{username:'synthetic-user-atomic',password:'synthetic-secret-atomic'}};
  await req('accounts','u',newAccount,403);
@@ -50,7 +54,7 @@ try{
  assert.equal((await one('SELECT name FROM accounts WHERE id=?',created.id)).name,newAccount.name);
  assert.equal((await sql('SELECT * FROM account_assignments WHERE account_id=?',created.id)).length,0);
  assert(!JSON.stringify(await sql('SELECT * FROM work_account_credentials WHERE account_id=?',created.id)).includes('synthetic-secret-atomic'));
- const atomicCreds=await req('accounts/credentials','admin',{action:'read',account_id:created.id}); assert.equal(atomicCreds.username,'synthetic-user-atomic'); assert.equal(atomicCreds.password,'synthetic-secret-atomic');
+ const atomicCreds=await req('accounts/credentials','admin',{action:'read',account_id:created.id}); assert.equal(atomicCreds.username,'synthetic-user-atomic'); assert.equal((await req('accounts/credentials','admin',{action:'reveal',account_id:created.id})).password,'synthetic-secret-atomic');
  await req('accounts/credentials','u',{action:'read',account_id:created.id},403);
  for(const secret of ['synthetic-user-atomic','synthetic-secret-atomic']){
   assert(!JSON.stringify(await sql('SELECT * FROM audit_log WHERE entity_id=?',created.id)).includes(secret));

@@ -1,0 +1,207 @@
+import { z } from 'zod';
+import { audit, stmt } from './auth';
+import { context, guard, transaction, uid, type Actor } from './wz-access';
+import { securePlatformUrl } from './platform-url';
+
+const project = { project_id: uid };
+const selected = { ...project, account_id: uid, revision: z.number().int().nonnegative() };
+const request = z.discriminatedUnion('action', [
+  z.object({ ...project, action: z.literal('list') }).strict(),
+  z.object({ ...project, action: z.literal('configure'), enabled: z.boolean() }).strict(),
+  z
+    .object({
+      ...selected,
+      action: z.enum(['claim', 'release', 'reserve', 'unreserve', 'disable', 'enable']),
+    })
+    .strict(),
+  z.object({ ...selected, action: z.literal('assign'), user_id: uid }).strict(),
+]);
+
+// A project is the lifetime boundary. Task claims and their expiry never touch these rows.
+export async function projectAccounts(u: Actor, input: unknown) {
+  const b = request.parse(input);
+  return transaction(b.action !== 'list', async (tx) => {
+    const { admin, first, rows, p } = await context(tx, u, b.project_id);
+    guard(admin || b.action === 'claim' || b.action === 'list');
+    const settings = await first(
+      `SELECT c.enabled,l.work_url FROM projects p
+      LEFT JOIN project_account_claiming c ON c.project_id=p.id
+      LEFT JOIN project_links l ON l.project_id=p.id WHERE p.id=? AND p.status='active'`,
+      p,
+    );
+    guard(settings, 'Project unavailable.', 403);
+    if (b.action === 'configure') {
+      if (b.enabled) {
+        const conflicts = await first(
+          `SELECT 1 FROM account_assignments m JOIN accounts a ON m.account_id=a.id
+          LEFT JOIN project_assignments pa ON pa.project_id=a.project_id AND pa.user_id=m.user_id
+          WHERE a.project_id=? AND (pa.user_id IS NULL OR EXISTS(
+            SELECT 1 FROM account_assignments x JOIN accounts y ON x.account_id=y.id
+            WHERE y.project_id=a.project_id AND ((x.account_id=a.id AND x.user_id<>m.user_id)
+              OR (x.user_id=m.user_id AND x.account_id<>a.id)))) LIMIT 1`,
+          p,
+        );
+        guard(
+          !conflicts,
+          'Resolve shared, duplicate or former member assignments before enabling claims.',
+          409,
+        );
+      }
+      await tx.execute(
+        stmt(
+          `INSERT INTO project_account_claiming VALUES(?,?)
+        ON CONFLICT(project_id) DO UPDATE SET enabled=excluded.enabled`,
+          p,
+          +b.enabled,
+        ),
+      );
+      await tx.execute(
+        audit(u, 'project_account_claiming', p, b.enabled ? 'enabled' : 'paused', null, null),
+      );
+      return { saved: true };
+    }
+    if (b.action === 'list') {
+      const accounts = await rows(
+        `SELECT a.id,a.name,a.active,coalesce(s.revision,0) revision,
+          coalesce(s.rotation_required,0) locked,coalesce(s.reserved,0) reserved,
+          EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=a.id) configured,
+          count(m.user_id) owners, max(m.user_id=?) mine
+          ${
+            admin
+              ? `,group_concat(u.name,', ') owner,
+          (SELECT created_at FROM audit_log WHERE entity='account_assignment' AND entity_id=a.id
+            AND action='assigned' ORDER BY rowid DESC LIMIT 1) assigned_at`
+              : ''
+          }
+        FROM accounts a LEFT JOIN work_account_controls s ON s.account_id=a.id
+        LEFT JOIN account_assignments m ON m.account_id=a.id
+        ${admin ? 'LEFT JOIN users u ON u.id=m.user_id' : ''}
+        WHERE a.project_id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id)
+        GROUP BY a.id ORDER BY a.name COLLATE NOCASE`,
+        u.id,
+        p,
+      );
+      const items = accounts.map((a) => {
+        const status = !a.active
+          ? 'Disabled'
+          : a.owners
+            ? 'Claimed'
+            : a.locked || a.reserved
+              ? 'Reserved'
+              : !a.configured
+                ? 'Setup required'
+                : 'Available';
+        const label = { id: a.id, name: a.name, revision: a.revision, status };
+        return admin
+          ? { ...a, mine: false, status }
+          : { ...label, mine: !!a.mine, status: a.owners && !a.mine ? 'Claimed' : status };
+      });
+      if (!admin) {
+        const owns = await first(
+          `SELECT 1 FROM account_assignments m JOIN accounts a ON a.id=m.account_id
+          WHERE a.project_id=? AND m.user_id=? LIMIT 1`,
+          p,
+          u.id,
+        );
+        return {
+          enabled: !!settings.enabled,
+          owns: !!owns,
+          items: items.filter((a) => settings.enabled || a.mine),
+        };
+      }
+      const members = await rows(
+        `SELECT u.id,u.name FROM project_assignments m JOIN users u ON u.id=m.user_id
+        WHERE m.project_id=? AND u.active=1 AND u.role='EMPLOYEE' AND NOT EXISTS(
+          SELECT 1 FROM account_assignments x JOIN accounts a ON a.id=x.account_id
+          WHERE a.project_id=m.project_id AND x.user_id=u.id) ORDER BY u.name`,
+        p,
+      );
+      const history = await rows(
+        `SELECT h.entity_id id,h.action,h.created_at,actor.name actor,person.name employee
+        FROM audit_log h JOIN accounts a ON a.id=h.entity_id LEFT JOIN users actor ON actor.id=h.actor_id
+        LEFT JOIN users person ON person.id=json_extract(coalesce(h.after_json,h.before_json),'$.user_id')
+        WHERE a.project_id=? AND h.entity IN ('account_assignment','work_account') ORDER BY h.rowid DESC`,
+        p,
+      );
+      return {
+        enabled: !!settings.enabled,
+        items,
+        members,
+        history,
+        unsafe: !!settings.work_url && !securePlatformUrl(String(settings.work_url)),
+      };
+    }
+
+    const a = await first(
+      `SELECT a.active,coalesce(s.revision,0) revision,s.reserved,s.rotation_required,
+      EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=a.id) configured,
+      EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id) owned
+      FROM accounts a LEFT JOIN work_account_controls s ON s.account_id=a.id
+      WHERE a.project_id=? AND a.id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id)`,
+      p,
+      b.account_id,
+    );
+    guard(a, 'Account unavailable.', 403);
+    guard(a.revision === b.revision, 'The account changed. Refresh and try again.', 409);
+    const key = b.account_id;
+    let action: string = b.action;
+    let employee: string | undefined;
+    if (b.action === 'claim' || b.action === 'assign') {
+      if (b.action === 'claim')
+        guard(!admin && settings.enabled && !a.reserved, 'Claiming is unavailable.', 403);
+      guard(
+        a.active && !a.owned && !a.rotation_required && a.configured,
+        'Account unavailable. Check ownership, credentials and rotation.',
+        409,
+      );
+      employee = b.action === 'assign' ? b.user_id : u.id;
+      guard(
+        await first(
+          `SELECT 1 FROM project_assignments m JOIN users u ON u.id=m.user_id
+        WHERE m.project_id=? AND m.user_id=? AND u.active=1 AND u.role='EMPLOYEE'`,
+          p,
+          employee,
+        ),
+      );
+      guard(
+        !(await first(
+          `SELECT 1 FROM account_assignments m JOIN accounts a ON a.id=m.account_id
+        WHERE a.project_id=? AND m.user_id=?`,
+          p,
+          employee,
+        )),
+        'This employee already has a project account.',
+        409,
+      );
+      if (a.reserved)
+        await tx.execute(stmt('UPDATE work_account_controls SET reserved=0 WHERE account_id=?', key));
+      if (
+        await first(
+          "SELECT 1 FROM audit_log WHERE entity='account_assignment' AND entity_id=? AND action='released'",
+          key,
+        )
+      )
+        action = b.action === 'assign' ? 'reassigned' : 'reclaimed';
+      await tx.execute(
+        stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', key, employee),
+      );
+    } else if (b.action === 'release') {
+      guard(a.owned, 'Account has no owner.', 409);
+      await tx.execute(stmt('DELETE FROM account_assignments WHERE account_id=?', key));
+    } else if (b.action === 'enable' || b.action === 'disable') {
+      await tx.execute(stmt('UPDATE accounts SET active=? WHERE id=?', +(b.action === 'enable'), key));
+    } else {
+      guard(!a.owned && !a.rotation_required, 'Release the owner and complete rotation first.', 409);
+      await tx.execute(
+        stmt(
+          `INSERT INTO work_account_controls(account_id,reserved,revision) VALUES(?,?,1)
+        ON CONFLICT(account_id) DO UPDATE SET reserved=excluded.reserved,revision=revision+1`,
+          key,
+          +(b.action === 'reserve'),
+        ),
+      );
+    }
+    await tx.execute(audit(u, 'work_account', key, action, null, { project_id: p, user_id: employee }));
+    return { saved: true };
+  });
+}

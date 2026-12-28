@@ -1,3 +1,4 @@
+import { securePlatformUrl } from './platform-url';
 import { z } from 'zod';
 import { day, addDays, midnight } from './core.mjs';
 import { guard, uid, date, type Context } from './wz-access';
@@ -263,6 +264,7 @@ export async function readZone(c: Context, url: URL) {
   >;
   const { projects, space, posts, settings, inbox, jobs, recent } = map;
   const config = JSON.parse(String(space[0]?.data || '{}'));
+  if (!admin && !securePlatformUrl(config.work)) delete config.work;
   if (!manage) {
     delete config.client;
     delete config.calibration;
