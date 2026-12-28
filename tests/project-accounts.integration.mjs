@@ -9,6 +9,7 @@ const dir = mkdtempSync(join(tmpdir(), 'work-account-'));
 const secret = () => randomBytes(24).toString('hex');
 const initial = secret(),
   replacement = secret(),
+  ownerPassword = secret(),
   login = secret();
 process.env.TURSO_DATABASE_URL = 'file:' + join(dir, 'test.db');
 process.env.WORK_ACCOUNT_CREDENTIALS_KEY = randomBytes(32).toString('hex');
@@ -49,7 +50,7 @@ async function call(who, body, status = 200, path = accountPath) {
   const j = await response.json();
   assert.equal(response.status, status, body?.action + ' ' + path + ' ' + (j.error || ''));
   if (body?.action !== 'reveal' || status !== 200)
-    for (const s of [initial, replacement]) assert(!JSON.stringify(j).includes(s));
+    for (const s of [initial, replacement, ownerPassword]) assert(!JSON.stringify(j).includes(s));
   if (path === 'accounts/credentials' && status === 200)
     assert.match(response.headers.get('Cache-Control'), /private, no-store/);
   checks++;
@@ -244,6 +245,31 @@ try {
   assert.equal((await card(owner)).work_action, 'start');
   assert.equal((await list(owner)).items[0].id, '03');
   assert.equal((await credentials(owner, '03', 'reveal')).password, initial);
+  const change = { password: ownerPassword, revision: profile.revision };
+  assert.equal(profile.can_update_password, true);
+  assert.equal((await credentials('manual', '01')).can_update_password, undefined);
+  await credentials('manual', '01', 'update_password', 403, change);
+  await credentials(loser, '03', 'update_password', 403, change);
+  await credentials('outsider', '03', 'update_password', 403, change);
+  await credentials(owner, '03', 'save', 403, { ...change, username: 'other' });
+  for (const fields of [{ username: 'other' }, { login_url: 'https://example.test' },
+    { rotated: true }, { password: '' }, { revision: undefined }])
+    await credentials(owner, '03', 'update_password', 400, { ...change, ...fields });
+  await credentials(owner, '03', 'update_password', 409, { ...change, password: initial });
+  const saved = await credentials(owner, '03', 'update_password', 200, change);
+  assert.equal(saved.revision, profile.revision + 1);
+  assert.deepEqual(Object.keys(saved).sort(), ['revision', 'saved']);
+  await credentials(owner, '03', 'update_password', 409, { ...change, password: replacement });
+  const refreshed = await credentials(owner, '03');
+  assert.equal(refreshed.can_update_password, true);
+  assert.equal(refreshed.revision, saved.revision);
+  assert.equal(refreshed.username, profile.username);
+  assert.equal(refreshed.login_url, profile.login_url);
+  assert.equal((await credentials('admin', '03')).login_url, '');
+  assert.equal((await credentials(owner, '03', 'reveal')).password, ownerPassword);
+  assert.equal((await credentials('admin', '03', 'reveal')).password, ownerPassword);
+  assert(!JSON.stringify(await snapshot()).includes(ownerPassword));
+  assert.equal((await sql("SELECT password_hash FROM users WHERE id=?", owner))[0].password_hash, pw);
   await call('admin', settings(true));
   const secondRace = await Promise.all(
     [await select('04'), await select('05')].map((b) => send(loser, b)),
@@ -258,6 +284,7 @@ try {
   const stale = await credentials('admin', '03');
   await call('admin', await select('03', 'release'));
   await credentials(owner, '03', 'reveal', 403);
+  await credentials(owner, '03', 'update_password', 403, { ...change, revision: saved.revision });
   const assign = async (status) =>
     call('admin', { ...(await select('03', 'assign')), user_id: 'new' }, status);
   await assign(409);
@@ -272,7 +299,7 @@ try {
     rotated: true,
     revision: (await credentials('admin', '03')).revision,
   };
-  for (const fields of [{ revision: stale.revision }, { password: initial }, { rotated: false }])
+  for (const fields of [{ revision: stale.revision }, { password: ownerPassword }, { rotated: false }])
     await credentials('admin', '03', 'save', 409, { ...rotation, ...fields });
   await credentials('admin', '03', 'save', 400, {
     ...rotation,
@@ -285,6 +312,8 @@ try {
   assert.equal((await card('new')).work_action, 'start');
   await credentials(owner, '03', 'reveal', 403);
   assert.equal((await credentials('new', '03', 'reveal')).password, replacement);
+  assert.equal((await credentials('new', '03')).can_update_password, undefined);
+  await credentials('new', '03', 'update_password', 403, change);
   const httpUrl = 'http://192.168.1.7:8080/login';
   await sql("UPDATE project_links SET work_url=? WHERE project_id='p'", httpUrl);
   assert.equal((await list()).unsafe, false);
@@ -312,10 +341,10 @@ try {
   await credentials('new', '03', 'reveal', 403);
   assert.equal((await list()).items.find((a) => a.id === '03').locked, 1);
   const history = (await list()).history.filter((h) => h.id === '03');
-  for (const action of ['claim', 'released', 'rotated', 'reassigned'])
+  for (const action of ['claim', 'password updated', 'released', 'rotated', 'reassigned'])
     assert(history.some((h) => h.action === action));
   const logs = JSON.stringify(await sql('SELECT * FROM audit_log'));
-  for (const s of [initial, replacement, 'private-']) assert(!logs.includes(s));
+  for (const s of [initial, replacement, ownerPassword, 'private-']) assert(!logs.includes(s));
   assert.deepEqual(
     (await snapshot()).filter((r) => r.account_id !== '03'),
     before.filter((r) => r.account_id !== '03'),

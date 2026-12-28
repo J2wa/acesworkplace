@@ -11,7 +11,8 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const dir = mkdtempSync(tmpdir() + '/http-accounts-');
 const s = () => randomBytes(32).toString('hex'),
   password = s(),
-  external = s();
+  external = s(),
+  updated = s();
 const origin = 'http://127.0.0.1:31983';
 const env = {
   PATH: process.env.PATH,
@@ -186,6 +187,20 @@ try {
   assert.equal(await dialog.getByRole('radio').count(), 0);
   await button('Reveal password').click();
   await button('Hide password').waitFor();
+  await button('Update Password').click();
+  const passwordInput = dialog.getByLabel('New work site password');
+  const confirmInput = dialog.getByLabel('Confirm work site password');
+  await passwordInput.fill(updated);
+  await confirmInput.fill('different');
+  assert(await button('Save Password').isDisabled());
+  await confirmInput.fill(updated);
+  await check(dialog);
+  await button('Save Password').click();
+  await dialog.getByText('Password updated in Workzone.').waitFor();
+  assert.equal(await passwordInput.count(), 0);
+  await button('Reveal password').click();
+  await button('Hide password').waitFor();
+  assert((await dialog.getByLabel(/Password · hides/).inputValue()) === updated);
   await check(dialog);
   await button('Close work account').click();
   await check(start);

@@ -4,6 +4,12 @@ import { transaction, guard } from './wz-access';
 import { audit, stmt, fail } from './auth';
 import { platformUrl } from './platform-url';
 
+const passwordUpdate = z.object({
+  action: z.literal('update_password'),
+  account_id: z.string().min(1).max(100),
+  password: z.string().min(1).max(2000),
+  revision: z.number().int().nonnegative(),
+}).strict();
 const input = z
   .object({
     account_id: z.string().min(1).max(100),
@@ -19,7 +25,8 @@ const input = z
     revision: z.number().int().nonnegative().optional(),
     rotated: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .or(passwordUpdate);
 function key() {
   const value = process.env.WORK_ACCOUNT_CREDENTIALS_KEY;
   if (!value || !/^[a-f0-9]{64}$/i.test(value))
@@ -61,14 +68,23 @@ export function newAccountCredentialStatement(
 }
 export async function accountCredentials(u: { id: string; role: string }, value: unknown) {
   const b = input.parse(value);
-  return transaction(b.action === 'save', async (tx) => {
+  return transaction(b.action === 'save' || b.action === 'update_password', async (tx) => {
     const admin = u.role === 'ADMIN';
     guard(admin || b.action !== 'save', 'Administrator access required.', 403);
+    // Each assignment trigger records a new boundary before the matching claim audit.
+    // A later manual assignment (even to the same person) invalidates an earlier claim.
     const row = (
       await tx.execute(
         stmt(
           `SELECT c.ciphertext,s.rotation_required,coalesce(s.revision,0) revision,
-      l.work_enabled,l.work_url,a.project_id
+      l.work_enabled,l.work_url,a.project_id,
+      (SELECT h.entity='work_account' AND h.action IN ('claim','reclaimed')
+          AND h.actor_id=u.id AND json_extract(h.after_json,'$.user_id')=u.id
+          AND json_extract(h.after_json,'$.project_id')=p.id
+        FROM audit_log h WHERE h.entity_id=a.id AND
+          (h.entity='account_assignment' OR
+            (h.entity='work_account' AND h.action IN ('claim','reclaimed','assign','reassigned')))
+        ORDER BY h.rowid DESC LIMIT 1) self_claimed
     FROM accounts a JOIN projects p ON p.id=a.project_id
     JOIN users u ON u.id=? AND u.active=1 AND u.role=?
     LEFT JOIN work_account_controls s ON s.account_id=a.id
@@ -88,6 +104,26 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       )
     ).rows[0];
     guard(row, 'You do not have access to this work account.', 403);
+    const canUpdatePassword = u.role === 'EMPLOYEE' && !!row.ciphertext && !!row.self_claimed;
+    if (b.action === 'update_password') {
+      guard(canUpdatePassword, 'Only the current claimant can update this password.', 403);
+      guard(b.revision === row.revision, 'Account changed. Reopen the credential editor.', 409);
+      const current = decrypt(String(row.ciphertext), b.account_id);
+      guard(current.password !== b.password, 'The saved password is already the same.', 409);
+      const next = await tx.execute(stmt(
+        'UPDATE work_account_controls SET revision=revision+1 WHERE account_id=? AND revision=? RETURNING revision',
+        b.account_id, b.revision,
+      ));
+      guard(next.rows.length === 1, 'Account changed. Reopen the credential editor.', 409);
+      await tx.execute(stmt(
+        'UPDATE work_account_credentials SET ciphertext=? WHERE account_id=?',
+        encrypt({ ...current, password: b.password }, b.account_id), b.account_id,
+      ));
+      await tx.execute(audit(u, 'work_account', b.account_id, 'password updated', null, {
+        project_id: row.project_id, user_id: u.id,
+      }));
+      return { saved: true, revision: next.rows[0].revision };
+    }
     const old = row.ciphertext
       ? decrypt(String(row.ciphertext), b.account_id)
       : { username: '', password: '', login_url: '' };
@@ -142,6 +178,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       username: old.username,
       configured: !!row.ciphertext,
       login_url: link || (!admin && row.work_enabled ? platformUrl(String(row.work_url)) : ''),
+      ...(canUpdatePassword ? { can_update_password: true, revision: row.revision } : {}),
       ...(admin
         ? {
             revision: row.revision,
