@@ -73,7 +73,7 @@ import {snapshot, taskPage, employeeTaskArchive} from './workspace';
 import {passwordHashInfo, needsPasswordUpgrade} from './passwords.mjs';
 import {requestRecovery, finishRecovery} from './password-reset';
 import {throttleLogin} from './login-security';
-import {accountCredentials} from './account-credentials';
+import {accountCredentials,newAccountCredentialsSchema,newAccountCredentialStatement} from './account-credentials';
 import {claimProjectFields,managePool,claimTask,changeClaim,updateClaimDetails} from './claims';
 import {ensureClaimsSchema} from './claims-schema.mjs';
 import {ensureClaimDetailsSchema} from './claim-details-schema.mjs';
@@ -931,7 +931,7 @@ export async function handle(req: Request) {
         }
         if (path === 'accounts' && method === 'POST') {
             admin(u);
-            const b = z.object({ id: uid.optional(), project_id: uid, name, active: z.number().int().min(0).max(1), sheet_tab: z.string().max(100).default(''), employee_ids: z.array(uid) }).parse(await req.json());
+            const {external_credentials: credentials,...b} = z.object({ id: uid.optional(), project_id: uid, name, active: z.number().int().min(0).max(1), sheet_tab: z.string().max(100).default(''), employee_ids: z.array(uid), external_credentials:newAccountCredentialsSchema.optional() }).parse(await req.json());
             const eid = b.id ?? id(), old = await one('SELECT * FROM accounts WHERE id=?', eid);
             if (b.id && await one('SELECT 1 FROM deleted_work_accounts WHERE account_id=?', b.id)) fail('Restore the deleted work account before editing it.',409);
             if (old && old.project_id !== b.project_id)
@@ -941,9 +941,17 @@ export async function handle(req: Request) {
             for (const who of b.employee_ids)
                 if (!await one('SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?', b.project_id, who))
                     fail('Assign employees to the project before assigning its accounts.');
-            await DB().batch([stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab), stmt('DELETE FROM account_assignments WHERE account_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', eid, w)), audit(u, 'accounts', eid, old ? 'updated' : 'created', old, b)]);
+            if (credentials) {
+                if (process.env.VERCEL_ENV==='preview') fail('Unavailable in isolated previews.',403);
+                if (old || b.id) fail('Use the existing account credential editor to change saved credentials.',409);
+                if (b.active!==1 || !await one("SELECT 1 FROM projects WHERE id=? AND status='active' AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=?)", b.project_id,b.project_id)) fail('Credentials require an active project and work account.',400);
+            }
+            // The existing credential key is checked before any write. Account metadata and the
+            // encrypted credential are committed atomically or neither is persisted.
+            const credentialStatement=credentials?newAccountCredentialStatement(eid,credentials):null;
+            await DB().batch([stmt('INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,active=excluded.active,sheet_tab=excluded.sheet_tab', eid, b.project_id, b.name, b.active, b.sheet_tab), stmt('DELETE FROM account_assignments WHERE account_id=?', eid), ...b.employee_ids.map(w => stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', eid, w)), ...(credentialStatement?[credentialStatement]:[]), audit(u, 'accounts', eid, old ? 'updated' : 'created', old, b)]);
 
-            return json({ saved: true });
+            return json({ saved: true, id:eid });
         }
         if (path === 'users' && method === 'POST') {
             admin(u);

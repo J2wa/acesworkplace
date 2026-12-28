@@ -612,8 +612,17 @@ export default function Workhub() {
             setProjectModalTab('team');
         }
         return saved;
-    } if (t === 'account')
-        return act('accounts', form); if (t === 'user')
+    } if (t === 'account') {
+        // Read optional credentials from the create form only, never workspace state.
+        const fd=new FormData(e.currentTarget as HTMLFormElement);
+        const username=String(fd.get('external_work_username')??''),password=String(fd.get('external_work_password')??'');
+        if (!form.id && (username || password)) {
+            if (!username || !password) {setError('Provide both external website credentials or leave both empty.');return null;}
+            if (mode!=='live'||auth.preview) {setError('External credentials can only be stored in production.');return null;}
+            return act('accounts',{...form,external_credentials:{username,password}});
+        }
+        return act('accounts',form);
+    } if (t === 'user')
         return act('users', { ...form, password: form.password || undefined }); if (t === 'review')
         return act('timesheets', { ...modal.row, action: form.action ?? 'return', comment: form.comment ?? '' }); if (t === 'fail-task')
         return act('tasks/fail', {id:modal.row.id,version:modal.row.version,reason:form.reason ?? ''}); if (t === 'password')
@@ -813,7 +822,7 @@ export default function Workhub() {
      )}
    </fieldset>
  ) : employeeChecks()}<p>{form.client_rate !== '' && Number.isFinite(Number(form.client_rate)) ? `Company gross profit per unit: ${money(Number(form.client_rate) - Number(form.rate))}` : 'Add the client rate to calculate company gross profit.'}</p><small>Pay-basis and rate changes apply to new entries. Existing work retains its captured basis and rate.</small></>}
- {modal.type === 'account' && <>{form.id&&<AccountCredentials accountId={form.id} isAdmin={isAdmin}/>}{select('Project', 'project_id', projects, { required: true, disabled: !!form.id })}{field('Account name', 'name', 'text', { required: true, placeholder: 'e.g. cococrunch' })}{select('Status', 'active', [{ id: 1, name: 'Active' }, { id: 0, name: 'Inactive' }])}{employeeChecks(users.filter((u: Row) => data.assignments.some((a: Row) => a.project_id === form.project_id && a.user_id === u.id)))}<small>Employees must first be assigned to this project.</small></>}
+ {modal.type === 'account' && <>{form.id&&<AccountCredentials accountId={form.id} isAdmin={isAdmin}/>}{select('Project', 'project_id', projects, { required: true, disabled: !!form.id })}{field('Account name', 'name', 'text', { required: true, placeholder: 'e.g. cococrunch' })}{select('Status', 'active', [{ id: 1, name: 'Active' }, { id: 0, name: 'Inactive' }])}{!form.id && isAdmin && mode==='live' && !auth.preview && <fieldset className="assignment"><legend>External website credentials (optional)</legend><p>Separate from Workzone sign-in. Provide both fields to encrypt and save the login with the new work account. Only authorized assigned employees can access it.</p><label className="field">Website username / email<input name="external_work_username" autoComplete="off" maxLength={500} disabled={busy}/></label><label className="field">Website password<input name="external_work_password" type="password" autoComplete="new-password" maxLength={2000} disabled={busy}/></label></fieldset>}{employeeChecks(users.filter((u: Row) => data.assignments.some((a: Row) => a.project_id === form.project_id && a.user_id === u.id)))}<small>Employees must first be assigned to this project.</small></>}
  {modal.type === 'user' && <>{field('Full name', 'name', 'text', { required: true })}{field('Email address', 'email', 'email', { required: true })}<div className="form-grid">{select('Role', 'role', [{ id: 'EMPLOYEE', name: 'Employee / annotator' }, { id: 'ADMIN', name: 'Coordinator / admin' }])}{select('Status', 'active', [{ id: 1, name: 'Active' }, { id: 0, name: 'Inactive' }])}</div>{field(form.id ? 'Reset password (optional)' : 'Initial password', 'password', 'password', { required: !form.id, minLength: 12, autoComplete: 'new-password', placeholder: 'At least 12 characters' })}<small>New employees need an initial password. Share it securely; employees can change it in Settings.</small></>}
  {modal.type === 'fail-task' && <><p><b>{modal.row.video_id}</b> will move to {person(modal.row.user_id)}’s Task archive and be excluded from payroll.</p><label className="field">Reason (optional)<textarea maxLength={2000} rows={4} value={form.reason ?? ''} onChange={e => update('reason',e.target.value)}/></label></>}
  {modal.type === 'review' && <><p>Tell {person(modal.row.user_id)} what needs a second look.</p><label className="field">Review comment<textarea required rows={4} value={form.comment ?? ''} onChange={e => update('comment', e.target.value)} placeholder="Please check the hours logged on Tuesday…"/></label></>}

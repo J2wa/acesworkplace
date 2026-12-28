@@ -6,6 +6,12 @@ const input=z.object({account_id:z.string().min(1).max(100),action:z.enum(['read
 function key(){const value=process.env.WORK_ACCOUNT_CREDENTIALS_KEY;if(!value||!/^[a-f0-9]{64}$/i.test(value))fail('Account credential storage is not configured. Contact your administrator.',503);return Buffer.from(value!,'hex');}
 function encrypt(value:unknown,account:string){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key(),iv);cipher.setAAD(Buffer.from(account));const data=Buffer.concat([cipher.update(JSON.stringify(value),'utf8'),cipher.final()]);return [iv.toString('base64'),cipher.getAuthTag().toString('base64'),data.toString('base64')].join('.');}
 function decrypt(value:string,account:string){const [iv,tag,data]=value.split('.');const cipher=createDecipheriv('aes-256-gcm',key(),Buffer.from(iv,'base64'));cipher.setAAD(Buffer.from(account));cipher.setAuthTag(Buffer.from(tag,'base64'));return JSON.parse(Buffer.concat([cipher.update(Buffer.from(data,'base64')),cipher.final()]).toString('utf8'));}
+// New work accounts can be created with their credentials in the same database batch.
+// Only the encrypted statement crosses the database boundary; never include the input in audit data.
+export const newAccountCredentialsSchema=z.object({username:z.string().min(1).max(500),password:z.string().min(1).max(2000)}).strict();
+export function newAccountCredentialStatement(accountId:string,value:z.infer<typeof newAccountCredentialsSchema>){
+ return stmt('INSERT INTO work_account_credentials(account_id,ciphertext) VALUES(?,?)',accountId,encrypt({username:value.username,password:value.password,login_url:''},accountId));
+}
 export async function accountCredentials(u:{id:string;role:string},value:unknown){
  const b=input.parse(value);
  return claimsTransaction(async tx=>{
