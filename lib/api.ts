@@ -219,7 +219,7 @@ export async function handle(req: Request) {
         if(process.env.VERCEL_ENV==='preview' && ['admin/database-health','sync','auth/setup','accounts/credentials'].includes(path))fail('Unavailable in isolated previews.',403);
         if (path === 'auth/me') {
             const u = await session(req);
-            if (u) { await ensurePayrollSchema(); await ensureLogSchema(); await ensureTimerSchema(getClient()); await ensureEmployeeApproval(); await ensureDeletionSchema(); await ensureProfitSchema(getClient()); await ensureProjectLinks(); await ensureWorkAccountDeletion(); await ensureClaimsSchema(getClient()); }
+            // The authenticated workspace handler initializes its schemas. Keep the identity check lightweight.
             return json({ preview:process.env.VERCEL_ENV==='preview',user: u, setup: !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: googleEnabled, google_only: false });
         }
         if (!googleEnabled && (path === 'auth/google' || path === 'auth/google/callback')) fail('Sign in using your email and password.',404);

@@ -170,9 +170,9 @@ export default function Workhub() {
             setAuth(restoredAuth);
             setData(workspace);
             setMode(workspace ? 'live' : 'demo');
-        }).catch(() => {
+        }).catch((cause: unknown) => {
             if (cancelled) return;
-            setSessionError('We could not restore your workspace. Check your connection and try again.');
+            setSessionError(cause instanceof Error ? cause.message : 'Unable to restore your workspace. Please try again.');
             setMode('unavailable');
         });
         return () => { cancelled = true; };

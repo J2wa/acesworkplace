@@ -128,7 +128,28 @@ try {
     checkInventory('QA-01', 'QA-02', 'QA-03', 'QA-04', 'QA-05'),
     /Verified 5 existing accounts and 1 existing assignments/,
   );
-  for (const f of files.filter((f) => f >= '0030')) await migrate(f);
+  const { releaseProjectAccounts } = await import('../scripts/release-project-accounts.mjs');
+  await sql(
+    'CREATE TABLE workhub_migrations(name TEXT PRIMARY KEY,checksum TEXT NOT NULL,applied_at INTEGER NOT NULL)',
+  );
+  const config = JSON.stringify({
+    project: 'Speech fixture',
+    labels: ['QA-01', 'QA-02', 'QA-03', 'QA-04', 'QA-05'],
+  });
+  await assert.rejects(
+    releaseProjectAccounts(db, config.replace('QA-02', 'QA-99')),
+    /Inventory mismatch/,
+  );
+  assert.equal(
+    (await sql("SELECT name FROM sqlite_master WHERE name='work_account_controls'")).length,
+    0,
+  );
+  assert.match(await releaseProjectAccounts(db, config), /1 assigned, 4 available.*flag=1/);
+  assert.equal((await sql('SELECT project_id FROM project_account_claiming')).length, 1);
+  assert.deepEqual(await snapshot(), before);
+  await call('admin', settings(false));
+  assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
+  for (const f of files.filter((f) => f > '0030_project_account_claiming.sql')) await migrate(f);
   await call('admin', null, 200, 'workspace');
   await call('u', await select('03'), 403);
   await call('u', settings(true), 403);
