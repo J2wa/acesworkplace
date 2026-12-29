@@ -23,9 +23,13 @@ try {
     if (projects.length !== 1)
       throw Error('Expected one active project. Resolve the project selection before enabling.');
     const p = projects[0];
+    const hasExtras = (await tx.execute(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='additional_work_accounts'",
+    )).rows.length > 0;
     const accounts = (
       await tx.execute({
         sql: `SELECT a.name,a.active,m.user_id,
+      ${hasExtras ? 'EXISTS(SELECT 1 FROM additional_work_accounts g WHERE g.account_id=a.id AND g.user_id=m.user_id)' : '0'} additional,
       EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=a.id) configured,
       EXISTS(SELECT 1 FROM project_assignments pa JOIN users u ON u.id=pa.user_id
         WHERE pa.project_id=a.project_id AND pa.user_id=m.user_id AND u.active=1 AND u.role='EMPLOYEE') eligible
@@ -40,9 +44,10 @@ try {
       labels.some((label) => !accounts.some((a) => a.name === label))
     )
       throw Error('Unexpected, missing or shared accounts. Resolve the inventory before activation.');
+    const primary = members.filter((m) => !m.additional);
     if (
       members.some((m) => !m.eligible) ||
-      new Set(members.map((m) => m.user_id)).size !== members.length
+      new Set(primary.map((m) => m.user_id)).size !== primary.length
     )
       throw Error('Resolve inactive, former or duplicate owners before activation.');
     if (accounts.some((a) => !a.configured || !a.active))

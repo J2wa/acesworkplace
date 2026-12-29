@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { roles, modules, widgets, starter, statuses, kinds, isEvent } from '@/lib/wz-common';
 import {
+  path,
   type Props,
   type Row,
   Table,
@@ -222,6 +223,9 @@ export function Settings(props: Props & { project?: Row }) {
           <article className="z-card">
             <div className="z-card-head">
               <h2>Work accounts</h2>
+              {d.admin && x?.status === 'active' && (
+                <a className="z-text-link" href={path(p, 'accounts')}>Manage accounts</a>
+              )}
             </div>
             <Table
               compact

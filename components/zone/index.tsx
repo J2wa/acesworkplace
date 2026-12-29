@@ -940,8 +940,10 @@ export default function Zone({
   const alerts = notices.filter((n) => n.created > d.seen);
   const order: string[] = c.order || (p ? modules : widgets);
   const visible = order.filter((k) => !c.hidden?.includes(k));
+  const manageAccounts = d.admin && current?.status === 'active' && !data.employee_preview;
   const tabs = [
     'overview',
+    ...(manageAccounts ? ['accounts'] : []),
     ...visible.filter((k) => k !== 'reports' || d.lead),
     ...(d.manage ? ['settings'] : []),
   ];
@@ -1418,8 +1420,8 @@ export default function Zone({
               </div>
             </header>
 
-            {current.status==='active' && !data.employee_preview && (
-              <ProjectAccounts projectId={p} admin={d.admin} reload={reload} expanded={view==='overview'&&!d.admin}/>
+            {current.status === 'active' && !d.admin && !data.employee_preview && (
+              <ProjectAccounts projectId={p} admin={false} reload={reload} expanded={view === 'overview'} />
             )}
 
             <nav className="z-tabs" aria-label="Project sections">
@@ -1571,6 +1573,16 @@ export default function Zone({
 
             {tabs.includes(view) && (
               <>
+                {view === 'accounts' && manageAccounts && (
+                  <ProjectAccounts
+                    key={JSON.stringify(data.accounts.filter((a: Row) => a.project_id === p)
+                      .map((a: Row) => [a.id, a.name, a.active, a.deleted_at]))}
+                    projectId={p}
+                    admin
+                    reload={reload}
+                    editAccount={(id) => open('account', id)}
+                  />
+                )}
                 {view === 'settings' && <Settings key={d.version} {...props} project={current} />}
                 {view === 'team' && <FoundationPanel key={p} {...props} now={now} />}
                 {view === 'team' && <Directory {...props} />}

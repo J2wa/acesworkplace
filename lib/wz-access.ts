@@ -35,11 +35,13 @@ export const webLink = z
 export function guard(ok: unknown, message = 'Access denied.', status = 403): asserts ok {
   if (!ok) fail(message, status);
 }
-export async function superAdmin(u: Actor) {
+export async function superAdmin(u: Actor, tx?: Transaction) {
   return (
     u.role === 'ADMIN' &&
-    reserved(u.email) &&
-    !!(await one('SELECT 1 FROM wz_owner WHERE user_id=?', u.id))
+    !!reserved(u.email) &&
+    (tx
+      ? !!(await tx.execute(stmt('SELECT 1 FROM wz_owner WHERE user_id=?', u.id))).rows.length
+      : !!(await one('SELECT 1 FROM wz_owner WHERE user_id=?', u.id)))
   );
 }
 export async function transaction<T>(write: boolean, fn: (tx: Transaction) => Promise<T>) {

@@ -26,10 +26,17 @@ type Data = {
   items: Account[];
   unsafe?: boolean;
   http?: boolean;
-  members?: { id: string; name: string }[];
+  canAssignAdditional?: boolean;
+  members?: { id: string; name: string; account_count: number }[];
   history?: Activity[];
 };
-type Props = { projectId: string; admin: boolean; reload: () => Promise<void>; expanded?: boolean };
+type Props = {
+  projectId: string;
+  admin: boolean;
+  reload: () => Promise<void>;
+  expanded?: boolean;
+  editAccount?: (id?: string) => void;
+};
 const date = (ms: number) =>
   new Date(ms).toLocaleString('en-PH', {
     dateStyle: 'medium',
@@ -114,7 +121,7 @@ function WorkDialog({ projectId, name, reload, close }: WorkActionProps & { clos
   );
 }
 
-function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: boolean }) {
+function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { inDialog?: boolean }) {
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
@@ -194,6 +201,11 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
               Self-service claiming
             </label>
           )}
+          {admin && editAccount && (
+            <button type="button" className="button primary" disabled={busy} onClick={() => editAccount()}>
+              Add account
+            </button>
+          )}
           <button
             className="button"
             type="button"
@@ -224,7 +236,11 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
               <h3>My Work Account · {a.name}</h3>
               {a.status === 'Claimed' ? (
                 <>
-                  <p>Use this account for every batch in this project.</p>
+                  {mine.length > 1 ? (
+                    <p>Select {a.name} when logging tasks completed with this account.</p>
+                  ) : (
+                    <p>Use this account for every batch in this project.</p>
+                  )}
                   <AccountCredentials accountId={a.id} isAdmin={false} expanded />
                 </>
               ) : (
@@ -281,11 +297,17 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
       {admin && data && (
         <>
           <p>
-            One login per member. To reassign, release the login, rotate its password, then assign the
-            reserved account.
+            Employees can claim one account per project.{' '}
+            {data.canAssignAdditional
+              ? 'As Super Admin, you can assign more accounts to the same member.'
+              : 'Only a Super Admin can assign additional accounts.'}{' '}
+            Each login has one owner. Release it and rotate its password before reassigning it.
           </p>
-          {!data.items.length && <p>Add a work account in Project management.</p>}
+          {!data.items.length && (
+            <p>{editAccount ? 'Add the first account for this project.' : 'Add a work account in Project management.'}</p>
+          )}
           {data.items.map((a) => {
+            const target = data.members?.find((m) => m.id === targets[a.id]);
             const button = (action: string, label: string) => (
               <button
                 type="button"
@@ -315,6 +337,11 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
                   <p role="alert">Shared assignment. Release clears all listed owners.</p>
                 )}
                 <div className={styles.actions}>
+                  {editAccount && (
+                    <button type="button" className="button" disabled={busy} onClick={() => editAccount(a.id)}>
+                      Edit account
+                    </button>
+                  )}
                   {a.active ? button('disable', 'Disable') : button('enable', 'Enable')}
                   {a.owners
                     ? button('release', 'Release')
@@ -335,6 +362,7 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
                                 {data.members?.map((m) => (
                                   <option key={m.id} value={m.id}>
                                     {m.name}
+                                    {m.account_count > 0 && ` · ${m.account_count} assigned`}
                                   </option>
                                 ))}
                               </select>
@@ -344,7 +372,7 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
                                 disabled={busy || !targets[a.id]}
                                 onClick={() => void change('assign', a, { user_id: targets[a.id] })}
                               >
-                                Assign
+                                {target?.account_count ? 'Assign additional account' : 'Assign'}
                               </button>
                             </>
                           )}
@@ -388,6 +416,14 @@ function Panel({ projectId, admin, reload, inDialog }: Props & { inDialog?: bool
 }
 export default function ProjectAccounts(props: Props) {
   const [open, setOpen] = useState(!!props.expanded);
+  if (props.admin && props.editAccount) {
+    return (
+      <section className={styles.panel} aria-label="Account management">
+        <h2>Account management</h2>
+        <Panel key={props.projectId} {...props} />
+      </section>
+    );
+  }
   return (
     <section className={styles.panel}>
       <button
