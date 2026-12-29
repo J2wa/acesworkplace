@@ -10,7 +10,6 @@ import {
   Plus,
   CalendarDays,
   Users,
-  UserRound,
   List,
   LayoutGrid,
   Megaphone,
@@ -49,7 +48,6 @@ import {
   manilaLongDate,
   toggle,
   projectGradient,
-  Avatar,
   AvatarStack,
   StatusPill,
   DateTile,
@@ -141,7 +139,8 @@ export function MobileBottomNav({
 export function CompanyNotice({
   go,
   onUnread,
-}: Pick<Nav, 'go'> & { onUnread: (n: number) => void }) {
+  onProjects,
+}: Pick<Nav, 'go'> & { onUnread: (n: number) => void; onProjects: (projects: Row[]) => void }) {
   const [notice, setNotice] = useState<{ title: string; count: number } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -157,6 +156,7 @@ export function CompanyNotice({
         if (!response.ok) return;
         const result = await response.json();
         if (controller.signal.aborted) return;
+        onProjects(result.projects ?? []);
         onUnread(result.notices.filter((n: Row) => n.created > result.seen).length);
         const required = result.posts.filter((n: Row) => n.required && !n.ack);
         const post =
@@ -177,7 +177,7 @@ export function CompanyNotice({
       clearInterval(interval);
       window.removeEventListener('focus', read);
     };
-  }, [onUnread]);
+  }, [onUnread, onProjects]);
   if (!notice) return null;
   return (
     <button type="button" className="company-notice" onClick={() => go('Home')}>
@@ -309,6 +309,7 @@ function Projects({
   renderProjectActions: (projectId: string) => React.ReactNode;
   compact?: boolean;
 }) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [list, setList] = useState(false),
     [status, setStatus] = useState(''),
     [category, setCategory] = useState(''),
@@ -356,6 +357,17 @@ function Projects({
   }, [projects, status, category, sort, q]);
 
   const shown = compact ? matches.slice(0, 3) : matches;
+  const labels = new Map<string, string[]>();
+  if (data.user.role === 'EMPLOYEE') {
+    const mine = new Set((data.account_assignments ?? [])
+      .filter((m: Row) => m.user_id === data.user.id).map((m: Row) => m.account_id));
+    for (const a of data.accounts ?? []) {
+      if (!a.active || a.deleted_at || !mine.has(a.id)) continue;
+      const names = labels.get(a.project_id) ?? [];
+      names.push(a.name);
+      labels.set(a.project_id, names);
+    }
+  }
 
   return (
     <section className="z-projects-sec">
@@ -389,6 +401,16 @@ function Projects({
                 onChange={(e) => setQ(e.target.value)}
               />
             </label>
+            <button className="project-filter-toggle" type="button" aria-expanded={filtersOpen}
+              aria-controls="project-options" onClick={() => setFiltersOpen(!filtersOpen)}>
+              <SlidersHorizontal size={16} /> Filters{category || sort !== 'name' || list ? ' •' : ''}
+            </button>
+            <div id="project-options" className={'project-options' + (filtersOpen ? ' is-open' : '')}>
+            <select className="mobile-project-switch" aria-label="Switch project" value=""
+              onChange={(e) => { if (e.target.value) location.assign(path(e.target.value)); }}>
+              <option value="">Switch project</option>
+              {projects.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}
+            </select>
             {categories.length > 0 && (
               <select
                 aria-label="Filter by category"
@@ -426,6 +448,7 @@ function Projects({
               >
                 <List size={16} />
               </button>
+            </div>
             </div>
           </div>
         </div>
@@ -526,73 +549,50 @@ function Projects({
           {shown.map((x) => {
             const { target, percent, units } = progress(x);
             const overdue = isOverdue(x);
-            const members = projectMembers(data, x.id);
             const actions = renderProjectActions(x.id);
-            const coverStyle = x.cover
-              ? {
-                  backgroundImage: `linear-gradient(120deg, rgba(8,25,64,.68), rgba(8,25,64,.25)), url(${JSON.stringify(x.cover)})`,
-                }
-              : { backgroundImage: projectGradient(x) };
+            const accounts = x.status === 'active' ? labels.get(x.id) ?? [] : [];
+            const tint = /^#[a-f0-9]{6}$/i.test(x.color) ? x.color : undefined;
             return (
               <article className="z-card z-project" key={x.id}>
                 <a href={path(x.id)} className="z-project-main">
-                  <div className="z-cover" style={coverStyle}>
-                    <StatusPill status={overdue ? 'Overdue' : phase(x)} className="z-cover-pill" />
-                    <ArrowUpRight size={17} className="z-cover-arrow" aria-hidden="true" />
-                  </div>
-                  <div className="z-cover-icon-wrap">
-                    <span className="z-cover-icon">{projectGlyph(x)}</span>
-                  </div>
-                  <div className="z-project-body">
-                    <small className="z-project-cat">{x.category || 'Project'}</small>
-                    <h3>{x.name}</h3>
-                    <div className="z-project-meta-row">
-                      <span className="z-person-mini">
-                        {x.managers ? (
-                          <>
-                            <Avatar name={x.managers.split(',')[0]} size="xs" />
-                            <span>{x.managers}</span>
-                          </>
-                        ) : (
-                          <>
-                            <UserRound size={14} className="z-muted-icon" />
-                            <span className="z-muted">No manager assigned</span>
-                          </>
-                        )}
-                      </span>
-                      <span className={`z-due-chip${overdue ? ' is-overdue' : ''}`}>
-                        <CalendarDays size={12} />
-                        {x.due ? `Due ${shortDate(x.due)}` : 'No deadline'}
-                      </span>
+                  <div className="card-head">
+                    <div className="icon-box" aria-hidden="true" style={x.cover
+                      ? { backgroundImage: `linear-gradient(#14234588,#14234588),url(${JSON.stringify(x.cover)})`, color: 'white' }
+                      : tint ? {backgroundColor: tint + '1a',color: `color-mix(in srgb, ${tint} 50%, var(--text))`} : undefined}>
+                      {projectGlyph(x)}
                     </div>
-                    <div className="z-project-team-row">
-                      {members.length > 0 ? (
-                        <>
-                          <AvatarStack people={members} total={x.size} max={4} />
-                          <span className="z-muted z-inline-meta">
-                            {x.size} {x.size === 1 ? 'member' : 'members'}
-                          </span>
-                        </>
-                      ) : (
-                        <span className="z-muted z-inline-meta">
-                          <Users size={13} /> {x.size} {x.size === 1 ? 'member' : 'members'}
-                        </span>
-                      )}
+                    <div className="heading-copy">
+                      {x.category && <small>{x.category}</small>}
+                      <h3>{x.name}</h3>
                     </div>
+                    <StatusPill status={overdue ? 'Overdue' : phase(x)} />
                   </div>
-                  <div className="z-project-foot">
+                  <div className="info-row">
+                    <span><Users aria-hidden="true" /> {x.size} {x.size === 1 ? 'member' : 'members'}</span>
+                    {x.managers && <span className="project-manager">{x.managers}</span>}
+                    <span className={overdue ? 'z-error-text' : undefined}>
+                      <CalendarDays aria-hidden="true" />
+                      {x.due ? `Due ${shortDate(x.due)}` : 'No deadline'}
+                    </span>
+                  </div>
+                  <div className="work-stats">
                     <div className="z-progress-label">
-                      <span>
-                        {units.toFixed(x.target ? 0 : 1)}
-                        {target ? ' / ' + target : ''} {x.target ? 'tasks' : 'h'}
-                      </span>
+                      <span><strong>{Number(units.toFixed(x.target ? 0 : 1))}</strong>
+                        {target ? ' of ' + target : ''} {x.target ? 'tasks' : 'hours'}</span>
                       <b>{percent === null ? 'No target' : percent + '%'}</b>
                     </div>
-                    <progress aria-label={x.name + ' progress'} value={percent || 0} max="100" />
-                    <div className="z-project-subfoot">
-                      <span>Pending QA · {x.pending || 0}</span>
-                      {x.latest && <span className="z-project-latest">{x.latest}</span>}
+                    {percent !== null && <progress aria-label={x.name + ' progress'} value={percent} max="100" />}
+                    <div className="qa-line">
+                      {!!x.pending && <i aria-hidden="true" />}
+                      <span><b>{x.pending || 0} {x.pending === 1 ? 'task' : 'tasks'}</b> pending QA</span>
                     </div>
+                    {accounts.length > 0 && (
+                      <div className="account-line"><span>Work accounts</span>
+                        {accounts.slice(0, 3).map((name, i) => <b key={i}>{name}</b>)}
+                        {accounts.length > 3 && <span>+{accounts.length - 3} more</span>}
+                      </div>
+                    )}
+                    {x.latest && <span className="z-project-latest">{x.latest}</span>}
                   </div>
                 </a>
                 {actions && <div className="z-project-action">{actions}</div>}
@@ -849,6 +849,7 @@ export default function Zone({
     [from, setFrom] = useState(page === 'Executive' ? finance.from : addDays(day(), -29)),
     [to, setTo] = useState(page === 'Executive' ? finance.to : day());
   const view = p ? tab : page;
+  const tabBar = useRef<HTMLElement>(null);
   const url =
     '/api/zone?' + new URLSearchParams({ project: p, view, page: String(index), from, to });
   const cacheKey = `${data.user.id}:${url}`;
@@ -914,6 +915,15 @@ export default function Zone({
     }
   }
 
+  useEffect(() => {
+    const bar = tabBar.current;
+    const active = bar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!bar || !active) return;
+    if (active.offsetLeft < bar.scrollLeft || active.offsetLeft + active.offsetWidth > bar.scrollLeft + bar.clientWidth) {
+      bar.scrollLeft = active.offsetLeft - (bar.clientWidth - active.offsetWidth) / 2;
+    }
+  }, [result, view, error]);
+
   if (error)
     return (
       <div className="notice" role="alert">
@@ -947,6 +957,11 @@ export default function Zone({
     ...visible.filter((k) => k !== 'reports' || d.lead),
     ...(d.manage ? ['settings'] : []),
   ];
+  // Respect any project-specific module order.
+  if (order.join() === modules.join()) {
+    const preferred = ['overview','announcements','resources','tasks','quality','reports','accounts','team','settings'];
+    tabs.sort((a,b) => preferred.indexOf(a) - preferred.indexOf(b));
+  }
   const production = d.jobs.filter((j: Row) => j.owner === data.user.id);
   const requiredPosts: Row[] = d.posts.filter((item: Row) => item.required);
   const unreadRequired: Row[] = requiredPosts.filter((item: Row) => !item.ack);
@@ -1092,7 +1107,7 @@ export default function Zone({
   const railHomeWidgets = visible.filter((k) => ['Calendar', 'Company'].includes(k));
 
   return (
-    <div className="zone">
+    <div className={page === 'Projects' && !p ? 'zone project-directory' : 'zone'}>
       <div className="z-line z-crumb">
         <div className="z-crumb-trail">
           <a href={jump('Overview')}>Workzone</a>
@@ -1424,8 +1439,10 @@ export default function Zone({
               <ProjectAccounts projectId={p} admin={false} reload={reload} expanded={view === 'overview'} />
             )}
 
-            <nav className="z-tabs" aria-label="Project sections">
+            <nav ref={tabBar} className="z-tabs" aria-label="Project sections">
               {tabs.map((k) => {
+                const group = ['accounts', 'team', 'settings'].includes(k) ? 'Manage'
+                  : ['tasks', 'quality', 'reports'].includes(k) ? 'Work' : 'Project';
                 const count =
                   k === 'tasks' && (view === 'tasks' || view === 'quality')
                     ? d.queue?.length
@@ -1433,7 +1450,7 @@ export default function Zone({
                       ? current.pending
                       : undefined;
                 return (
-                  <a key={k} aria-current={view === k ? 'page' : undefined} href={path(p, k)}>
+                  <a key={k} data-group={group} aria-current={view === k ? 'page' : undefined} href={path(p, k)}>
                     <span>{k}</span>
                     {typeof count === 'number' && count > 0 && (
                       <b className="z-tab-badge">{count}</b>

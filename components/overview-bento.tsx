@@ -56,6 +56,9 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export interface OverviewBentoProps {
+  zoneProjects: Row[];
+  canManageWorkspace: boolean;
+  management: boolean;
   data: Row;
   user: Row;
   isAdmin: boolean;
@@ -126,6 +129,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
     onGoProfilePayment
   } = props;
 
+  const { management, zoneProjects, canManageWorkspace } = props;
+  const [projectQuery, setProjectQuery] = useState('');
   const [queueTab, setQueueTab] = useState<string>('');
   const [historyTab, setHistoryTab] = useState<'tasks' | 'timesheet'>('tasks');
   const [claimingId, setClaimingId] = useState<string | null>(null);
@@ -1126,6 +1131,21 @@ export default function OverviewBento(props: OverviewBentoProps) {
     </article>
   );
 
+  const details = new Map(zoneProjects.map(p => [p.id, p]));
+  const assignedAccountIds = new Set((data.account_assignments ?? []).map((a: Row) => a.account_id));
+  const nextProject = allowedProjects
+    .filter(p => details.get(p.id)?.due >= todayManila)
+    .sort((a, b) => details.get(a.id)?.due.localeCompare(details.get(b.id)?.due))[0];
+  const directory = activeProjects.filter(p =>
+    (!filters.project || p.id === filters.project) &&
+    p.name.toLowerCase().includes(projectQuery.trim().toLowerCase()));
+  function deadline(id: string) {
+    const due = details.get(id)?.due;
+    return due ? <time className="dashboard-deadline" dateTime={due}>
+      <CalendarDays size={14} aria-hidden="true" /> Due {shortDate(due)}
+    </time> : null;
+  }
+
   return (
     <div className={'overview-bento-root ' + (isAdmin ? 'role-admin' : 'role-employee')}>
       {/* Page Header & Actions */}
@@ -1143,15 +1163,26 @@ export default function OverviewBento(props: OverviewBentoProps) {
             {isAdmin ? 'ADMIN CONSOLE' : 'ANNOTATOR WORKSPACE'}
           </div>
           <h1 className="overview-h1">
-            {isAdmin ? 'Operations overview' : `Welcome back, ${firstName}`}
+            {management ? 'Super Admin' : isAdmin ? 'Operations overview' : `Welcome back, ${firstName}`}
           </h1>
           <p className="overview-subtitle">
-            {isAdmin
+            {management ? 'Manage project teams, work accounts, quality reviews and approvals.' : isAdmin
               ? 'Review pending tasks, working hours, timesheets, and team payroll from one place.'
               : 'Your assigned work, logged hours, and approved earnings at a glance.'}
           </p>
         </div>
         <div className="heading-actions">
+          {canManageWorkspace && (
+            <button type="button" className="button" onClick={() => go(management ? 'Overview' : 'Super Admin')}>
+              <ShieldCheck size={16} />{management ? 'Overview' : 'Super Admin'}
+            </button>
+          )}
+          {management ? (
+            <button type="button" className="button primary"
+              onClick={() => document.getElementById('pending-reviews-card')?.scrollIntoView({block: 'start'})}>
+              <ListChecks size={16} />Pending reviews ({adminTotalPending})
+            </button>
+          ) : <>
           {isAdmin && (
             <button className="button" onClick={delegateTask}>
               <Users size={16} />
@@ -1170,6 +1201,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
             <Plus size={17} />
             Log a task
           </button>
+          </>}
         </div>
       </div>
 
@@ -1236,6 +1268,30 @@ export default function OverviewBento(props: OverviewBentoProps) {
           {(filters.account || filters.status) && <span className="online-dot" />}
         </button>
       </div>
+
+      {!isAdmin && (
+        <section className="work-summary" aria-label="Work summary">
+          <button type="button" onClick={() => go('Payroll')}>
+            <span><Wallet size={16} />Approved earnings</span>
+            <strong>{money(employeeApprovedCents / 100)}</strong>
+          </button>
+          <button type="button" onClick={() => document.getElementById('work-queue-card')?.scrollIntoView({block: 'start'})}>
+            <span><ListChecks size={16} />Work queue</span>
+            <strong>{employeeQueueTotal}</strong>
+          </button>
+          {nextProject ? (
+            <a href={path(nextProject.id)}>
+              <span><CalendarDays size={16} />Next deadline · {shortDate(details.get(nextProject.id)?.due)}</span>
+              <strong>{nextProject.name}</strong>
+            </a>
+          ) : (
+            <button type="button" onClick={() => go('Projects')}>
+              <span><FolderKanban size={16} />Active projects</span>
+              <strong>{allowedProjects.length}</strong>
+            </button>
+          )}
+        </section>
+      )}
 
       {/* Non-blocking Profile Incomplete notice for employees */}
       {!isAdmin && data.profile_completion && !data.profile_completion.complete && (
@@ -1353,6 +1409,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
                         <div className="overview-project-card__meta">
                           <span className="overview-project-card__rate tabular">{rateLabel}</span>
+                          {deadline(p.id)}
                           <span className="basis-chip">{PAY_BASES[basis]}</span>
                         </div>
 
@@ -1472,7 +1529,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
       ) : (
         <>
           {/* Admin 4-Card Command KPI Strip */}
-          <section className="admin-kpi-strip" aria-label="Admin command metrics">
+          {!management && <section className="admin-kpi-strip" aria-label="Admin command metrics">
             <button
               type="button"
               className={'admin-kpi-card' + (adminTotalPending > 0 ? ' is-attention' : '')}
@@ -1538,10 +1595,44 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 This week: {chartValue(dailyBars.weekTotal)} {chartUnits}
               </small>
             </button>
-          </section>
+          </section>}
 
           {/* Admin Asymmetric Command Split: Active Projects (65%) + Pending Reviews (35%) */}
           <section className="admin-command-split" aria-label="Projects and pending reviews">
+            {management ? (
+              <section className="bento-card management-panel" aria-label="Project administration">
+                <h2>Project administration <span className="count-pill">{directory.length}</span></h2>
+                <input type="search" placeholder="Search active projects" aria-label="Search active projects"
+                  value={projectQuery} onChange={e => setProjectQuery(e.target.value)} />
+                {directory.map(p => {
+                  const stats = projectStatsMap.get(String(p.id)) ?? emptyProjectStats;
+                  const assigned = stats.projectAccounts.filter(a => assignedAccountIds.has(a.id)).length;
+                  const pending = details.get(p.id)?.pending;
+                  return (
+                    <article key={p.id} className="management-row">
+                      <a className="management-name" href={path(p.id)}>{p.name} <ArrowUpRight size={16} /></a>
+                      <div className="management-stats">
+                        <span>{stats.assignedMembers.length} team {stats.assignedMembers.length === 1 ? 'member' : 'members'}</span>
+                        <span>{stats.projectAccounts.length
+                          ? `Accounts assigned · ${assigned} of ${stats.projectAccounts.length}`
+                          : 'No work accounts'}</span>
+                        {deadline(p.id)}
+                        {pending > 0 && <span className="qa-pending">{pending} pending QA</span>}
+                      </div>
+                      <div className="management-tools">
+                        <button type="button" className="button primary" onClick={() => open('project', p, 'team')}>
+                          <Users size={15} />Manage Team
+                        </button>
+                        <a className="button" href={path(p.id, 'accounts')}>Accounts</a>
+                        <a className="button" href={path(p.id, 'quality')}>Quality</a>
+                        <button type="button" className="button" onClick={() => open('project', p, 'settings')}>Settings</button>
+                      </div>
+                    </article>
+                  );
+                })}
+                {!directory.length && <p>No active projects match your filters.</p>}
+              </section>
+            ) : (
             <article className="bento-card admin-projects-panel">
               <div className="overview-projects-head">
                 <div className="overview-projects-head__title">
@@ -1618,6 +1709,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
                           <div className="overview-project-card__meta">
                             <span className="overview-project-card__rate tabular">{rateLabel}</span>
+                          {deadline(p.id)}
                             <span className="basis-chip">{PAY_BASES[basis]}</span>
                           </div>
 
@@ -1666,6 +1758,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             <Users size={13} />
                             Manage Team
                           </button>
+                          <a className="button row-action" href={path(p.id, 'accounts')}>Accounts</a>
                           <button
                             type="button"
                             className="button row-action"
@@ -1700,6 +1793,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 </div>
               )}
             </article>
+            )}
 
             {queueCard}
           </section>

@@ -98,7 +98,7 @@ try {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const actions = page.getByRole('group', { name: 'Actions for TAGALOG SPEECH QA' });
   const start = actions.getByRole('button', { name: 'Start Working', exact: true });
-  const claim = start.filter({ hasText: 'Claim an account first' });
+  const claim = actions.getByRole('button', { name: 'Claim Account & Start Working', exact: true });
   const log = actions.getByRole('button', { name: 'Log a Task', exact: true });
   const projectPage = actions.getByRole('link', { name: 'Project Page', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Work Account' });
@@ -128,6 +128,10 @@ try {
       if (path === '/') {
         const project = page.getByRole('link', { name: 'Open project TAGALOG SPEECH QA' });
         assert.equal(await project.getAttribute('href'), '/projects/p');
+        await page.getByRole('region', { name: 'Work summary' }).waitFor();
+        assert.equal(await button('Super Admin').count(), 0);
+        await project.hover();
+        assert.equal(await project.evaluate(el => getComputedStyle(el).textDecorationLine), 'none');
         await project.click();
         await page.waitForURL(origin + '/projects/p');
         await page.getByText('TL-03', { exact: true }).first().waitFor();
@@ -141,6 +145,29 @@ try {
       assert.equal(await externalWork.getAttribute('target'), '_blank');
       assert.equal(await page.getByRole('group', { name: 'Actions for Closed' }).count(), 0);
       if (path === '/projects') {
+        const link = page.locator('.z-project-main[href="/projects/p"]');
+        const progress = link.locator('.z-progress-label');
+        assert(await progress.evaluate(el => {
+          const count = el.firstElementChild.getBoundingClientRect();
+          const percent = el.lastElementChild.getBoundingClientRect();
+          return percent.left > count.right || percent.top >= count.bottom;
+        }), 'separate progress and percentage');
+        await link.hover();
+        assert.equal(await link.evaluate(el => getComputedStyle(el).textDecorationLine), 'none');
+        await page.mouse.down();
+        assert(await link.evaluate(el => el.matches(':active') && getComputedStyle(el).textDecorationLine === 'none'));
+        await page.mouse.move(0, 0);
+        await page.mouse.up();
+        await link.focus();
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Shift+Tab');
+        assert(await link.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
+        if (width <= 720) {
+          const filters = page.locator('.project-filter-toggle');
+          assert.equal(await filters.getAttribute('aria-expanded'), 'false');
+          await filters.click();
+          assert.equal(await filters.getAttribute('aria-expanded'), 'true');
+        }
         await button('List view').click();
         await check(projectPage);
         await check(claim);
@@ -256,6 +283,9 @@ try {
     await button('Close work account').click();
     await check(start);
   }
+  await page.goto(origin + '/work/Super%20Admin');
+  await page.getByRole('region', { name: 'Work summary' }).waitFor();
+  assert.equal(await page.locator('.management-panel').count(), 0);
   // Grant a second login at phone width without changing the existing claim.
   await context.request.post(origin + '/api/auth/logout', { headers: { Origin: origin }, data: {} });
   await db.batch([
@@ -267,8 +297,20 @@ try {
   ], 'write');
   await login('owner@example.test');
   await page.setViewportSize({ width: 375, height: 780 });
-  await page.goto(origin + '/projects/p');
-  await page.getByRole('link', { name: /^accounts$/i }).click();
+  await page.goto(origin + '/');
+  await button('Super Admin').click();
+  const management = page.getByRole('region', { name: 'Project administration' });
+  await management.getByRole('searchbox').fill('TAGALOG');
+  const projectRow = management.locator('.management-row');
+  assert.equal(await projectRow.count(), 1);
+  await check(projectRow.getByRole('link', { name: 'Accounts' }));
+  assert.equal(await projectRow.getByRole('link', { name: 'Quality' }).getAttribute('href'), '/projects/p/quality');
+  await projectRow.getByRole('button', { name: 'Manage Team' }).click();
+  await page.getByRole('dialog').waitFor();
+  await button('Close dialog').click();
+  await projectRow.getByRole('link', { name: 'Accounts' }).click();
+  await page.waitForURL(origin + '/projects/p/accounts');
+  await page.locator('.z-tabs a[aria-current=page][href="/projects/p/accounts"]').waitFor();
   const panel = page.getByRole('region', { name: 'Account management' });
   await panel.getByRole('button', { name: 'Add account' }).click();
   const editor = page.getByRole('dialog');

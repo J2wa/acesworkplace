@@ -1,0 +1,375 @@
+/* Shared work surfaces */
+.app-shell {
+  --control-radius: 10px;
+}
+.app-shell :is(.button, .z-primary, .z-secondary, .icon-button) {
+  border-radius: var(--control-radius);
+}
+.app-shell :is(.button, .z-primary, .z-secondary) {
+  font-weight: 600;
+  line-height: 1.35;
+}
+.app-shell :is(.button.primary, .z-primary):enabled {
+  background-color: #1d54cf;
+  color: #fff;
+  border-color: #194ac0;
+}
+.app-shell :is(.button.primary, .z-primary):enabled:hover {
+  background-color: #1644ae;
+}
+.app-shell :is(button, a):focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.app-shell
+  :is(
+    .button,
+    .project-card,
+    .project-card-actions .text-button,
+    .overview-project-card__select,
+    .management-name,
+    .work-summary a,
+    .project-shortcuts a
+  ):is(:hover, :focus, :active) {
+  text-decoration: none;
+  transform: none;
+}
+.app-shell :is(.overview-project-card, .project-card, .management-row) {
+  border-radius: 16px;
+  transition:
+    box-shadow 0.16s,
+    border-color 0.16s;
+}
+.app-shell
+  :is(.overview-project-card, .project-card, .management-row):is(
+    :hover,
+    :focus-within
+  ) {
+  transform: none;
+  border-color: color-mix(in srgb, var(--accent) 54%, var(--line));
+  box-shadow: 0 5px 16px #1d54cf12;
+}
+.app-shell .overview-project-card__select:focus-visible {
+  outline-offset: -4px;
+  border-radius: 14px;
+}
+.app-shell :is(.overview-project-card__select, .project-card):active {
+  background: var(--green-soft);
+}
+.app-shell .overview-project-card__actions.is-admin .row-action {
+  flex: 1 1 auto;
+  white-space: normal;
+}
+.app-shell :is(.badge.approved, .badge.active, .badge.paid) {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.app-shell :is(.badge.pending, .qa-pending) {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.app-shell :is(.badge.failed, .badge.rejected, .error-inline) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+[data-theme="dark"] .app-shell {
+  --muted: #abbad1;
+  --line-strong: #455875;
+  --hover: #1e314e;
+}
+.app-shell .header-popover {
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sidebar nav .nav-label {
+  margin: 14px 0 2px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.app-shell :is(.table-scroll, .z-scroll.z-table-wrap) {
+  max-height: min(68dvh, 760px);
+  overflow: auto;
+  scroll-padding-top: 48px;
+}
+.app-shell :is(.table-scroll, .z-scroll.z-table-wrap) thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+.app-shell
+  :is(.table-scroll, .z-table-wrap)
+  tbody
+  tr:is(:hover, :focus-within)
+  td {
+  background-color: var(--hover);
+}
+.app-shell .filter-row {
+  gap: 8px;
+  align-items: center;
+}
+.app-shell .modal-body .field {
+  gap: 6px;
+  min-width: 0;
+}
+.app-shell .modal-body .form-grid {
+  gap: 12px;
+}
+.app-shell :is(input, select, textarea):user-invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+}
+.app-shell .error-inline {
+  padding: 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.workflow-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 6px 0;
+}
+.workflow-step span {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--green-soft);
+  color: var(--accent);
+  font-size: 13px;
+}
+.zone .mobile-project-switch {
+  display: none;
+}
+.zone .z-tabs {
+  top: 72px;
+  border: 0;
+  padding: 6px 3px;
+  scroll-padding: 6px;
+  scrollbar-width: thin;
+}
+.zone .z-tabs a {
+  border: 0;
+  border-radius: 9px;
+  margin: 0;
+  min-height: 42px;
+}
+.zone .z-tabs a:focus-visible {
+  outline-offset: -3px;
+}
+.zone .z-tabs a:hover {
+  background: var(--hover);
+}
+.zone .z-tabs a[aria-current="page"] {
+  background: var(--green-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.zone
+  .z-tabs
+  :is(
+    [data-group="Project"] + a:not([data-group="Project"]),
+    [data-group="Work"] + a:not([data-group="Work"]),
+    [data-group="Manage"] + a:not([data-group="Manage"])
+  ) {
+  margin-left: 12px;
+  position: relative;
+}
+.zone .z-tabs a::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+}
+.zone .z-tabs a[data-group]:first-child::before,
+.zone
+  .z-tabs
+  :is(
+    [data-group="Work"] + [data-group="Work"],
+    [data-group="Project"] + [data-group="Project"],
+    [data-group="Manage"] + [data-group="Manage"]
+  )::before {
+  display: none;
+}
+.work-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.work-summary > * {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 16px;
+  text-align: left;
+  box-shadow: var(--shadow);
+}
+.work-summary > *:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+.work-summary span,
+.dashboard-deadline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.work-summary svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.work-summary strong {
+  color: var(--text);
+  font-size: clamp(16px, 1.55vw, 22px);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.work-summary a strong {
+  font-size: 16px;
+}
+.bento-queue {
+  scroll-margin-top: 95px;
+}
+.management-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+}
+.management-panel input {
+  width: 100%;
+  min-height: 42px;
+}
+.management-row {
+  display: grid;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 16px;
+  min-width: 0;
+}
+.management-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+  font-size: 16px;
+}
+.management-name svg {
+  color: var(--accent);
+  flex: none;
+}
+.management-stats,
+.management-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  color: var(--muted);
+}
+.management-stats .qa-pending {
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-weight: 600;
+}
+.management-tools {
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (max-width: 720px) {
+  .zone .project-options .mobile-project-switch {
+    display: block;
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+  .zone .z-tabs {
+    top: 62px;
+  }
+  .app-shell
+    :is(
+      .zone .z-tabs a,
+      .overview-project-card__actions .row-action,
+      .management-tools .button,
+      .modal .button,
+      .header-popover button,
+      .zone .z-projects-sec .z-toolbar-controls :is(button, input, select)
+    ) {
+    min-height: 44px;
+  }
+  .app-shell
+    :is(.modal, .management-panel, .z-toolbar-controls, .overview-filters)
+    :is(input:not([type="checkbox"]), select, textarea) {
+    font-size: 16px;
+    max-width: 100%;
+    min-height: 44px;
+  }
+  .work-summary {
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .work-summary > * {
+    padding: 12px;
+    gap: 4px;
+  }
+  .work-summary span {
+    font-size: 12px;
+  }
+  .work-summary > :last-child {
+    grid-column: 1/-1;
+  }
+  .management-panel,
+  .management-row {
+    padding: 12px;
+  }
+  .management-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .management-tools .button {
+    font-size: 13px;
+    white-space: normal;
+    padding: 6px;
+    min-width: 0;
+  }
+  .management-tools .button svg {
+    display: none;
+  }
+}
+@media (max-width: 400px) {
+  .role-admin .overview-filters select[aria-label^="Filter by"] {
+    grid-column: 1 / -1;
+  }
+  .role-admin .overview-hero .heading-actions .button {
+    min-width: 0;
+    height: auto;
+    min-height: 44px;
+    padding: 8px;
+    white-space: normal;
+    text-align: center;
+    text-wrap: balance;
+  }
+}

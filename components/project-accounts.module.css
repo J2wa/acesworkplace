@@ -168,3 +168,15 @@ button.workAction.workAction {
   width: 100%;
   min-height: 44px;
 }
+@media (max-width: 720px) {
+  .panel :is(button, select, input:not([type='checkbox'])) {
+    min-height: 44px;
+  }
+  .actions select {
+    flex: 1 1 100%;
+  }
+  .actions button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

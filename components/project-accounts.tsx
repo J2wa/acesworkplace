@@ -65,7 +65,6 @@ type WorkActionProps = {
 
 export function ProjectWorkAction(props: WorkActionProps) {
   const [open, setOpen] = useState(false);
-  const hintId = useId();
   const claim = props.action === 'claim';
   const Icon = props.action === 'start' ? Play : KeyRound;
   return (
@@ -74,15 +73,11 @@ export function ProjectWorkAction(props: WorkActionProps) {
         type="button"
         className={`button primary z-primary ${styles.workAction}`}
         aria-haspopup="dialog"
-        aria-describedby={claim ? hintId : undefined}
         disabled={props.preview}
         onClick={() => setOpen(true)}
       >
         <Icon size={16} aria-hidden="true" />
-        <span>
-          {props.action === 'support' ? 'Work Account' : 'Start Working'}
-          {claim && <small id={hintId} aria-hidden="true">Claim an account first</small>}
-        </span>
+        <span>{claim ? 'Claim Account & Start Working' : props.action === 'start' ? 'Start Working' : 'Work Account'}</span>
       </button>
       {open &&
         !props.preview &&
