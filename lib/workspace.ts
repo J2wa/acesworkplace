@@ -150,12 +150,16 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const claimSettingsMap = new Map(rows.claimSettings.map(c => [c.project_id, c]));
   const taskTargetsMap = new Map(rows.taskTargets.map(row => [row.project_id, row.target]));
   // Employee accounts are already scoped to this member and their projects in this snapshot.
-  const owned = new Map(rows.accounts.filter(a => !isAdmin && a.dedicated).map(a => [a.project_id, a]));
+  const owned = new Map<string, 'start' | 'support'>();
+  for (const a of rows.accounts) {
+    if (isAdmin || !a.dedicated || owned.get(a.project_id) === 'start') continue;
+    owned.set(a.project_id, a.active && !a.deleted_at ? 'start' : 'support');
+  }
   let projects: Row[] = rows.projects.map(p => {
     const c = claimSettingsMap.get(p.id);
     if (!isAdmin && p.status === 'active' && !p.deleted_at) {
       const account = owned.get(p.id);
-      if (account) p.work_action = account.active && !account.deleted_at ? 'start' : 'support';
+      if (account) p.work_action = account;
       else if (p.account_claiming != null) p.work_action = p.account_claiming ? 'claim' : 'support';
     }
     if (!isAdmin && !platformUrl(p.work_url)) p={...p,work_enabled:0,work_url:''};

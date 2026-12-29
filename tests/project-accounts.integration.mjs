@@ -77,13 +77,13 @@ try {
     .sort();
   for (const f of files.filter((f) => f < '0030')) await migrate(f);
   const pw = await hashPassword(login);
-  for (const user of ['admin', 'u', 'v', 'manual', 'new', 'off', 'outsider']) {
+  for (const user of ['admin', 'owner', 'u', 'v', 'manual', 'new', 'off', 'outsider']) {
     await sql(
       'INSERT INTO users(id,name,email,role,password_hash,active,created_at) VALUES(?,?,?,?,?,?,?)',
       user,
       'Name ' + user,
       user + '@example.test',
-      user === 'admin' ? 'ADMIN' : 'EMPLOYEE',
+      ['admin', 'owner'].includes(user) ? 'ADMIN' : 'EMPLOYEE',
       pw,
       +(user !== 'off'),
       Date.now(),
@@ -97,6 +97,7 @@ try {
       Date.now() + 3600000,
     );
   }
+  await sql("INSERT INTO wz_owner VALUES(1,'owner')");
   await sql(
     "INSERT INTO projects(id,name,status) VALUES('p','Speech fixture','active'),('q','Other','active')",
   );
@@ -150,7 +151,7 @@ try {
   assert.deepEqual(await snapshot(), before);
   await call('admin', settings(false));
   assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
-  for (const f of files.filter((f) => f > '0030_project_account_claiming.sql')) await migrate(f);
+  for (const f of files.filter((f) => f > '0031_additional_work_accounts.sql')) await migrate(f);
   const card = async (who, project = 'p') =>
     (await call(who, null, 200, 'workspace')).projects.find((p) => p.id === project);
   assert.equal((await card('admin')).work_action, undefined);
@@ -343,12 +344,77 @@ try {
   const history = (await list()).history.filter((h) => h.id === '03');
   for (const action of ['claim', 'password updated', 'released', 'rotated', 'reassigned'])
     assert(history.some((h) => h.action === action));
+  // Only the verified owner can add logins. Try both a claimed and an assigned first login.
+  const extra = async (id, user_id = loser) => ({ ...(await select(id, 'assign')), user_id });
+  const primary = (await list(loser)).items.find((a) => a.mine).id;
+  const spare = primary === '04' ? '05' : '04';
+  const superList = await list('owner');
+  assert.equal(superList.canAssignAdditional, true);
+  assert.equal(superList.members.find((m) => m.id === loser).account_count, 1);
+  assert.equal((await list()).canAssignAdditional, false);
+  assert(!(await list()).members.some((m) => m.id === loser));
+  assert(!('members' in (await list(loser))));
+  await call('admin', await extra('02'), 403);
+  await call('owner', await extra('02', 'outsider'), 403);
+  await call('owner', await extra('02', 'off'), 403);
+  await call('owner', await extra('01'), 409);
+  await call('owner', await extra('03'), 409);
+  await assert.rejects(
+    sql("INSERT INTO additional_work_accounts VALUES('02',?,'admin')", loser),
+    /dedicated_unavailable/,
+  );
+  await call('owner', await select('02', 'reserve'));
+  const grant = await extra('02');
+  const previousLogins = await snapshot();
+  await call('owner', grant);
+  await call('owner', grant, 409);
+  assert.deepEqual(await snapshot(), previousLogins);
+  await call(loser, await select(spare), 409);
+  await call('admin', await extra(spare), 403);
+  await call('owner', await extra(spare));
+  assert.equal((await list('owner')).members.find((m) => m.id === loser).account_count, 3);
+  await sql("UPDATE project_links SET work_url=? WHERE project_id='p'", httpUrl);
+  assert.match(checkInventory('QA-01', 'QA-02', 'QA-03', 'QA-04', 'QA-05'), /4 existing assignments/);
+  await call('admin', settings(false));
+  assert.equal((await list(loser)).items.length, 3);
+  await call('admin', settings(true));
+  assert.equal((await credentials(loser, primary)).can_update_password, true);
+  assert.equal((await credentials(loser, '02')).can_update_password, undefined);
+  assert.equal((await credentials(loser, '02', 'reveal')).password, initial);
+  await credentials('manual', '02', 'reveal', 403);
+  await call('admin', await select(spare, 'disable'));
+  assert.equal((await card(loser)).work_action, 'start');
+  await call('admin', await select(spare, 'enable'));
+  assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=1/);
+  await call('admin', await select('02', 'release'));
+  await credentials(loser, '02', 'reveal', 403);
+  assert.equal((await credentials(loser, primary, 'reveal')).password, initial);
+  assert.equal((await sql("SELECT * FROM additional_work_accounts WHERE account_id='02'")).length, 0);
+  assert.equal((await list()).items.find((a) => a.id === '02').locked, 1);
+  await sql("DELETE FROM project_assignments WHERE project_id='p' AND user_id=?", loser);
+  assert.deepEqual(await sql('SELECT * FROM additional_work_accounts'), []);
+  await credentials(loser, primary, 'read', 403);
+  await credentials(loser, spare, 'read', 403);
   const logs = JSON.stringify(await sql('SELECT * FROM audit_log'));
   for (const s of [initial, replacement, ownerPassword, 'private-']) assert(!logs.includes(s));
   assert.deepEqual(
     (await snapshot()).filter((r) => r.account_id !== '03'),
     before.filter((r) => r.account_id !== '03'),
   );
+  const editExtra = async (account_id) => credentials('admin', account_id, 'save', 200, {
+    username: 'private-' + account_id, password: replacement, rotated: true,
+    revision: (await credentials('admin', account_id)).revision,
+  });
+  await editExtra('02');
+  await call('owner', await extra('02', 'manual'));
+  await editExtra('01');
+  await editExtra('02');
+  assert.equal((await credentials('manual', '02', 'reveal')).password, replacement);
+  assert.equal((await credentials('manual', '01', 'reveal')).password, replacement);
+  await call('admin', await select('01', 'release'));
+  assert.equal((await card('manual')).work_action, 'start');
+  await credentials('manual', '01', 'read', 403);
+  await credentials('manual', '02', 'read');
   assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
   console.log(
     'PASS',

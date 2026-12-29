@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { audit, stmt } from './auth';
-import { context, guard, transaction, uid, type Actor } from './wz-access';
+import { context, guard, superAdmin, transaction, uid, type Actor } from './wz-access';
 import { platformUrl } from './platform-url';
 
 const project = { project_id: uid };
@@ -38,7 +38,10 @@ export async function projectAccounts(u: Actor, input: unknown) {
           WHERE a.project_id=? AND (pa.user_id IS NULL OR EXISTS(
             SELECT 1 FROM account_assignments x JOIN accounts y ON x.account_id=y.id
             WHERE y.project_id=a.project_id AND ((x.account_id=a.id AND x.user_id<>m.user_id)
-              OR (x.user_id=m.user_id AND x.account_id<>a.id)))) LIMIT 1`,
+              OR (x.user_id=m.user_id AND x.account_id<>a.id AND NOT EXISTS(
+                SELECT 1 FROM additional_work_accounts g
+                WHERE g.user_id=m.user_id AND g.account_id IN (a.id,x.account_id)
+              ))))) LIMIT 1`,
           p,
         );
         guard(
@@ -109,12 +112,17 @@ export async function projectAccounts(u: Actor, input: unknown) {
           items: items.filter((a) => settings.enabled || a.mine),
         };
       }
+      const canAssignAdditional = await superAdmin(u, tx);
       const members = await rows(
-        `SELECT u.id,u.name FROM project_assignments m JOIN users u ON u.id=m.user_id
-        WHERE m.project_id=? AND u.active=1 AND u.role='EMPLOYEE' AND NOT EXISTS(
-          SELECT 1 FROM account_assignments x JOIN accounts a ON a.id=x.account_id
-          WHERE a.project_id=m.project_id AND x.user_id=u.id) ORDER BY u.name`,
+        `SELECT u.id,u.name,count(a.id) account_count
+        FROM project_assignments m JOIN users u ON u.id=m.user_id
+        LEFT JOIN account_assignments x ON x.user_id=u.id
+        LEFT JOIN accounts a ON a.id=x.account_id AND a.project_id=m.project_id
+        WHERE m.project_id=? AND u.active=1 AND u.role='EMPLOYEE'
+          AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+        GROUP BY u.id,u.name HAVING ? OR count(a.id)=0 ORDER BY u.name`,
         p,
+        +canAssignAdditional,
       );
       const history = await rows(
         `SELECT h.entity_id id,h.action,h.created_at,actor.name actor,person.name employee
@@ -127,6 +135,7 @@ export async function projectAccounts(u: Actor, input: unknown) {
         enabled: !!settings.enabled,
         items,
         members,
+        canAssignAdditional,
         history,
         unsafe: !!settings.work_url && !platformUrl(String(settings.work_url)),
         http: platformUrl(String(settings.work_url)).startsWith('http:'),
@@ -164,16 +173,16 @@ export async function projectAccounts(u: Actor, input: unknown) {
           employee,
         ),
       );
-      guard(
-        !(await first(
-          `SELECT 1 FROM account_assignments m JOIN accounts a ON a.id=m.account_id
-        WHERE a.project_id=? AND m.user_id=?`,
-          p,
-          employee,
-        )),
-        'This employee already has a project account.',
-        409,
+      const additional = await first(
+        `SELECT 1 FROM account_assignments m JOIN accounts a ON a.id=m.account_id
+        WHERE a.project_id=? AND m.user_id=? LIMIT 1`,
+        p,
+        employee,
       );
+      if (additional) {
+        guard(b.action === 'assign', 'You already have a project account.', 409);
+        guard(await superAdmin(u, tx), 'Only a Super Admin can assign an additional account.');
+      }
       if (a.reserved)
         await tx.execute(stmt('UPDATE work_account_controls SET reserved=0 WHERE account_id=?', key));
       if (
@@ -184,7 +193,14 @@ export async function projectAccounts(u: Actor, input: unknown) {
       )
         action = b.action === 'assign' ? 'reassigned' : 'reclaimed';
       await tx.execute(
-        stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', key, employee),
+        additional
+          ? stmt(
+              'INSERT INTO additional_work_accounts(account_id,user_id,granted_by) VALUES(?,?,?)',
+              key,
+              employee,
+              u.id,
+            )
+          : stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', key, employee),
       );
     } else if (b.action === 'release') {
       guard(a.owned, 'Account has no owner.', 409);

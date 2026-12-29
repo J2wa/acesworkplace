@@ -256,6 +256,53 @@ try {
     await button('Close work account').click();
     await check(start);
   }
+  // Grant a second login at phone width without changing the existing claim.
+  await context.request.post(origin + '/api/auth/logout', { headers: { Origin: origin }, data: {} });
+  await db.batch([
+    {
+      sql: "INSERT INTO users(id,name,email,role,password_hash,created_at) VALUES('owner','Owner','owner@example.test','ADMIN',?,?)",
+      args: [passwordHash, Date.now()],
+    },
+    "INSERT INTO wz_owner VALUES(1,'owner')",
+  ], 'write');
+  await login('owner@example.test');
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.goto(origin + '/projects/p');
+  await page.getByRole('link', { name: /^accounts$/i }).click();
+  const panel = page.getByRole('region', { name: 'Account management' });
+  await panel.getByRole('button', { name: 'Add account' }).click();
+  const editor = page.getByRole('dialog');
+  assert.equal(await editor.getByRole('combobox', { name: /^project/i }).inputValue(), 'p');
+  assert(await editor.getByRole('combobox', { name: /^project/i }).isDisabled());
+  await editor.getByLabel('Account name').fill('Extra login');
+  await editor.getByLabel('Website username').fill('fixture-extra');
+  await editor.getByLabel('Website password').fill(external);
+  await button('Save changes').click();
+  const assign = panel.getByLabel('Assign Extra login');
+  await assign.selectOption('e');
+  assert.match(await assign.locator('option:checked').innerText(), /1 assigned/);
+  await check(panel);
+  await button('Assign additional account').click();
+  await panel.getByText('Account settings saved.').waitFor();
+  await panel.getByText('Extra login', { exact: true }).first().waitFor();
+  assert.equal(await assign.count(), 0);
+  await panel.getByRole('button', { name: 'Edit account' }).first().click();
+  await editor.getByLabel('Account name').fill('Extra edited');
+  await button('Save changes').click();
+  await panel.getByText('Extra edited', { exact: true }).first().waitFor();
+  await context.request.post(origin + '/api/auth/logout', { headers: { Origin: origin }, data: {} });
+  await login();
+  await page.goto(origin + '/projects/p');
+  await page.getByText('My Work Account · Extra edited').waitFor();
+  await page.getByText('My Work Account · TL-03').waitFor();
+  assert.equal(await page.getByRole('link', { name: /^accounts$/i }).count(), 0);
+  assert.equal(await button('Claim Account').count(), 0);
+  assert.equal(await button('Add account').count(), 0);
+  await page.goto(origin + '/projects');
+  await start.click();
+  await dialog.getByText('My Work Account · Extra edited').waitFor();
+  await dialog.getByText('My Work Account · TL-03').waitFor();
+  await check(dialog);
   assert.deepEqual(errors, []);
   console.log('PASS project card states, layouts, confirmation, login privacy, persistence and focus');
 } finally {
