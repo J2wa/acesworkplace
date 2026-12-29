@@ -1,3 +1,4 @@
+import { manageInvites, guestInvite, acceptInvite } from './project-invites';
 import {fieldNames} from './wz-common';
 import type {Row} from '@/lib/workspace-row';
 import {preparePreview} from './wz-preview';
@@ -187,6 +188,10 @@ export async function handle(req: Request) {
             return json({ok:true});
         }
         if(path==='auth/activate' && method==='POST')return json(await activate(await req.json()));
+        if (path === 'project-invites/guest' && method === 'POST') {
+            const result = await guestInvite(req, await req.json());
+            return result instanceof Response ? result : json(result);
+        }
         if(path==='recruitment/onboard/inspect' && method==='POST'){
             if(!isUnifiedRecruitmentEnabled())return featureDisabled('unified_recruitment');
             return json(await inspectOnboardingToken(await req.json()));
@@ -873,6 +878,13 @@ export async function handle(req: Request) {
             const status = b.action === 'submit' ? 'SUBMITTED' : b.action === 'approve' ? 'APPROVED' : 'RETURNED', eid = old?.id ?? id();
             await DB().batch([stmt('INSERT INTO timesheets(id,user_id,week_start,start_ms,end_ms,status,comment,reviewed_by,updated_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,week_start) DO UPDATE SET status=excluded.status,comment=excluded.comment,reviewed_by=excluded.reviewed_by,updated_at=excluded.updated_at', eid, who, b.week_start, start, end, status, b.comment, b.action === 'submit' ? null : u.id, now), audit(u, 'timesheets', eid, b.action, old, { status, comment: b.comment })]);
             return json({ saved: true });
+        }
+        if (path === 'project-invites/manage' && method === 'POST') {
+            admin(u);
+            return json(await manageInvites(u, await req.json()));
+        }
+        if (path === 'project-invites/accept' && method === 'POST') {
+            return json(await acceptInvite(u, await req.json()));
         }
         if (path === 'projects/direct-assignment' && method === 'GET') {
             admin(u);
