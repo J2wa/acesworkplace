@@ -216,15 +216,7 @@ export function StatusPill({ status, className = '' }: { status?: string | null;
   );
 }
 
-const AVATAR_TONES = [
-  ['#dbeafe', '#1d4ed8'],
-  ['#e0e7ff', '#4338ca'],
-  ['#ccfbf1', '#0f766e'],
-  ['#fef3c7', '#b45309'],
-  ['#fce7f3', '#be185d'],
-  ['#dcfce7', '#15803d'],
-  ['#f3e8ff', '#7e22ce'],
-];
+const AVATAR_HUES = [217, 232, 174, 38, 330, 145, 272];
 
 function hashString(input: string) {
   let h = 0;
@@ -253,7 +245,7 @@ export function Avatar({
 }) {
   const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
   const label = String(name || '?');
-  const [bg, fg] = AVATAR_TONES[hashString(label) % AVATAR_TONES.length];
+  const hue = AVATAR_HUES[hashString(label) % AVATAR_HUES.length];
   if (photo && failedPhoto !== photo) {
     return (
       <span
@@ -276,7 +268,7 @@ export function Avatar({
       className={`z-avatar z-avatar--${size}`}
       title={label}
       aria-label={label}
-      style={{ background: bg, color: fg }}
+      style={{ '--avatar-hue': hue } as React.CSSProperties}
     >
       {initials(label)}
     </span>

@@ -9,25 +9,32 @@
 .topnav-shell .main-shell{margin-left:0}
 .topnav-shell main{max-width:1440px;margin:0 auto;padding:28px 32px 104px}
 
-.app-header{height:72px;padding:0;position:sticky;top:0;z-index:45;background:rgb(255 255 255/.86);backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--line)}
-.app-header__inner{max-width:1440px;width:100%;height:100%;margin:0 auto;padding:0 32px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-.app-header__left{display:flex;align-items:center;gap:12px;min-width:0}
-.app-header__left .navigation-toggle{display:none}
+.app-header{height:var(--header-height);padding:0;position:sticky;top:0;z-index:45;background:rgb(255 255 255/.88);backdrop-filter:saturate(1.6) blur(14px);-webkit-backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--line)}
+.app-header__inner{max-width:none;width:100%;height:100%;margin:0 auto;padding:0 24px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.app-header__left{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
+.app-header__left .navigation-toggle{display:inline-flex;align-items:center;justify-content:center}
 .brand-header{display:inline-flex;align-items:center;flex-shrink:0;border-radius:10px}
-.brand-header aces-logo.aces-logo{width:68px;height:auto}
-.app-header__right{display:flex;align-items:center;gap:12px;min-width:0}
+.brand-header aces-logo.aces-logo{width:64px;height:auto}
+.header-breadcrumb{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.header-breadcrumb__root{color:var(--muted);font-weight:500;flex-shrink:0}
+.header-breadcrumb__root:hover{color:var(--text)}
+.header-breadcrumb svg{color:var(--subtle);flex-shrink:0}
+.header-breadcrumb__link{color:var(--muted);font-weight:500;overflow:hidden;text-overflow:ellipsis;max-width:200px}
+.header-breadcrumb__link:hover{color:var(--text)}
+.header-breadcrumb b{color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis}
+.app-header__right{display:flex;align-items:center;gap:10px;min-width:0;flex-shrink:0}
 
-/* Compact rounded primary navigation pill */
+/* Compact rounded primary navigation pill (kept as CSS fallback for any legacy markup) */
 .header-nav-pill{display:inline-flex;align-items:center;gap:2px;padding:4px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);box-shadow:var(--shadow-xs)}
 .header-nav-pill>button,.header-more-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:999px;font-size:13px;font-weight:550;color:var(--text-2);white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}
 .header-nav-pill>button:hover,.header-more-btn:hover{color:var(--text);background:var(--hover)}
 .header-nav-pill>button.active,.header-more-btn.active{background:var(--surface);color:var(--accent-strong);font-weight:650;box-shadow:0 1px 3px rgb(15 23 42/.08),0 0 0 1px rgb(37 99 235/.10)}
-.header-nav-pill>button small{background:var(--accent);color:#fff;border-radius:999px;font-size:11px;font-weight:700;line-height:17px;padding:0 6px;min-width:19px;text-align:center}
+.header-nav-pill>button small{background:var(--primary-bg);color:#fff;border-radius:999px;font-size:11px;font-weight:700;line-height:17px;padding:0 6px;min-width:19px;text-align:center}
 
 /* Header utilities & popovers */
 .header-utilities{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
 .header-role-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:650;letter-spacing:.01em;white-space:nowrap}
-.header-role-chip.is-admin{background:var(--green-soft);color:var(--brand);border:1px solid rgb(10 53 148/.16)}
+.header-role-chip.is-admin{background:var(--green-soft);color:var(--brand);border:1px solid rgb(37 99 235/.18)}
 .header-role-chip.is-employee{background:var(--surface-2);color:var(--text-2);border:1px solid var(--line)}
 .header-icon-btn{width:38px;height:38px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--text-2)}
 .header-icon-btn:hover{background:var(--hover);color:var(--text)}
@@ -255,9 +262,11 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
 /* Tablet (<= 1024px, including 768px) */
 @media(max-width:1024px){
  .topnav-shell main{padding:24px 24px 104px}
- .app-header{height:66px}
+ .app-header{height:var(--header-height)}
  .app-header__inner{padding:0 20px}
- .app-header__left .navigation-toggle{display:inline-flex}
+ .app-header__left .navigation-toggle{display:inline-flex;min-width:44px;min-height:44px}
+ .header-icon-btn{width:44px;height:44px;min-width:44px;min-height:44px}
+ .account-trigger{min-height:44px;min-width:44px}
  .header-nav-pill{display:none}
  .brand-header aces-logo.aces-logo{width:60px}
  .bento-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -273,14 +282,16 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
 
 /* Mobile (<= 640px, including 390px) */
 @media(max-width:640px){
+ :root{--header-height:calc(60px + env(safe-area-inset-top))}
  .topnav-shell main{padding:20px 16px 110px}
- .app-header{height:calc(62px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
- .app-header__inner{padding:0 14px;gap:10px}
- .brand-header aces-logo.aces-logo{width:56px}
+ .app-header{height:var(--header-height);padding-top:env(safe-area-inset-top)}
+ .app-header__inner{padding:0 12px;gap:8px}
+ .header-breadcrumb{display:none}
+ .brand-header aces-logo.aces-logo{width:52px}
  .header-role-chip{display:none}
  .overview-hero{margin-bottom:16px}
  .overview-hero .heading-actions{width:100%;display:flex;flex-wrap:wrap;gap:8px}
- .overview-hero .heading-actions .button{flex:1 1 auto;min-height:42px}
+ .overview-hero .heading-actions .button{flex:1 1 auto;min-height:44px}
  .overview-h1{font-size:30px}
  .overview-summary{gap:18px;padding:4px 0 20px}
  .overview-summary__totals{width:100%;justify-content:space-between;gap:14px}
@@ -730,8 +741,8 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
   flex-basis: 100%;
   font-size: 14px;
   color: #fff;
-  background: #1d54cf;
-  border-color: #194ac0;
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
 }
 
 @container (min-width: 440px) {
@@ -741,7 +752,8 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
 }
 
 .project-shortcuts > .button.primary:hover:not(:disabled):not([aria-disabled]) {
-  background: #1644ae;
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 .project-shortcuts > .button:hover {
@@ -902,7 +914,7 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
 }
 
 .admin-kpi-card.is-attention .admin-kpi-card__top svg {
-  color: #d97706;
+  color: var(--warning-text);
 }
 
 .admin-kpi-card strong {

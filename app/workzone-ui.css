@@ -10,12 +10,13 @@
   line-height: 1.35;
 }
 .app-shell :is(.button.primary, .z-primary):enabled {
-  background-color: #1d54cf;
+  background-color: var(--primary-bg);
   color: #fff;
-  border-color: #194ac0;
+  border-color: var(--primary-bg);
 }
 .app-shell :is(.button.primary, .z-primary):enabled:hover {
-  background-color: #1644ae;
+  background-color: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .app-shell :is(button, a):focus-visible {
   outline: 3px solid var(--accent);
@@ -61,15 +62,15 @@
   white-space: normal;
 }
 .app-shell :is(.badge.approved, .badge.active, .badge.paid) {
-  color: var(--success);
+  color: var(--success-text);
   background: var(--success-soft);
 }
 .app-shell :is(.badge.pending, .qa-pending) {
-  color: var(--warning);
+  color: var(--warning-text);
   background: var(--warning-soft);
 }
 .app-shell :is(.badge.failed, .badge.rejected, .error-inline) {
-  color: var(--danger);
+  color: var(--danger-text);
   background: var(--danger-soft);
 }
 [data-theme="dark"] .app-shell {
@@ -149,7 +150,7 @@
   display: none;
 }
 .zone .z-tabs {
-  top: 72px;
+  top: var(--header-height);
   border: 0;
   padding: 6px 3px;
   scroll-padding: 6px;
@@ -307,7 +308,7 @@
     flex-basis: 100%;
   }
   .zone .z-tabs {
-    top: 62px;
+    top: var(--header-height);
   }
   .app-shell
     :is(

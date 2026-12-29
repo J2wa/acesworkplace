@@ -872,7 +872,7 @@ dialog.onboarding-dialog::backdrop,
 /* Employee Preview sticky banner docked below .app-header */
 .employee-preview-banner {
   position: sticky;
-  top: 72px;
+  top: var(--header-height);
   z-index: 38;
   display: flex;
   align-items: center;
@@ -914,7 +914,7 @@ dialog.onboarding-dialog::backdrop,
 
 @media (max-width: 760px) {
   .employee-preview-banner {
-    top: 59px;
+    top: var(--header-height);
     padding: 10px 14px;
   }
 }

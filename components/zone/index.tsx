@@ -32,7 +32,14 @@ import {
   Sparkles,
   Check,
   Building2,
+  Star,
+  Wallet,
 } from 'lucide-react';
+import {
+  getFavoriteProjects,
+  toggleFavoriteProject,
+  NAV_PREFS_EVENT,
+} from '@/lib/nav-preferences';
 import { day, addDays } from '@/lib/core.mjs';
 import { widgets, modules, topics } from '@/lib/wz-common';
 import {
@@ -97,39 +104,71 @@ export function MobileBottomNav({
   page,
   go,
   onMenu,
+  onLogTask,
+  inPreview = false,
   pending,
+  unread = 0,
 }: {
   page: string;
   go: (page: string, p?: string, tab?: string) => void;
   onMenu: () => void;
+  onLogTask?: () => void;
+  inPreview?: boolean;
   pending: number;
+  unread?: number;
 }) {
-  const items = [
-    { key: 'Home', label: 'Home', icon: HomeIcon, active: page === 'Home' || page === 'Overview' },
-    { key: 'Task log', label: 'Tasks', icon: ClipboardList, active: page === 'Task log', badge: pending },
-    { key: 'Timesheets', label: 'Time', icon: Clock, active: page === 'Timesheets' },
-    { key: 'Projects', label: 'Projects', icon: FolderKanban, active: page === 'Projects' },
-  ];
+  const moreBadge = Math.max(0, pending) + Math.max(0, unread);
   return (
     <nav className="z-bottom-nav" aria-label="Mobile quick navigation">
-      {items.map(({ key, label, icon: Icon, active, badge }) => (
-        <button
-          key={key}
-          type="button"
-          className={active ? 'is-active' : undefined}
-          aria-current={active ? 'page' : undefined}
-          onClick={() => go(key)}
-        >
-          <span className="z-bottom-nav-icon">
-            <Icon size={19} />
-            {!!badge && badge > 0 && <b>{badge > 99 ? '99+' : badge}</b>}
-          </span>
-          <span>{label}</span>
-        </button>
-      ))}
+      <button
+        type="button"
+        className={page === 'Overview' ? 'is-active' : undefined}
+        aria-current={page === 'Overview' ? 'page' : undefined}
+        onClick={() => go('Overview')}
+      >
+        <span className="z-bottom-nav-icon">
+          <HomeIcon size={19} />
+        </span>
+        <span>Home</span>
+      </button>
+      <button
+        type="button"
+        className={page === 'Projects' ? 'is-active' : undefined}
+        aria-current={page === 'Projects' ? 'page' : undefined}
+        onClick={() => go('Projects')}
+      >
+        <span className="z-bottom-nav-icon">
+          <FolderKanban size={19} />
+        </span>
+        <span>Projects</span>
+      </button>
+      <button
+        type="button"
+        className="is-primary"
+        disabled={inPreview}
+        aria-label="Log a task"
+        onClick={() => (onLogTask ? onLogTask() : go('Task log'))}
+      >
+        <span className="z-bottom-nav-icon">
+          <Plus size={19} />
+        </span>
+        <span>Log Task</span>
+      </button>
+      <button
+        type="button"
+        className={page === 'Payroll' ? 'is-active' : undefined}
+        aria-current={page === 'Payroll' ? 'page' : undefined}
+        onClick={() => go('Payroll')}
+      >
+        <span className="z-bottom-nav-icon">
+          <Wallet size={19} />
+        </span>
+        <span>Earnings</span>
+      </button>
       <button type="button" onClick={onMenu} aria-label="Open full navigation menu">
         <span className="z-bottom-nav-icon">
           <Menu size={19} />
+          {moreBadge > 0 && <b>{moreBadge > 99 ? '99+' : moreBadge}</b>}
         </span>
         <span>More</span>
       </button>
@@ -190,7 +229,13 @@ export function CompanyNotice({
   );
 }
 
-export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unread: number }) {
+export function Finder({
+  data,
+  go,
+  pages,
+  unread,
+  labelMap,
+}: Nav & { pages: string[]; unread: number; labelMap?: (page: string) => string }) {
   const dialog = useRef<HTMLDialogElement>(null),
     [q, setQ] = useState(''),
     [hits, setHits] = useState<{ term: string; items: Row[] }>({ term: '', items: [] });
@@ -224,7 +269,11 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
     return () => window.removeEventListener('keydown', key);
   }, []);
   const local = [
-    ...pages.map((page) => ({ name: page === 'Home' ? 'Company home' : page, page, id: '' })),
+    ...pages.map((page) => ({
+      name: labelMap ? labelMap(page) : page === 'Home' ? 'Company' : page,
+      page,
+      id: '',
+    })),
     ...data.projects
       .filter((x: Row) => !x.deleted_at)
       .map((x: Row) => ({ name: x.name, page: 'Projects', id: x.id })),
@@ -237,18 +286,23 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
   }
   return (
     <div className="z-finder">
-      <button aria-label="Search workspace" onClick={() => dialog.current?.showModal()}>
+      <button type="button" aria-label="Search workspace" onClick={() => dialog.current?.showModal()}>
         <Search size={16} />
         <span>Search</span>
         <kbd>Ctrl K</kbd>
       </button>
-      <button aria-label={'Notifications ' + unread} onClick={() => go('Notifications')}>
+      <button
+        type="button"
+        aria-label={'Notifications ' + unread}
+        onClick={() => go('Notifications')}
+      >
         <Bell size={17} />
         {unread > 0 && <b>{unread}</b>}
       </button>
       <dialog
         ref={dialog}
         className="zone"
+        aria-label="Search workspace"
         onMouseDown={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
           if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
@@ -258,6 +312,7 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
       >
         <input
           autoFocus
+          aria-label="Search pages, projects, people, posts and task IDs"
           placeholder="Search pages, projects, people, posts and task IDs"
           value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -266,13 +321,15 @@ export function Finder({ data, go, pages, unread }: Nav & { pages: string[]; unr
           }}
         />
         {list.map((x, i) => (
-          <button key={x.name + i} onClick={() => select(x)}>
+          <button type="button" key={x.name + i} onClick={() => select(x)}>
             {x.name}
             <ArrowUpRight size={14} />
           </button>
         ))}
         {!list.length && <p>No matches.</p>}
-        <button onClick={() => dialog.current?.close()}>Close</button>
+        <button type="button" onClick={() => dialog.current?.close()}>
+          Close
+        </button>
       </dialog>
     </div>
   );
@@ -857,7 +914,18 @@ export default function Zone({
   const [result, setResult] = useState<Row | null>(() => zoneCache.get(cacheKey) ?? null),
     [error, setError] = useState(''),
     [notice, setNotice] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [favorites, setFavorites] = useState<string[]>([]);
+  useEffect(() => {
+    const syncFavorites = () => setFavorites(getFavoriteProjects());
+    syncFavorites();
+    window.addEventListener(NAV_PREFS_EVENT, syncFavorites);
+    window.addEventListener('storage', syncFavorites);
+    return () => {
+      window.removeEventListener(NAV_PREFS_EVENT, syncFavorites);
+      window.removeEventListener('storage', syncFavorites);
+    };
+  }, []);
   const refresh = useCallback(() => {
     zoneCache.clear();
     setVersion((n) => n + 1);
@@ -1127,18 +1195,33 @@ export default function Zone({
             </strong>
           )}
         </div>
-        <select
-          aria-label="Switch project"
-          value={p}
-          onChange={(e) => go('Projects', e.target.value)}
-        >
-          <option value="">Switch project</option>
-          {projects.map((q) => (
-            <option key={q.id} value={q.id}>
-              {q.name}
-            </option>
-          ))}
-        </select>
+        <div className="z-line" style={{ gap: 8, flexWrap: 'nowrap' }}>
+          {p && (
+            <button
+              type="button"
+              className="z-fav-btn"
+              aria-pressed={favorites.includes(p)}
+              aria-label={favorites.includes(p) ? 'Remove project from favorites' : 'Favorite project'}
+              title={favorites.includes(p) ? 'Remove from favorites' : 'Add to favorites'}
+              onClick={() => setFavorites(toggleFavoriteProject(p))}
+            >
+              <Star size={15} fill={favorites.includes(p) ? 'currentColor' : 'none'} />
+              <span>{favorites.includes(p) ? 'Favorited' : 'Favorite'}</span>
+            </button>
+          )}
+          <select
+            aria-label="Switch project"
+            value={p}
+            onChange={(e) => go('Projects', e.target.value)}
+          >
+            <option value="">Switch project</option>
+            {projects.map((q) => (
+              <option key={q.id} value={q.id}>
+                {q.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {notice && (
