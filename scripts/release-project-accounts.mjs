@@ -95,7 +95,9 @@ async function activate(tx, config) {
     p.work_url && !platformUrl(p.work_url)
       ? 'unsafe URL blocked for admin review'
       : p.work_enabled && p.work_url
-        ? platformUrl(p.work_url).startsWith('http:') ? 'HTTP project link (unencrypted)' : 'HTTPS project link'
+        ? platformUrl(p.work_url).startsWith('http:')
+          ? 'HTTP project link (unencrypted)'
+          : 'HTTPS project link'
         : 'no enabled project link';
   await tx.batch([
     {
@@ -125,41 +127,50 @@ async function activate(tx, config) {
   );
 }
 
-const extraName = '0031_additional_work_accounts.sql';
-const extraSource = readFileSync(new URL('../drizzle/' + extraName, import.meta.url), 'utf8');
-const extraChecksum = createHash('sha256').update(extraSource).digest('hex');
-const extraStatements = extraSource
-  .split('--> statement-breakpoint')
-  .map((s) => s.replace(/^--[^\n]*$/gm, '').trim())
-  .filter(Boolean);
-
-async function releaseAdditionalAccounts(tx) {
-  const previous = await tx.execute({
-    sql: 'SELECT checksum FROM workhub_migrations WHERE name=?',
-    args: [extraName],
-  });
-  if (previous.rows.length) {
-    check(previous.rows[0].checksum === extraChecksum, 'Migration 0031 checksum mismatch.');
-  } else {
-    await tx.batch([
-      ...extraStatements,
-      {
-        sql: 'INSERT INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
-        args: [extraName, extraChecksum, Date.now()],
-      },
-    ]);
+async function releaseAccountGrants(tx) {
+  const expected = new Map();
+  for (const file of ['0031_additional_work_accounts.sql', '0032_shared_work_accounts.sql']) {
+    const sql = readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8');
+    const hash = createHash('sha256').update(sql).digest('hex');
+    const parts = sql
+      .split('--> statement-breakpoint')
+      .map((s) => s.replace(/^--[^\n]*$/gm, '').trim())
+      .filter(Boolean);
+    const previous = await tx.execute({
+      sql: 'SELECT checksum FROM workhub_migrations WHERE name=?',
+      args: [file],
+    });
+    if (previous.rows.length) {
+      check(previous.rows[0].checksum === hash, 'Checksum mismatch for ' + file);
+    } else {
+      await tx.batch([
+        ...parts,
+        {
+          sql: 'INSERT INTO workhub_migrations(name,checksum,applied_at) VALUES(?,?,?)',
+          args: [file, hash, Date.now()],
+        },
+      ]);
+    }
+    // A later migration can replace a guard. Verify its final definition on every release.
+    for (const part of parts) {
+      const match = /^CREATE (?:TRIGGER|TABLE|VIEW) (\w+)\b/.exec(part);
+      if (match) expected.set(match[1], part);
+    }
   }
-  const schema = await tx.execute(
-    `SELECT name,sql FROM sqlite_master WHERE name IN ('additional_work_accounts',
-      'grant_additional_work_account','clear_additional_work_account',
-      'dedicated_assignment_guard','dedicated_credential_guard')`,
-  );
+  const schema = await tx.execute({
+    sql:
+      'SELECT name,sql FROM sqlite_master WHERE name IN (' +
+      [...expected].map(() => '?').join(',') +
+      ')',
+    args: [...expected.keys()],
+  });
   const normalize = (sql) => sql.trim().replace(/;$/, '').replace(/\s+/g, ' ');
-  const definitions = extraStatements.filter((s) => s.startsWith('CREATE '));
   check(
-    definitions.length === 5 &&
-      definitions.every((s) => schema.rows.some((r) => normalize(r.sql) === normalize(s))),
-    'Incomplete migration 0031.',
+    expected.size === 9 &&
+      [...expected].every(([key, sql]) =>
+        schema.rows.some((r) => r.name === key && normalize(r.sql) === normalize(sql)),
+      ),
+    'Incomplete work account grant migrations.',
   );
 }
 
@@ -191,7 +202,7 @@ export async function releaseProjectAccounts(db, config) {
       'Incomplete migration 0030.',
     );
     if (config) report = await activate(tx, config);
-    await releaseAdditionalAccounts(tx);
+    await releaseAccountGrants(tx);
     check(
       JSON.stringify(before.rows) === JSON.stringify((await tx.execute(counts)).rows),
       'Account or membership totals changed.',
@@ -210,7 +221,7 @@ export async function releaseProjectAccounts(db, config) {
     check(state.rows.length === 1, 'Missing activation audit.');
     report += ' Committed self-service flag=' + state.rows[0].enabled;
   }
-  return 'Migrations 0030 and 0031 verified. ' + report;
+  return 'Migrations 0030, 0031 and 0032 verified. ' + report;
 }
 if (
   process.argv[1] &&

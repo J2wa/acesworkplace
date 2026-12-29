@@ -11,6 +11,7 @@ const selected = { ...project, account_id: uid, revision: z.number().int().nonne
 const request = z.discriminatedUnion('action', [
   z.object({ ...project, action: z.literal('list') }).strict(),
   z.object({ ...project, action: z.literal('configure'), enabled: z.boolean() }).strict(),
+  z.object({ ...selected, action: z.literal('remove_member'), user_id: uid }).strict(),
   z
     .object({
       ...selected,
@@ -22,6 +23,7 @@ const request = z.discriminatedUnion('action', [
       ...selected,
       action: z.literal('assign'),
       user_id: uid,
+      share: z.literal(true).optional(),
       add_member: z.literal(true).optional(),
       tracking_only: z.literal(true).optional(),
     })
@@ -52,9 +54,11 @@ export async function projectAccounts(u: Actor, input: unknown) {
           LEFT JOIN project_assignments pa ON pa.project_id=a.project_id AND pa.user_id=m.user_id
           WHERE a.project_id=? AND (pa.user_id IS NULL OR EXISTS(
             SELECT 1 FROM account_assignments x JOIN accounts y ON x.account_id=y.id
-            WHERE y.project_id=a.project_id AND ((x.account_id=a.id AND x.user_id<>m.user_id)
+            WHERE y.project_id=a.project_id AND ((x.account_id=a.id AND x.user_id<>m.user_id
+              AND NOT EXISTS(SELECT 1 FROM approved_shared_accounts WHERE account_id=a.id))
               OR (x.user_id=m.user_id AND x.account_id<>a.id AND NOT EXISTS(
-                SELECT 1 FROM additional_work_accounts g
+                SELECT 1 FROM (SELECT account_id,user_id FROM additional_work_accounts
+                  UNION ALL SELECT account_id,user_id FROM shared_work_accounts) g
                 WHERE g.user_id=m.user_id AND g.account_id IN (a.id,x.account_id)
               ))))) LIMIT 1`,
           p,
@@ -100,6 +104,19 @@ export async function projectAccounts(u: Actor, input: unknown) {
         u.id,
         p,
       );
+      const assignees = new Map<string, { id: string; name: string }[]>();
+      if (admin) {
+        for (const m of await rows(
+          `SELECT x.account_id,u.id,u.name FROM account_assignments x JOIN users u ON u.id=x.user_id
+          JOIN accounts a ON x.account_id=a.id WHERE a.project_id=? ORDER BY u.name`,
+          p,
+        )) {
+          const key = String(m.account_id);
+          const people = assignees.get(key) || [];
+          people.push({ id: String(m.id), name: String(m.name) });
+          assignees.set(key, people);
+        }
+      }
       const items = accounts.map((a) => {
         const status = !a.active
           ? 'Disabled'
@@ -112,8 +129,14 @@ export async function projectAccounts(u: Actor, input: unknown) {
                 : 'Available';
         const label = { id: a.id, name: a.name, revision: a.revision, status };
         return admin
-          ? { ...a, mine: false, status }
-          : { ...label, mine: !!a.mine, status: a.owners && !a.mine ? 'Claimed' : status };
+          ? { ...a, assignees: assignees.get(String(a.id)) || [], mine: false, status }
+          : {
+              ...label,
+              mine: !!a.mine,
+              shared: !!a.mine && Number(a.owners) > 1,
+              status:
+                a.owners && !a.mine ? 'Claimed' : a.mine && a.locked ? 'Rotation required' : status,
+            };
       });
       if (!admin) {
         const owns = await first(
@@ -163,7 +186,7 @@ export async function projectAccounts(u: Actor, input: unknown) {
       `SELECT a.active,coalesce(s.revision,0) revision,s.reserved,s.rotation_required,
       EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=a.id) configured,
       NOT EXISTS(SELECT 1 FROM dedicated_accounts d WHERE d.id=a.id) tracking_only,
-      EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id) owned
+      (SELECT count(*) FROM account_assignments WHERE account_id=a.id) owned
       FROM accounts a LEFT JOIN work_account_controls s ON s.account_id=a.id
       WHERE a.project_id=? AND a.id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id)`,
       p,
@@ -179,10 +202,30 @@ export async function projectAccounts(u: Actor, input: unknown) {
         guard(!admin && settings.enabled && !a.reserved, 'Claiming is unavailable.', 403);
       // Only credential-free, non-dedicated tracking accounts support the same
       // manual assignment as the account editor. Never relax employee claims.
+      const share = b.action === 'assign' && b.share;
+      if (share) {
+        guard(await superAdmin(u, tx), 'Only the Super Admin can share an account.');
+        guard(!a.reserved && !!a.owned, 'Choose an assigned account to share.', 409);
+        guard(
+          !(await first(
+            'SELECT 1 FROM account_assignments WHERE account_id=? AND user_id=?',
+            key,
+            b.user_id,
+          )),
+          'This member already has access.',
+          409,
+        );
+        if (a.configured && Number(a.owned) > 1)
+          guard(
+            await first('SELECT 1 FROM approved_shared_accounts WHERE account_id=?', key),
+            'Resolve existing conflicting assignments before sharing.',
+            409,
+          );
+      }
       const tracking = b.action === 'assign' && b.tracking_only;
       guard(
         a.active &&
-          !a.owned &&
+          (share || !a.owned) &&
           !a.rotation_required &&
           (tracking ? a.tracking_only && !a.configured && !a.reserved : a.configured),
         'Account unavailable. Check ownership, credentials and rotation.',
@@ -236,17 +279,37 @@ export async function projectAccounts(u: Actor, input: unknown) {
         )
       )
         action = b.action === 'assign' ? 'reassigned' : 'reclaimed';
-      await tx.execute(
-        additional
-          ? stmt(
-              'INSERT INTO additional_work_accounts(account_id,user_id,granted_by) VALUES(?,?,?)',
-              key,
-              employee,
-              u.id,
-            )
-          : stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', key, employee),
+      if (share) {
+        action = 'shared';
+        await tx.execute(
+          stmt(
+            'INSERT INTO shared_work_accounts(account_id,user_id,granted_by) VALUES(?,?,?)',
+            key,
+            employee,
+            u.id,
+          ),
+        );
+      } else
+        await tx.execute(
+          additional
+            ? stmt(
+                'INSERT INTO additional_work_accounts(account_id,user_id,granted_by) VALUES(?,?,?)',
+                key,
+                employee,
+                u.id,
+              )
+            : stmt('INSERT INTO account_assignments(account_id,user_id) VALUES(?,?)', key, employee),
+        );
+    } else if (b.action === 'remove_member') {
+      guard(await superAdmin(u, tx), 'Only the Super Admin can remove a shared member.');
+      guard(Number(a.owned) > 1, 'Use Release for the last member.', 409);
+      employee = b.user_id;
+      const result = await tx.execute(
+        stmt('DELETE FROM account_assignments WHERE account_id=? AND user_id=?', key, employee),
       );
+      guard(result.rowsAffected === 1, 'This member no longer has access.', 409);
     } else if (b.action === 'release') {
+      guard(Number(a.owned) <= 1 || !a.configured, 'Remove one shared member at a time.', 409);
       guard(a.owned, 'Account has no owner.', 409);
       await tx.execute(stmt('DELETE FROM account_assignments WHERE account_id=?', key));
     } else if (b.action === 'enable' || b.action === 'disable') {
