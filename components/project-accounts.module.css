@@ -180,3 +180,70 @@ button.workAction.workAction {
     overflow-wrap: anywhere;
   }
 }
+.pickerAnchor {
+  scroll-margin-top: 96px;
+}
+.assignBox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 16px;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--green-soft);
+  color: var(--text);
+}
+.assignBox .bar,
+.assignBox h3,
+.assignBox small,
+.assignBox p {
+  margin: 0;
+}
+.assignBox h3 {
+  font-size: 17px;
+}
+.assignBox p {
+  font-size: 14px;
+}
+.assignFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.assignFields label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.assignFields input,
+.assignFields select {
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  min-height: 46px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  background: var(--input);
+  color: var(--text);
+  border-radius: 10px;
+  text-overflow: ellipsis;
+}
+.assignBox > button {
+  min-height: 46px;
+  justify-self: start;
+  white-space: normal;
+}
+@media (max-width: 600px) {
+  .assignBox > button {
+    width: 100%;
+  }
+  .actions button {
+    min-height: 44px;
+  }
+}

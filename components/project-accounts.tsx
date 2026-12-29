@@ -15,6 +15,7 @@ type Account = {
   owners?: number;
   active?: number;
   configured?: number;
+  tracking_only?: number;
   locked?: number;
   reserved?: number;
   assigned_at?: number;
@@ -27,7 +28,7 @@ type Data = {
   unsafe?: boolean;
   http?: boolean;
   canAssignAdditional?: boolean;
-  members?: { id: string; name: string; account_count: number }[];
+  members?: { id: string; name: string; email: string; account_count: number }[];
   history?: Activity[];
 };
 type Props = {
@@ -77,7 +78,13 @@ export function ProjectWorkAction(props: WorkActionProps) {
         onClick={() => setOpen(true)}
       >
         <Icon size={16} aria-hidden="true" />
-        <span>{claim ? 'Claim Account & Start Working' : props.action === 'start' ? 'Start Working' : 'Work Account'}</span>
+        <span>
+          {claim
+            ? 'Claim Account & Start Working'
+            : props.action === 'start'
+              ? 'Start Working'
+              : 'Work Account'}
+        </span>
       </button>
       {open &&
         !props.preview &&
@@ -116,6 +123,227 @@ function WorkDialog({ projectId, name, reload, close }: WorkActionProps & { clos
   );
 }
 
+type Person = {
+  id: string;
+  name: string;
+  email: string;
+  account_count?: number;
+  status?: string;
+  reason?: string;
+};
+type Roster = { project: { eligible: boolean; reason: string }; candidates: Person[] };
+function accountBlock(a: Account, additional = false) {
+  if (a.owners) return 'Assigned to ' + (a.owner || 'a member');
+  if (!a.active) return 'Disabled';
+  if (a.locked) return 'Password rotation required';
+  if (!a.configured && (!a.tracking_only || additional)) return 'Credentials required';
+  return '';
+}
+function AssignmentPicker({
+  projectId,
+  data,
+  busy,
+  accountId,
+  onAccount,
+  assign,
+  onSaved,
+}: {
+  projectId: string;
+  data: Data;
+  busy: boolean;
+  accountId: string;
+  onAccount: (id: string) => void;
+  assign: (a: Account, person: Person, add: boolean) => void;
+  onSaved: () => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [personId, setPersonId] = useState('');
+  const [roster, setRoster] = useState<Roster>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  async function loadRoster() {
+    if (loading || roster) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch(
+        '/api/projects/direct-assignment?project_id=' + encodeURIComponent(projectId),
+        { cache: 'no-store' },
+      );
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || 'Unable to check other employees.');
+      setRoster(result);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  const query = search.trim().toLowerCase();
+  const current: Person[] = data.members || [];
+  const matches = (m: Person) => (m.name + ' ' + m.email).toLowerCase().includes(query);
+  const members = current.filter(matches);
+  const others = roster?.candidates.filter((m) => m.status !== 'already_assigned' && matches(m)) || [];
+  const person = [...members, ...others].find((m) => m.id === personId);
+  const add = !!person?.status;
+  const reason = add
+    ? !roster?.project.eligible
+      ? roster?.project.reason
+      : person?.status !== 'eligible'
+        ? person?.reason
+        : ''
+    : '';
+  const account = data.items.find((a) => a.id === accountId);
+  const extra = !!person?.account_count;
+  const available = data.items.filter((a) => !accountBlock(a, extra));
+  const problem = account ? accountBlock(account, extra) : '';
+  const empty = !data.items.length;
+  const needsLogin =
+    account &&
+    !account.owners &&
+    !!account.active &&
+    (account.locked || (!account.configured && (!account.tracking_only || extra)));
+  return (
+    <section className={styles.assignBox} aria-label="Assign work account">
+      <div className={styles.bar}>
+        <h3>Assign work account</h3>
+        <small>
+          {available.length} ready · {data.items.length} total
+        </small>
+      </div>
+      <div className={styles.assignFields}>
+        <label>
+          Find employee
+          <input
+            type="search"
+            placeholder="Name or email"
+            value={search}
+            disabled={busy}
+            onFocus={() => void loadRoster()}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPersonId('');
+              void loadRoster();
+            }}
+          />
+        </label>
+        <label>
+          Member
+          <select
+            value={personId}
+            disabled={busy}
+            onFocus={() => void loadRoster()}
+            onChange={(e) => setPersonId(e.target.value)}
+          >
+            <option value="">Select member</option>
+            {members.length > 0 && (
+              <optgroup label="Project members">
+                {members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} · {m.email}
+                    {m.account_count ? ' · ' + m.account_count + ' assigned' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {others.length > 0 && (
+              <optgroup label="Other Workzone employees">
+                {others.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} · {m.email}
+                    {m.status === 'eligible' ? ' · Add to project' : ' · Check eligibility'}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </label>
+        <label>
+          Work account
+          <select disabled={busy || empty} value={accountId} onChange={(e) => onAccount(e.target.value)}>
+            <option value="">{empty ? 'No accounts yet' : 'Select account'}</option>
+            {data.items.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} ·{' '}
+                {accountBlock(a, extra) ||
+                  (!a.configured ? 'Tracking only' : a.reserved ? 'Reserved' : 'Available')}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {loading && <p role="status">Checking project eligibility…</p>}
+      {error && (
+        <p role="alert">
+          {error}{' '}
+          <button className="button" type="button" onClick={() => void loadRoster()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {!current.length && !roster && !loading && (
+        <p>Search by name to find an employee who hasn’t joined this project.</p>
+      )}
+      {roster && !members.length && !others.length && (
+        <p>
+          {roster.candidates.some((m) => matches(m) && m.status === 'already_assigned')
+            ? 'This employee already has an account or is inactive. Only the Super Admin can assign additional logins.'
+            : 'No matching employees. Check the spelling or invite a new member.'}
+        </p>
+      )}
+      {reason ? (
+        <p role="alert">{reason}</p>
+      ) : (
+        add && (
+          <p>
+            {person?.name} will also join this project as a Contributor. Other projects stay assigned.
+          </p>
+        )
+      )}
+      {empty ? (
+        <p>Add an account to this project first.</p>
+      ) : !account && !available.length ? (
+        <p>No accounts are ready. Select an account to see what it needs, or add another one.</p>
+      ) : null}
+      {account && problem && (
+        <p role="status">
+          {problem}.{' '}
+          {account.owners
+            ? 'Choose another account.'
+            : !account.active
+              ? 'Enable this account below.'
+              : 'Save the login below before assigning.'}
+        </p>
+      )}
+      {needsLogin && (
+        <AccountCredentials key={account.id} accountId={account.id} isAdmin expanded onSaved={onSaved} />
+      )}
+      {account && !problem && !account.configured && (
+        <p>This is a tracking account. The employee can log work without an external login.</p>
+      )}
+      {account && !problem && !!account.reserved && (
+        <p>Assigning this account removes its reservation.</p>
+      )}
+      <button
+        type="button"
+        className="button primary"
+        disabled={busy || !person || !account || !!problem || !!reason}
+        onClick={() => {
+          if (person && account) assign(account, person, add);
+        }}
+      >
+        {busy
+          ? 'Saving…'
+          : add
+            ? 'Add to project & assign'
+            : extra
+              ? 'Assign additional account'
+              : 'Assign account'}
+      </button>
+    </section>
+  );
+}
+
 function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { inDialog?: boolean }) {
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(''),
@@ -123,7 +351,8 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
   const [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(''),
     [version, setVersion] = useState(0);
-  const [targets, setTargets] = useState<Record<string, string>>({});
+  const [accountId, setAccountId] = useState('');
+  const picker = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     request(projectId, 'list', {}, controller.signal)
@@ -139,9 +368,8 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
     setData(undefined);
     setVersion((v) => v + 1);
     setSelected('');
-    setTargets({});
   }
-  async function change(action: string, a?: Account, extra: object = {}) {
+  async function change(action: string, a?: Account, extra: object = {}, success?: string) {
     if (
       action === 'claim' &&
       !window.confirm(
@@ -170,8 +398,9 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
         ...(a ? { account_id: a.id, revision: a.revision } : {}),
         ...extra,
       });
-      setNotice(action === 'claim' ? 'Account claimed.' : 'Account settings saved.');
-      await reload();
+      setNotice(success || (action === 'claim' ? 'Account claimed.' : 'Account settings saved.'));
+      if (action === 'assign') setAccountId('');
+      await reload().catch(() => setError('Saved. Refresh the page to update your workspace.'));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -197,7 +426,12 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
             </label>
           )}
           {admin && editAccount && (
-            <button type="button" className="button primary" disabled={busy} onClick={() => editAccount()}>
+            <button
+              type="button"
+              className="button primary"
+              disabled={busy}
+              onClick={() => editAccount()}
+            >
               Add account
             </button>
           )}
@@ -291,18 +525,39 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
         ))}
       {admin && data && (
         <>
+          <div ref={picker} className={styles.pickerAnchor}>
+            <AssignmentPicker
+              projectId={projectId}
+              data={data}
+              busy={busy}
+              accountId={accountId}
+              onAccount={setAccountId}
+              assign={(a, m, add) =>
+                void change(
+                  'assign',
+                  a,
+                  {
+                    user_id: m.id,
+                    ...(add ? { add_member: true } : {}),
+                    ...(!a.configured ? { tracking_only: true } : {}),
+                  },
+                  a.name + ' assigned to ' + m.name + '.',
+                )
+              }
+              onSaved={() => {
+                setNotice('Credentials saved. Select the member and assign the account.');
+                refresh();
+                void reload();
+              }}
+            />
+          </div>
           <p>
-            Employees can claim one account per project.{' '}
             {data.canAssignAdditional
-              ? 'As Super Admin, you can assign more accounts to the same member.'
-              : 'Only a Super Admin can assign additional accounts.'}{' '}
-            Each login has one owner. Release it and rotate its password before reassigning it.
+              ? 'You can assign additional logins as Super Admin.'
+              : 'Only the Super Admin can assign additional logins.'}{' '}
+            Release and rotate a login before giving it to someone else.
           </p>
-          {!data.items.length && (
-            <p>{editAccount ? 'Add the first account for this project.' : 'Add a work account in Project management.'}</p>
-          )}
           {data.items.map((a) => {
-            const target = data.members?.find((m) => m.id === targets[a.id]);
             const button = (action: string, label: string) => (
               <button
                 type="button"
@@ -317,7 +572,11 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
               <div className={styles.row} key={a.id}>
                 <div className={styles.bar}>
                   <strong>{a.name}</strong>
-                  <span>{a.status}</span>
+                  <span>
+                    {a.tracking_only && !a.configured && !a.owners && a.active
+                      ? 'Tracking only'
+                      : a.status}
+                  </span>
                 </div>
                 {a.owner && (
                   <p>
@@ -333,44 +592,36 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                 )}
                 <div className={styles.actions}>
                   {editAccount && (
-                    <button type="button" className="button" disabled={busy} onClick={() => editAccount(a.id)}>
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy}
+                      onClick={() => editAccount(a.id)}
+                    >
                       Edit account
                     </button>
                   )}
                   {a.active ? button('disable', 'Disable') : button('enable', 'Enable')}
                   {a.owners
                     ? button('release', 'Release')
-                    : !!a.active &&
-                      !a.locked && (
+                    : !!a.active && (
                         <>
-                          {a.reserved
-                            ? button('unreserve', 'Make available')
-                            : button('reserve', 'Reserve')}
-                          {!!a.configured && (
-                            <>
-                              <select
-                                aria-label={'Assign ' + a.name}
-                                value={targets[a.id] || ''}
-                                onChange={(e) => setTargets({ ...targets, [a.id]: e.target.value })}
-                              >
-                                <option value="">Select member</option>
-                                {data.members?.map((m) => (
-                                  <option key={m.id} value={m.id}>
-                                    {m.name}
-                                    {m.account_count > 0 && ` · ${m.account_count} assigned`}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                className="button primary"
-                                disabled={busy || !targets[a.id]}
-                                onClick={() => void change('assign', a, { user_id: targets[a.id] })}
-                              >
-                                {target?.account_count ? 'Assign additional account' : 'Assign'}
-                              </button>
-                            </>
-                          )}
+                          {!a.locked &&
+                            (a.reserved
+                              ? button('unreserve', 'Make available')
+                              : button('reserve', 'Reserve'))}
+                          <button
+                            type="button"
+                            className="button primary"
+                            disabled={busy}
+                            onClick={() => {
+                              setAccountId(a.id);
+                              picker.current?.scrollIntoView({ block: 'center' });
+                              picker.current?.querySelector('input')?.focus({ preventScroll: true });
+                            }}
+                          >
+                            {accountBlock(a) ? 'Set up & assign' : 'Assign'}
+                          </button>
                         </>
                       )}
                 </div>
@@ -428,7 +679,8 @@ export default function ProjectAccounts(props: Props) {
         onClick={() => setOpen(!open)}
       >
         <KeyRound size={17} />
-        Work Account<span>{open ? '−' : '+'}</span>
+        {props.admin ? 'Assign work account' : 'Work Account'}
+        <span>{open ? '−' : '+'}</span>
       </button>
       {open && <Panel key={props.projectId} {...props} />}
     </section>

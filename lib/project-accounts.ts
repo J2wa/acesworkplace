@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { assignWithinTransaction, ensureDirectAssignmentSchema } from './direct-assignment';
+import { ensureUnifiedSchema } from './unified-schema';
+import { ensureContracts } from './contracts';
 import { audit, stmt } from './auth';
 import { context, guard, superAdmin, transaction, uid, type Actor } from './wz-access';
 import { platformUrl } from './platform-url';
@@ -14,12 +17,24 @@ const request = z.discriminatedUnion('action', [
       action: z.enum(['claim', 'release', 'reserve', 'unreserve', 'disable', 'enable']),
     })
     .strict(),
-  z.object({ ...selected, action: z.literal('assign'), user_id: uid }).strict(),
+  z
+    .object({
+      ...selected,
+      action: z.literal('assign'),
+      user_id: uid,
+      add_member: z.literal(true).optional(),
+      tracking_only: z.literal(true).optional(),
+    })
+    .strict(),
 ]);
 
 // A project is the lifetime boundary. Task claims and their expiry never touch these rows.
 export async function projectAccounts(u: Actor, input: unknown) {
   const b = request.parse(input);
+  if (b.action === 'assign' && b.add_member) {
+    guard(u.role === 'ADMIN');
+    await Promise.all([ensureContracts(), ensureUnifiedSchema(), ensureDirectAssignmentSchema()]);
+  }
   return transaction(b.action !== 'list', async (tx) => {
     const { admin, first, rows, p } = await context(tx, u, b.project_id);
     guard(admin || b.action === 'claim' || b.action === 'list');
@@ -72,6 +87,7 @@ export async function projectAccounts(u: Actor, input: unknown) {
           ${
             admin
               ? `,group_concat(u.name,', ') owner,
+          NOT EXISTS(SELECT 1 FROM dedicated_accounts d WHERE d.id=a.id) tracking_only,
           (SELECT created_at FROM audit_log WHERE entity='account_assignment' AND entity_id=a.id
             AND action='assigned' ORDER BY rowid DESC LIMIT 1) assigned_at`
               : ''
@@ -114,13 +130,14 @@ export async function projectAccounts(u: Actor, input: unknown) {
       }
       const canAssignAdditional = await superAdmin(u, tx);
       const members = await rows(
-        `SELECT u.id,u.name,count(a.id) account_count
+        `SELECT u.id,u.name,u.email,count(a.id) account_count
         FROM project_assignments m JOIN users u ON u.id=m.user_id
         LEFT JOIN account_assignments x ON x.user_id=u.id
         LEFT JOIN accounts a ON a.id=x.account_id AND a.project_id=m.project_id
         WHERE m.project_id=? AND u.active=1 AND u.role='EMPLOYEE'
           AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
-        GROUP BY u.id,u.name HAVING ? OR count(a.id)=0 ORDER BY u.name`,
+        AND NOT EXISTS(SELECT 1 FROM p5_exit e WHERE e.employee=u.id)
+        GROUP BY u.id,u.name,u.email HAVING ? OR count(a.id)=0 ORDER BY u.name`,
         p,
         +canAssignAdditional,
       );
@@ -145,6 +162,7 @@ export async function projectAccounts(u: Actor, input: unknown) {
     const a = await first(
       `SELECT a.active,coalesce(s.revision,0) revision,s.reserved,s.rotation_required,
       EXISTS(SELECT 1 FROM work_account_credentials WHERE account_id=a.id) configured,
+      NOT EXISTS(SELECT 1 FROM dedicated_accounts d WHERE d.id=a.id) tracking_only,
       EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id) owned
       FROM accounts a LEFT JOIN work_account_controls s ON s.account_id=a.id
       WHERE a.project_id=? AND a.id=? AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id)`,
@@ -159,16 +177,41 @@ export async function projectAccounts(u: Actor, input: unknown) {
     if (b.action === 'claim' || b.action === 'assign') {
       if (b.action === 'claim')
         guard(!admin && settings.enabled && !a.reserved, 'Claiming is unavailable.', 403);
+      // Only credential-free, non-dedicated tracking accounts support the same
+      // manual assignment as the account editor. Never relax employee claims.
+      const tracking = b.action === 'assign' && b.tracking_only;
       guard(
-        a.active && !a.owned && !a.rotation_required && a.configured,
+        a.active &&
+          !a.owned &&
+          !a.rotation_required &&
+          (tracking ? a.tracking_only && !a.configured && !a.reserved : a.configured),
         'Account unavailable. Check ownership, credentials and rotation.',
         409,
       );
       employee = b.action === 'assign' ? b.user_id : u.id;
+      if (b.action === 'assign' && b.add_member) {
+        // Roll back membership and its audit record if the account cannot be assigned.
+        const result = await assignWithinTransaction(tx, u, {
+          projectId: p,
+          employeeIds: [employee],
+          projectRole: 'Contributor',
+          requestMissingContracts: false,
+        });
+        const row = result.results[0];
+        guard(
+          row.outcome === 'assigned',
+          row.outcome === 'skipped_duplicate'
+            ? 'Membership changed. Refresh and select the member again.'
+            : row.reason,
+          409,
+        );
+      }
       guard(
         await first(
           `SELECT 1 FROM project_assignments m JOIN users u ON u.id=m.user_id
-        WHERE m.project_id=? AND m.user_id=? AND u.active=1 AND u.role='EMPLOYEE'`,
+        WHERE m.project_id=? AND m.user_id=? AND u.active=1 AND u.role='EMPLOYEE'
+          AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=u.id)
+          AND NOT EXISTS(SELECT 1 FROM p5_exit e WHERE e.employee=u.id)`,
           p,
           employee,
         ),
@@ -182,6 +225,7 @@ export async function projectAccounts(u: Actor, input: unknown) {
       if (additional) {
         guard(b.action === 'assign', 'You already have a project account.', 409);
         guard(await superAdmin(u, tx), 'Only a Super Admin can assign an additional account.');
+        guard(!tracking, 'Save login credentials before assigning an additional account.', 409);
       }
       if (a.reserved)
         await tx.execute(stmt('UPDATE work_account_controls SET reserved=0 WHERE account_id=?', key));

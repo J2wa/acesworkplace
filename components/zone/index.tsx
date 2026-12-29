@@ -1407,6 +1407,7 @@ export default function Zone({
                   </div>
                 </div>
                 <div className="z-proj-header-actions">
+                  {manageAccounts && view !== 'accounts' && <a className="button row-action" href={path(p,'accounts')}>Assign work account</a>}
                   {manageAccounts && !current.is_leads_linked && <ProjectInvites key={p} projectId={p} name={current.name}/>}
                   {quick}
                   {(!!current.work_enabled || !!current.assistant_enabled) && (

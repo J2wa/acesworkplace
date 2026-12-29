@@ -415,6 +415,55 @@ try {
   assert.equal((await card('manual')).work_action, 'start');
   await credentials('manual', '01', 'read', 403);
   await credentials('manual', '02', 'read');
+  // One admin action can grant project membership and a first work account.
+  await sql("INSERT INTO projects(id,name,status) VALUES('music','Music','active')");
+  await sql("INSERT INTO accounts(id,project_id,name) VALUES('song','music','Song'),('track','music','Track')");
+  await db.execute(newAccountCredentialStatement('song', { username: 'private-song', password: initial }));
+  const music = () => call('admin', { action: 'list', project_id: 'music' });
+  const song = (await music()).items.find(a => a.id === 'song');
+  const give = { action: 'assign', project_id: 'music', account_id: 'song', user_id: 'outsider', revision: song.revision };
+  const join = { ...give, add_member: true };
+  const noNewMember = async () => {
+    assert.deepEqual(await sql("SELECT * FROM project_assignments WHERE project_id='music'"), []);
+    assert.deepEqual(await sql("SELECT * FROM wz_roles WHERE project_id='music'"), []);
+    assert.deepEqual(await sql("SELECT * FROM account_assignments WHERE account_id='song'"), []);
+  };
+  await call('outsider', join, 403);
+  await call('admin', give, 403);
+  await call('admin', { ...join, tracking_only: true }, 409);
+  await call('admin', { ...join, user_id: 'off' }, 409);
+  await sql("INSERT INTO user_onboarding(user_id,require_password_change) VALUES('outsider',1)");
+  await call('admin', join, 409);
+  await noNewMember();
+  await sql("DELETE FROM user_onboarding WHERE user_id='outsider'");
+  await sql("CREATE TRIGGER fail_grant BEFORE INSERT ON account_assignments WHEN NEW.account_id='song' BEGIN SELECT RAISE(ABORT,'dedicated_taken'); END");
+  await call('admin', join, 409);
+  await noNewMember();
+  await sql('DROP TRIGGER fail_grant');
+  const unchanged = await snapshot();
+  await call('admin', join);
+  await call('admin', join, 409);
+  assert.deepEqual(await snapshot(), unchanged);
+  assert.deepEqual((await sql("SELECT project_id FROM project_assignments WHERE user_id='outsider' ORDER BY project_id")).map(r => r.project_id), ['music','q']);
+  assert.deepEqual((await sql("SELECT account_id FROM account_assignments WHERE user_id='outsider' ORDER BY account_id")).map(r => r.account_id), ['other','song']);
+  assert.equal((await credentials('outsider', 'other', 'reveal')).password, initial);
+  assert.equal((await credentials('outsider', 'song', 'reveal')).password, initial);
+
+  // Tracking-only assignment is explicit, admin-only, and cannot bypass dedicated account rules.
+  const track = (await music()).items.find(a => a.id === 'track');
+  assert.equal(track.tracking_only, 1);
+  const log = { ...give, account_id: 'track', revision: track.revision };
+  await call('owner', { ...log, tracking_only: true }, 409);
+  await sql("INSERT INTO project_assignments VALUES('music','manual')");
+  assert.equal((await music()).members.find(m => m.id === 'manual').email, 'manual@example.test');
+  const manual = { ...log, user_id: 'manual' };
+  await call('admin', manual, 409);
+  await call('manual', { ...manual, tracking_only: true }, 403);
+  await call('admin', { ...manual, tracking_only: true });
+  assert.equal((await music()).items.find(a => a.id === 'track').owners, 1);
+  await sql("INSERT INTO accounts(id,project_id,name) VALUES('managed','p','Managed')");
+  assert.equal((await list()).items.find(a => a.id === 'managed').tracking_only, 0);
+  await call('owner', { ...(await extra('managed', 'manual')), tracking_only: true }, 409);
   assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
   console.log(
     'PASS',
