@@ -883,12 +883,36 @@ export async function applyDirectAssignments(
 ) {
   requireAdmin(actor);
   const input = applySchema.parse(rawInput);
-  const employeeIds = [...new Set(input.employeeIds)];
 
   await Promise.all([ensureContracts(), ensureUnifiedSchema(), ensureDirectAssignmentSchema()]);
 
   const tx = await getClient().transaction('write');
   try {
+    const result = await assignWithinTransaction(tx, actor, input);
+    await tx.commit();
+    return result;
+  } catch (error) {
+    if (!tx.closed) await tx.rollback();
+    throw error;
+  } finally {
+    tx.close();
+  }
+}
+
+export async function checkInviteProject(db: DbExecutor, projectId: string) {
+  const project = await evaluateProjectEligibility(db, projectId, await detectOptionalTables(db));
+  if (!project.eligible) fail(project.reason, 409);
+  return project;
+}
+
+// The caller commits membership and invitation redemption as one transaction.
+export async function assignWithinTransaction(
+    tx: Transaction,
+    actor: { id: string; role: string },
+    input: z.infer<typeof applySchema>,
+) {
+    requireAdmin(actor);
+    const employeeIds = [...new Set(input.employeeIds)];
     const tables = await detectOptionalTables(tx);
     const project = await evaluateProjectEligibility(tx, input.projectId, tables);
     if (!project.eligible) {
@@ -1039,8 +1063,6 @@ export async function applyDirectAssignments(
       }),
     );
 
-    await tx.commit();
-
     const blockedTotal =
       summary.blockedContracts +
       summary.blockedOnboarding +
@@ -1062,12 +1084,6 @@ export async function applyDirectAssignments(
       results,
       message: `Direct assignment saved: ${parts.join(' · ')}.`,
     };
-  } catch (error) {
-    if (!tx.closed) await tx.rollback();
-    throw error;
-  } finally {
-    tx.close();
-  }
 }
 
 export async function removeDirectAssignment(

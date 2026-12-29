@@ -1,4 +1,5 @@
 'use client';
+import ProjectInvites from '@/components/project-invites';
 import ProjectAccounts from '@/components/project-accounts';
 import {platformUrl} from '@/lib/platform-url';
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
@@ -1406,6 +1407,7 @@ export default function Zone({
                   </div>
                 </div>
                 <div className="z-proj-header-actions">
+                  {manageAccounts && !current.is_leads_linked && <ProjectInvites key={p} projectId={p} name={current.name}/>}
                   {quick}
                   {(!!current.work_enabled || !!current.assistant_enabled) && (
                     <div className="z-quick-secondary">
