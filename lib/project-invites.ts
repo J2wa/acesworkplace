@@ -279,6 +279,37 @@ async function available(
   if (!claim && invite.full) fail(exhausted, 409);
   return !!claim;
 }
+// Only a validated, email-bound link can identify a signed-out recipient.
+// The caller never chooses a lookup email and receives no account fields.
+async function recipientStep(db: Transaction | ReturnType<typeof getClient>, email: string) {
+  const normalized = email.trim().toLowerCase();
+  if (reserved(normalized) || normalized === config('ADMIN_EMAIL').trim().toLowerCase())
+    return 'unavailable';
+  const record = (
+    await db.execute(
+      stmt(
+        `WITH matches AS (
+      SELECT u.id,u.role,u.active,u.password_hash IS NOT NULL AS has_password
+      FROM users u WHERE lower(trim(u.email))=?
+    )
+    SELECT (SELECT count(*) FROM matches) AS total,
+      EXISTS(SELECT 1 FROM matches m WHERE m.role='EMPLOYEE' AND m.active=1
+        AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=m.id)
+        AND NOT EXISTS(SELECT 1 FROM p5_exit e WHERE e.employee=m.id)) AS enabled,
+      EXISTS(SELECT 1 FROM matches WHERE has_password=1) AS can_login,
+      EXISTS(SELECT 1 FROM wz_recruitment_onboardings WHERE lower(trim(applicant_email))=?
+        AND status NOT IN ('active_assigned','expired','failed','withdrawn','cancelled')) AS onboarding`,
+        normalized,
+        normalized,
+      ),
+    )
+  ).rows[0];
+  if (Number(record.total) === 0) return record.onboarding ? 'onboarding' : 'register';
+  if (Number(record.total) !== 1 || !record.enabled) return 'unavailable';
+  if (record.can_login) return 'signin';
+  return record.onboarding ? 'onboarding' : 'unavailable';
+}
+
 export async function guestInvite(req: Request, raw: unknown) {
   const b = z
     .discriminatedUnion('action', [
@@ -299,7 +330,9 @@ export async function guestInvite(req: Request, raw: unknown) {
   if (b.action === 'inspect') {
     // A full invitation may have a place reserved for the recipient finishing onboarding.
     if (viewer) await available(getClient(), invite, viewer.id);
+    if (!viewer && invite.email) await ensureUnifiedSchema();
     return {
+      next: !viewer && invite.email ? await recipientStep(getClient(), invite.email) : null,
       name: invite.name,
       personal: !!invite.email,
       expires: invite.expires,
@@ -357,21 +390,8 @@ export async function guestInvite(req: Request, raw: unknown) {
   await write(async (tx) => {
     const current = await lookup(tx, b.token);
     await available(tx, current);
-    if (
-      reserved(b.email) ||
-      b.email === config('ADMIN_EMAIL').trim().toLowerCase() ||
-      (
-        await tx.execute(
-          stmt(
-            `SELECT 1 FROM users WHERE lower(trim(email))=?
-       UNION ALL SELECT 1 FROM wz_recruitment_onboardings WHERE lower(trim(applicant_email))=?
-       AND status NOT IN ('active_assigned','expired','failed','withdrawn','cancelled') LIMIT 1`,
-            b.email,
-            b.email,
-          ),
-        )
-      ).rows.length
-    )
+    // Repeat the check under the write lock in case the account was created after inspection.
+    if ((await recipientStep(tx, b.email)) !== 'register')
       fail('Use your existing sign-in or finish your current onboarding invitation.', 409);
     await tx.execute(
       stmt(

@@ -16,6 +16,7 @@ type Invite = {
   created: number;
 };
 type Details = {
+  next: 'signin' | 'register' | 'onboarding' | 'unavailable' | null;
   name: string;
   personal: boolean;
   signedIn: boolean;
@@ -24,6 +25,14 @@ type Details = {
   full: boolean;
 };
 const pendingKey = 'workzone.projectInvite';
+function pendingToken() {
+  try {
+    return sessionStorage.getItem(pendingKey);
+  } catch {
+    return null;
+  }
+}
+class InviteConflict extends Error {}
 async function request<T>(route: string, body: object): Promise<T> {
   const r = await fetch('/api/project-invites/' + route, {
     method: 'POST',
@@ -31,6 +40,7 @@ async function request<T>(route: string, body: object): Promise<T> {
     body: JSON.stringify(body),
   });
   const result = await r.json();
+  if (r.status === 409) throw new InviteConflict(result.error);
   if (!r.ok) throw new Error(result.error || 'Please try again.');
   return result;
 }
@@ -387,13 +397,39 @@ function InviteForm({ projectId, name, close }: { projectId: string; name: strin
   );
 }
 
+export function InviteSignInNotice() {
+  const [name, setName] = useState('');
+  useEffect(() => {
+    const token = pendingToken();
+    if (!token) return;
+    let current = true;
+    request<Details>('guest', { action: 'inspect', token })
+      .then((data) => {
+        if (current && !data.signedIn) setName(data.name);
+      })
+      .catch(() => {
+        /* Ordinary sign-in stays available if the invite has expired. */
+      });
+    return () => {
+      current = false;
+    };
+  }, []);
+  if (!name) return null;
+  return (
+    <div className={styles.signIn} role="status">
+      <strong>Invitation to {name}</strong>
+      Sign in with the invited email, then select Join project. Your other projects stay assigned.
+    </div>
+  );
+}
+
 export function PendingInvite() {
   const router = useRouter();
   const [pending, setPending] = useState<{ token: string; name: string }>();
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
   useEffect(() => {
-    const token = sessionStorage.getItem(pendingKey);
+    const token = pendingToken();
     if (!token) return;
     let current = true;
     request<Details>('guest', { action: 'inspect', token })
@@ -459,26 +495,51 @@ export function JoinProject() {
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [sent, setSent] = useState(false);
-  useEffect(() => {
-    const secret = window.location.hash.slice(1);
-    request<Details>('guest', { action: 'inspect', token: secret })
-      .then((data) => {
+  const continueWith = useCallback(
+    (secret: string) => {
+      try {
+        sessionStorage.setItem(pendingKey, secret);
+      } catch {
+        throw new Error('Open the invitation in a browser with site storage enabled to continue.');
+      }
+      router.replace('/');
+    },
+    [router],
+  );
+  const inspect = useCallback(
+    (secret: string, active: () => boolean) =>
+      request<Details>('guest', { action: 'inspect', token: secret }).then((data) => {
+        if (!active()) return;
+        if (data.next === 'signin' || (data.signedIn && data.match)) {
+          continueWith(secret);
+          return;
+        }
         setInfo(data);
         setToken(secret);
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+      }),
+    [continueWith],
+  );
+  useEffect(() => {
+    let active = true;
+    inspect(window.location.hash.slice(1), () => active).catch((e) => {
+      if (active) setError(e.message);
+    });
+    return () => {
+      active = false;
+    };
+  }, [inspect]);
   function continueInWorkspace() {
-    sessionStorage.setItem(pendingKey, token);
-    router.replace('/');
+    try {
+      continueWith(token);
+    } catch (err) {
+      setError((err as Error).message);
+    }
   }
   async function submit() {
     setBusy(true);
     setError('');
     try {
-      if (info?.signedIn) {
-        continueInWorkspace();
-      } else if (info?.personal) {
+      if (info?.personal) {
         await request('guest', { action: 'register', token, email, password, name });
         continueInWorkspace();
       } else {
@@ -486,6 +547,16 @@ export function JoinProject() {
         setSent(true);
       }
     } catch (e) {
+      if (info?.personal && e instanceof InviteConflict) {
+        setPassword('');
+        try {
+          await inspect(token, () => true);
+          return;
+        } catch (err) {
+          setError((err as Error).message);
+          return;
+        }
+      }
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -507,18 +578,14 @@ export function JoinProject() {
         )}
         {info &&
           (info.signedIn ? (
-            info.match ? (
-              <>
-                <p>
-                  Continue to Workzone to complete any required agreements, then select Join project.
-                </p>
-                <button className="button primary" onClick={continueInWorkspace}>
-                  Continue to Workzone
-                </button>
-              </>
-            ) : (
-              <p>Sign out of Workzone and reopen this link with your invited employee account.</p>
-            )
+            <p>Sign out of Workzone and reopen this link with your invited employee account.</p>
+          ) : info.next === 'onboarding' ? (
+            <p>
+              Finish setting up your account using your original Workzone onboarding email. Then reopen
+              this project invitation. If you need a fresh onboarding link, contact your administrator.
+            </p>
+          ) : info.next === 'unavailable' ? (
+            <p>Contact your Workzone administrator to check access for the invited email address.</p>
           ) : sent ? (
             <p role="status">
               Check your inbox for a personal link. It expires in 30 minutes or when this invitation
@@ -539,7 +606,7 @@ export function JoinProject() {
                     void submit();
                   }}
                 >
-                  <h2>New to Workzone?</h2>
+                  <h2>{info.personal ? 'Create your Workzone account' : 'New to Workzone?'}</h2>
                   {info.personal && (
                     <label>
                       Full name

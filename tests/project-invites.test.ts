@@ -112,6 +112,25 @@ test('project invites preserve onboarding and assignment gates, quotas, and reci
   );
   assert.notEqual(secret(0), secret(1));
   assert.ok(!JSON.stringify(await manage({ action: 'list' })).includes(secret(0)));
+  const inspect = async (token: string, session = '', email?: string) =>
+    (await post('guest', session, { action: 'inspect', token, email })).data;
+  const returning = await inspect(secret(0), '', 'unrelated@example.test');
+  assert.equal(returning.next, 'signin');
+  assert.equal(JSON.stringify(returning).includes('example.test'), false);
+  assert.equal((await inspect(secret(0), b)).match, false);
+  assert.equal((await inspect(secret(0), a)).match, true);
+  await guest(
+    {
+      action: 'register',
+      token: secret(0),
+      email: 'one@example.test',
+      name: 'Different',
+      password: 'another-password',
+    },
+    409,
+  );
+  assert.equal((await one("SELECT password_hash FROM users WHERE id='one'"))?.password_hash, hash);
+  assert.equal(await one("SELECT 1 FROM wz_invite_claims WHERE employee='one'"), null);
   await accept(b, secret(0), 403);
   await accept(a, secret(0));
   await accept(a, secret(0), 409);
@@ -127,6 +146,7 @@ test('project invites preserve onboarding and assignment gates, quotas, and reci
     password: pwd,
   };
   const publicKey = await share(3);
+  assert.equal((await inspect(publicKey, '', 'one@example.test')).next, null);
   await guest({ ...registration, token: publicKey }, 403);
   await guest({ action: 'verify', token: publicKey, email: registration.email });
   const revocable = (await manage({ action: 'list' })).items.find(
@@ -147,6 +167,7 @@ test('project invites preserve onboarding and assignment gates, quotas, and reci
   await stmt("INSERT INTO contract_templates VALUES('doc','Agreement','x','hash','boss',?)", now).run();
   await manage({ action: 'email', emails: ['new@example.test'] });
   await guest({ ...registration, email: 'wrong@example.test', token: secret(3) }, 403);
+  assert.equal((await inspect(secret(3), '', 'one@example.test')).next, 'register');
   const newUser = await guest({ ...registration, token: secret(3) });
   assert.ok(newUser.cookie);
   await accept(newUser.cookie, secret(3), 403);
@@ -169,4 +190,74 @@ test('project invites preserve onboarding and assignment gates, quotas, and reci
       (row: { capacity: number; joined: number }) => row.capacity === 2 && row.joined === 2,
     ),
   );
+
+  // A returning reviewer keeps their original role, work account, credentials and signed document.
+  const returningSession = await create('reviewer');
+  await stmt("INSERT INTO project_assignments(project_id,user_id) VALUES('other','reviewer')").run();
+  await stmt(
+    "INSERT INTO wz_roles(project_id,user_id,role,can_approve) VALUES('other','reviewer','QA',1)",
+  ).run();
+  await stmt(
+    "INSERT INTO accounts(id,project_id,name,active,sheet_tab) VALUES('old-account','other','Old',1,'')",
+  ).run();
+  await stmt(
+    "INSERT INTO account_assignments(account_id,user_id) VALUES('old-account','reviewer')",
+  ).run();
+  await stmt(
+    "INSERT INTO contract_templates VALUES('signed-doc','Agreement','x','doc-hash','boss',?)",
+    now,
+  ).run();
+  await stmt(
+    "INSERT INTO contract_assignments(id,template_id,user_id,assigned_at) VALUES('signed-a','signed-doc','reviewer',?)",
+    now,
+  ).run();
+  await stmt(
+    `INSERT INTO contract_signatures(assignment_id,signer_name,signer_email,address,method,consent,signed_at,document_sha256,pdf_base64)
+    VALUES('signed-a','Reviewer','reviewer@example.test','Manila','typed','I agree',?,'preserved','JVBERi0=')`,
+    now,
+  ).run();
+  const reviewerState = () =>
+    one(`SELECT u.id,u.password_hash,r.role,r.can_approve,a.account_id,s.document_sha256,s.signed_at
+    FROM users u JOIN project_assignments m ON m.user_id=u.id JOIN wz_roles r ON r.user_id=u.id AND r.project_id=m.project_id
+    JOIN account_assignments a ON a.user_id=u.id JOIN contract_assignments c ON c.user_id=u.id
+    JOIN contract_signatures s ON c.id=s.assignment_id WHERE u.id='reviewer' AND m.project_id='other'`);
+  const before = await reviewerState();
+  assert.equal(before?.role, 'QA');
+  await manage({ action: 'email', emails: ['REVIEWER@example.test'] });
+  assert.equal((await inspect(secret(5))).next, 'signin');
+  assert.equal(
+    await one("SELECT 1 FROM project_assignments WHERE user_id='reviewer' AND project_id='audio'"),
+    null,
+  );
+  await accept(returningSession, secret(5));
+  assert.deepEqual(await reviewerState(), before);
+  assert.equal(
+    (await one("SELECT count(*) AS total FROM project_assignments WHERE user_id='reviewer'"))?.total,
+    2,
+  );
+  assert.equal(
+    (await one("SELECT role FROM wz_roles WHERE user_id='reviewer' AND project_id='audio'"))?.role,
+    'Contributor',
+  );
+  await create('waiting');
+  await stmt("UPDATE users SET password_hash=NULL WHERE id='waiting'").run();
+  await stmt(
+    `INSERT INTO wz_recruitment_onboardings(id,applicant_id,workzone_user_id,identity_resolution,status,applicant_email,applicant_name,invited_by,created_at,updated_at)
+       VALUES('pending','candidate','waiting','new_pending_account','onboarding_invited','waiting@example.test','Waiting','boss',?,?)`,
+    now,
+    now,
+  ).run();
+  await create('inactive');
+  await stmt("UPDATE users SET active=0 WHERE id='inactive'").run();
+  await manage({
+    action: 'email',
+    emails: ['waiting@example.test', 'inactive@example.test', 'boss@example.test'],
+  });
+  assert.equal((await inspect(secret(6))).next, 'onboarding');
+  assert.equal((await inspect(secret(7))).next, 'unavailable');
+  assert.equal((await inspect(secret(8))).next, 'unavailable');
+  const publicLink = await share(4);
+  await guest({ action: 'verify', token: publicLink, email: 'reviewer@example.test' });
+  assert.equal((await inspect(secret(9))).next, 'signin');
+  assert.equal((await inspect(publicLink)).next, null);
 });
