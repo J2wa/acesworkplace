@@ -13,6 +13,8 @@ type Account = {
   mine?: boolean;
   owner?: string;
   owners?: number;
+  assignees?: { id: string; name: string }[];
+  shared?: boolean;
   active?: number;
   configured?: number;
   tracking_only?: number;
@@ -132,9 +134,11 @@ type Person = {
   reason?: string;
 };
 type Roster = { project: { eligible: boolean; reason: string }; candidates: Person[] };
-function accountBlock(a: Account, additional = false) {
-  if (a.owners) return 'Assigned to ' + (a.owner || 'a member');
+function accountBlock(a: Account, additional = false, canShare = false, personId = '') {
+  if (a.owners && !canShare) return 'Assigned to ' + (a.owner || 'a member');
+  if (a.assignees?.some((m) => m.id === personId)) return 'Already assigned to this member';
   if (!a.active) return 'Disabled';
+  if (a.owners && a.reserved) return 'Reserved';
   if (a.locked) return 'Password rotation required';
   if (!a.configured && (!a.tracking_only || additional)) return 'Credentials required';
   return '';
@@ -195,14 +199,17 @@ function AssignmentPicker({
     : '';
   const account = data.items.find((a) => a.id === accountId);
   const extra = !!person?.account_count;
-  const available = data.items.filter((a) => !accountBlock(a, extra));
-  const problem = account ? accountBlock(account, extra) : '';
+  const canShare = !!data.canAssignAdditional;
+  const block = (a: Account) => accountBlock(a, extra, canShare, personId);
+  const sharing = !!account?.owners && canShare;
+  const available = data.items.filter((a) => !block(a));
+  const problem = account ? block(account) : '';
   const empty = !data.items.length;
   const needsLogin =
     account &&
-    !account.owners &&
+    (!account.owners || canShare) &&
     !!account.active &&
-    (account.locked || (!account.configured && (!account.tracking_only || extra)));
+    (problem === 'Password rotation required' || problem === 'Credentials required');
   return (
     <section className={styles.assignBox} aria-label="Assign work account">
       <div className={styles.bar}>
@@ -265,7 +272,8 @@ function AssignmentPicker({
             {data.items.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} ·{' '}
-                {accountBlock(a, extra) ||
+                {block(a) ||
+                  (a.owners ? 'Share with another member' : '') ||
                   (!a.configured ? 'Tracking only' : a.reserved ? 'Reserved' : 'Available')}
               </option>
             ))}
@@ -308,15 +316,25 @@ function AssignmentPicker({
       {account && problem && (
         <p role="status">
           {problem}.{' '}
-          {account.owners
-            ? 'Choose another account.'
-            : !account.active
-              ? 'Enable this account below.'
-              : 'Save the login below before assigning.'}
+          {needsLogin
+            ? 'Save the login below before assigning.'
+            : account.owners && !canShare
+              ? 'Choose another account.'
+              : !account.active
+                ? 'Enable this account below.'
+                : 'Choose another account or member.'}
         </p>
       )}
       {needsLogin && (
         <AccountCredentials key={account.id} accountId={account.id} isAdmin expanded onSaved={onSaved} />
+      )}
+      {account && sharing && !problem && (
+        <p role="status">
+          <strong>{account.owner} will keep access.</strong>{' '}
+          {account.configured
+            ? 'Everyone assigned can see the same username and password. Only admins can update the saved login.'
+            : 'The same tracking account will be shared.'}
+        </p>
       )}
       {account && !problem && !account.configured && (
         <p>This is a tracking account. The employee can log work without an external login.</p>
@@ -329,16 +347,37 @@ function AssignmentPicker({
         className="button primary"
         disabled={busy || !person || !account || !!problem || !!reason}
         onClick={() => {
-          if (person && account) assign(account, person, add);
+          if (!person || !account) return;
+          if (
+            sharing &&
+            !window.confirm(
+              (add ? 'Add ' + person.name + ' as a Contributor and share ' : 'Share ') +
+                account.name +
+                ' with ' +
+                person.name +
+                ' (' +
+                person.email +
+                ')? ' +
+                account.owner +
+                ' will keep access.' +
+                (account.configured ? ' All assigned members can reveal this password.' : ''),
+            )
+          )
+            return;
+          assign(account, person, add);
         }}
       >
         {busy
           ? 'Saving…'
-          : add
-            ? 'Add to project & assign'
-            : extra
-              ? 'Assign additional account'
-              : 'Assign account'}
+          : sharing
+            ? add
+              ? 'Add to project & share'
+              : 'Share account'
+            : add
+              ? 'Add to project & assign'
+              : extra
+                ? 'Assign additional account'
+                : 'Assign account'}
       </button>
     </section>
   );
@@ -470,10 +509,15 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                   ) : (
                     <p>Use this account for every batch in this project.</p>
                   )}
+                  {a.shared && <p>Shared login. Contact your administrator for password changes.</p>}
                   <AccountCredentials accountId={a.id} isAdmin={false} expanded />
                 </>
               ) : (
-                <p>Account disabled. Please contact your project manager.</p>
+                <p>
+                  {a.status === 'Rotation required'
+                    ? 'An administrator must rotate this password before access resumes.'
+                    : 'Account disabled. Please contact your project manager.'}
+                </p>
               )}
             </div>
           ))
@@ -538,10 +582,11 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                   a,
                   {
                     user_id: m.id,
+                    ...(a.owners ? { share: true } : {}),
                     ...(add ? { add_member: true } : {}),
                     ...(!a.configured ? { tracking_only: true } : {}),
                   },
-                  a.name + ' assigned to ' + m.name + '.',
+                  a.name + (a.owners ? ' shared with ' : ' assigned to ') + m.name + '.',
                 )
               }
               onSaved={() => {
@@ -553,9 +598,9 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
           </div>
           <p>
             {data.canAssignAdditional
-              ? 'You can assign additional logins as Super Admin.'
+              ? 'Select an assigned account to share it with another member.'
               : 'Only the Super Admin can assign additional logins.'}{' '}
-            Release and rotate a login before giving it to someone else.
+            To transfer access, release the account and rotate its password.
           </p>
           {data.items.map((a) => {
             const button = (action: string, label: string) => (
@@ -575,7 +620,9 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                   <span>
                     {a.tracking_only && !a.configured && !a.owners && a.active
                       ? 'Tracking only'
-                      : a.status}
+                      : Number(a.owners) > 1 && a.active
+                        ? 'Shared'
+                        : a.status}
                   </span>
                 </div>
                 {a.owner && (
@@ -587,9 +634,48 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                   </p>
                 )}
                 {!!a.locked && <p role="alert">Password rotation required before reuse.</p>}
-                {!!a.owners && a.owners > 1 && (
-                  <p role="alert">Shared assignment. Release clears all listed owners.</p>
-                )}
+                {!!a.owners &&
+                  a.owners > 1 &&
+                  (data.canAssignAdditional ? (
+                    <details>
+                      <summary>Manage access ({a.owners})</summary>
+                      {a.assignees?.map((m) => (
+                        <div key={m.id} className={styles.bar}>
+                          <span>{m.name}</span>
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={busy}
+                            aria-label={'Remove ' + m.name + ' from ' + a.name}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  'Remove ' +
+                                    m.name +
+                                    ' from ' +
+                                    a.name +
+                                    '?' +
+                                    (a.tracking_only
+                                      ? ''
+                                      : ' End external sessions and change the external password. Remaining members keep their assignments but cannot reveal the login until you save the new password.'),
+                                )
+                              )
+                                void change(
+                                  'remove_member',
+                                  a,
+                                  { user_id: m.id },
+                                  m.name + ' removed from ' + a.name + '.',
+                                );
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </details>
+                  ) : (
+                    <p>Only the Super Admin can change shared access here.</p>
+                  ))}
                 <div className={styles.actions}>
                   {editAccount && (
                     <button
@@ -602,28 +688,25 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                     </button>
                   )}
                   {a.active ? button('disable', 'Disable') : button('enable', 'Enable')}
-                  {a.owners
-                    ? button('release', 'Release')
-                    : !!a.active && (
-                        <>
-                          {!a.locked &&
-                            (a.reserved
-                              ? button('unreserve', 'Make available')
-                              : button('reserve', 'Reserve'))}
-                          <button
-                            type="button"
-                            className="button primary"
-                            disabled={busy}
-                            onClick={() => {
-                              setAccountId(a.id);
-                              picker.current?.scrollIntoView({ block: 'center' });
-                              picker.current?.querySelector('input')?.focus({ preventScroll: true });
-                            }}
-                          >
-                            {accountBlock(a) ? 'Set up & assign' : 'Assign'}
-                          </button>
-                        </>
-                      )}
+                  {a.owners === 1 && button('release', 'Release')}
+                  {!a.owners &&
+                    !!a.active &&
+                    !a.locked &&
+                    (a.reserved ? button('unreserve', 'Make available') : button('reserve', 'Reserve'))}
+                  {!!a.active && (!a.owners || data.canAssignAdditional) && (
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={busy}
+                      onClick={() => {
+                        setAccountId(a.id);
+                        picker.current?.scrollIntoView({ block: 'center' });
+                        picker.current?.querySelector('input')?.focus({ preventScroll: true });
+                      }}
+                    >
+                      {a.owners ? 'Share account' : accountBlock(a) ? 'Set up & assign' : 'Assign'}
+                    </button>
+                  )}
                 </div>
                 {!!a.active && (
                   <AccountCredentials

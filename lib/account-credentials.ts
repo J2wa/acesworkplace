@@ -78,6 +78,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         stmt(
           `SELECT c.ciphertext,s.rotation_required,coalesce(s.revision,0) revision,
       l.work_enabled,l.work_url,a.project_id,
+      EXISTS(SELECT 1 FROM approved_shared_accounts WHERE account_id=a.id) shared,
       (SELECT h.entity='work_account' AND h.action IN ('claim','reclaimed')
           AND h.actor_id=u.id AND json_extract(h.after_json,'$.user_id')=u.id
           AND json_extract(h.after_json,'$.project_id')=p.id
@@ -96,7 +97,9 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       AND (u.role='ADMIN' OR (coalesce(s.rotation_required,0)=0 AND coalesce(s.reserved,0)=0
         AND EXISTS(SELECT 1 FROM project_assignments WHERE project_id=p.id AND user_id=u.id)
         AND EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id=u.id)
-        AND NOT EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id<>u.id)))`,
+        AND NOT EXISTS(SELECT 1 FROM p5_exit e WHERE e.employee=u.id)
+        AND (NOT EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id<>u.id)
+          OR EXISTS(SELECT 1 FROM approved_shared_accounts WHERE account_id=a.id))))`,
           u.id,
           u.role,
           b.account_id,
@@ -104,7 +107,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       )
     ).rows[0];
     guard(row, 'You do not have access to this work account.', 403);
-    const canUpdatePassword = u.role === 'EMPLOYEE' && !!row.ciphertext && !!row.self_claimed;
+    const canUpdatePassword = u.role === 'EMPLOYEE' && !!row.ciphertext && !row.shared && !!row.self_claimed;
     if (b.action === 'update_password') {
       guard(canUpdatePassword, 'Only the current claimant can update this password.', 403);
       guard(b.revision === row.revision, 'Account changed. Reopen the credential editor.', 409);
@@ -144,7 +147,11 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         );
       }
       const credential = { username: b.username, password: b.password, login_url: b.login_url ?? link };
-      await tx.execute(
+      // The insert guard still prevents converting shared trackers into shared logins.
+      if (row.shared && row.ciphertext) {
+        await tx.execute(stmt('UPDATE work_account_credentials SET ciphertext=? WHERE account_id=?',
+          encrypt(credential,b.account_id),b.account_id));
+      } else await tx.execute(
         stmt(
           `INSERT INTO work_account_credentials(account_id,ciphertext) VALUES(?,?)
      ON CONFLICT(account_id) DO UPDATE SET ciphertext=excluded.ciphertext`,
@@ -157,7 +164,8 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         stmt(
           `INSERT INTO work_account_controls(account_id,revision) VALUES(?,1)
      ON CONFLICT(account_id) DO UPDATE SET revision=revision+1,
-       reserved=max(reserved,rotation_required),rotation_required=0`,
+       reserved=CASE WHEN EXISTS(SELECT 1 FROM account_assignments WHERE account_id=work_account_controls.account_id)
+         THEN 0 ELSE max(reserved,rotation_required) END,rotation_required=0`,
           b.account_id,
         ),
       );

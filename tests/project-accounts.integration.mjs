@@ -151,7 +151,7 @@ try {
   assert.deepEqual(await snapshot(), before);
   await call('admin', settings(false));
   assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
-  for (const f of files.filter((f) => f > '0031_additional_work_accounts.sql')) await migrate(f);
+  for (const f of files.filter((f) => f > '0032_shared_work_accounts.sql')) await migrate(f);
   const card = async (who, project = 'p') =>
     (await call(who, null, 200, 'workspace')).projects.find((p) => p.id === project);
   assert.equal((await card('admin')).work_action, undefined);
@@ -464,6 +464,73 @@ try {
   await sql("INSERT INTO accounts(id,project_id,name) VALUES('managed','p','Managed')");
   assert.equal((await list()).items.find(a => a.id === 'managed').tracking_only, 0);
   await call('owner', { ...(await extra('managed', 'manual')), tracking_only: true }, 409);
+  // Only explicit Super Admin grants can share logins, even with claiming enabled.
+  const songAction = async (action, fields = {}) => ({
+    project_id: 'music', account_id: 'song', action,
+    revision: (await music()).items.find(a => a.id === 'song').revision,
+    ...fields,
+  });
+  const shareSong = (user_id, fields) => songAction('assign', { user_id, share: true, ...fields });
+  const membersOfSong = async () => (await sql(
+    "SELECT user_id FROM account_assignments WHERE account_id='song' ORDER BY user_id",
+  )).map(m => m.user_id);
+  await call('admin', await shareSong('manual'), 403);
+  await call('manual', await shareSong('manual'), 403);
+  await call('owner', await songAction('assign', { user_id: 'manual' }), 409);
+  await call('owner', await shareSong('outsider'), 409);
+  await call('owner', await shareSong('new'), 403);
+  await call('owner', await shareSong('off', {add_member:true}), 409);
+  await assert.rejects(sql("INSERT INTO shared_work_accounts VALUES('song','manual','admin')"), /dedicated_unavailable/);
+  await assert.rejects(sql("INSERT INTO account_assignments VALUES('song','manual')"), /dedicated_taken/);
+  assert.deepEqual(await membersOfSong(), ['outsider']);
+  const priorAccess = await snapshot();
+  const firstShare = await shareSong('manual');
+  await call('owner', firstShare);
+  await call('owner', firstShare, 409);
+  await call('owner', await shareSong('manual'), 409);
+  await call('owner', await shareSong('new', { add_member: true }));
+  assert.deepEqual(await membersOfSong(), ['manual','new','outsider']);
+  assert.deepEqual(await snapshot(), priorAccess);
+  assert.match(await releaseProjectAccounts(db,config), /0032 verified/);
+  for (const who of ['manual','new','outsider']) {
+    assert.equal((await credentials(who,'song','reveal')).password, initial);
+    assert.equal((await credentials(who,'song')).can_update_password, undefined);
+    await credentials(who,'song','update_password',403,change);
+    const mine = (await call(who,{action:'list',project_id:'music'})).items.find(a => a.id === 'song');
+    assert(mine.mine && mine.shared && !mine.assignees && !mine.owner);
+    assert.equal((await card(who,'music')).work_action, 'start');
+  }
+  await credentials('u','song','reveal',403);
+  await call('admin', {action:'configure',project_id:'music',enabled:true});
+  await sql("INSERT INTO project_assignments VALUES('music','u')");
+  await call('u',await songAction('claim'),409);
+  await credentials('u','song','reveal',403);
+  await call('admin',await songAction('release'),409);
+  await call('owner',await songAction('release'),409);
+  const remove = await songAction('remove_member',{user_id:'manual'});
+  await call('admin',remove,403);
+  await call('owner',remove);
+  assert.deepEqual(await membersOfSong(), ['new','outsider']);
+  await credentials('manual','song','reveal',403);
+  await credentials('outsider','song','reveal',403);
+  await call('owner',await shareSong('u'),409);
+  await editExtra('song');
+  for (const who of ['new','outsider'])
+    assert.equal((await credentials(who,'song','reveal')).password, replacement);
+  await credentials('manual','song','reveal',403);
+  await sql("DELETE FROM project_assignments WHERE project_id='music' AND user_id='new'");
+  assert.deepEqual(await membersOfSong(), ['outsider']);
+  assert.deepEqual(await sql("SELECT * FROM shared_work_accounts WHERE account_id='song'"), []);
+  await credentials('new','song','reveal',403);
+  await credentials('outsider','song','reveal',403);
+  await credentials('admin','song','save',200,{
+    username:'private-song',password:initial,rotated:true,
+    revision:(await credentials('admin','song')).revision,
+  });
+  assert.equal((await credentials('outsider','song','reveal')).password, initial);
+  assert.equal((await credentials('outsider','other','reveal')).password, initial);
+  const grants = await sql("SELECT actor_id FROM audit_log WHERE action='shared' AND entity_id='song'");
+  assert.deepEqual(grants.map(g=>g.actor_id),['owner','owner']);
   assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
   console.log(
     'PASS',
