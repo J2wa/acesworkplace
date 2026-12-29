@@ -215,3 +215,18 @@
 .link input {
   flex: 1;
 }
+.signIn {
+  margin-bottom: 12px;
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  color: var(--text-2);
+  background: var(--green-soft);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.signIn strong {
+  color: var(--brand);
+}
