@@ -942,3 +942,21 @@ main>.card,main>section{animation-delay:.07s}
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.client-pricing, .client-pricing .pricing-result {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.client-pricing { margin: 14px 0; }
+.client-pricing legend { padding: 0 6px; font-weight: 700; }
+.client-pricing .pricing-result { background: var(--bg); }
+.client-pricing .field, .client-pricing select, .client-pricing input { min-width: 0; width: 100%; }
+.client-pricing .button { white-space: normal; min-height: 44px; height: auto; justify-self: start; }
+.client-pricing .pricing-result > div + div { border-top: 1px solid var(--line); padding-top: 10px; }

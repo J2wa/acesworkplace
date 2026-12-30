@@ -18,7 +18,7 @@
     "test:integration": "node --import tsx tests/integration.mjs && node --import tsx tests/claims.integration.mjs",
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
     "db:enable-p5-triggers": "node --env-file-if-exists=.env.local scripts/enable-p5-triggers.mjs",
-    "test:workzone": "node --import tsx tests/workzone.integration.mjs && node --import tsx tests/project-accounts.integration.mjs",
+    "test:workzone": "node --import tsx tests/workzone.integration.mjs && node --import tsx tests/project-accounts.integration.mjs && node --import tsx tests/project-pricing.integration.mjs",
     "test:accounts": "node --import tsx tests/project-accounts.integration.mjs",
     "test:exports": "node --import tsx --test tests/exports.test.ts",
     "test:enhancements": "node --import tsx --test tests/profile-payroll-enhancements.test.ts",
