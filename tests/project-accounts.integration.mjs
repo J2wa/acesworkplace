@@ -604,6 +604,34 @@ try {
   for (const who of ['manual','new','u']) assert.equal((await credentials(who,'legacy','reveal')).password,initial);
   const events = JSON.stringify(await sql("SELECT * FROM audit_log WHERE entity_id='legacy'"));
   for (const secret of [replacement,initial,'private-shared']) assert(!events.includes(secret));
+  // An existing project contributor may be a workspace administrator.
+  // Their assignment must survive setup without giving them approval rights.
+  await sql("INSERT INTO project_assignments VALUES('mixed','admin')");
+  await sql("INSERT INTO accounts(id,project_id,name) VALUES('mixed-tracker','mixed','Mixed tracker')");
+  await sql("INSERT INTO account_assignments VALUES('mixed-tracker','admin'),('mixed-tracker','manual'),('mixed-tracker','u')");
+  await sql("INSERT INTO shared_work_accounts VALUES('mixed-tracker','new','owner')");
+  const mixedBefore = await membership();
+  const mixedReview = await credentials('owner', 'mixed-tracker');
+  const approvedMembers = ['admin', 'manual', 'u', 'new'];
+  assert.equal(mixedReview.recipients.length, 4);
+  assert(mixedReview.recipients.every(m => m.eligible));
+  const sharedLogin = {
+    username: 'private-mixed',
+    password: replacement,
+    revision: mixedReview.revision,
+    reviewed_member_ids: approvedMembers,
+  };
+  await credentials('admin', 'mixed-tracker', 'save', 403, sharedLogin);
+  await sql("UPDATE users SET active=0 WHERE id='admin'");
+  await credentials('owner', 'mixed-tracker', 'save', 409, sharedLogin);
+  await sql("UPDATE users SET active=1 WHERE id='admin'");
+  await credentials('owner', 'mixed-tracker', 'save', 200, sharedLogin);
+  assert.deepEqual(await membership(), mixedBefore);
+  for (const who of approvedMembers) {
+    assert.equal((await credentials(who, 'mixed-tracker')).username, sharedLogin.username);
+    assert.equal((await credentials(who, 'mixed-tracker', 'reveal')).password, replacement);
+  }
+  await credentials('outsider', 'mixed-tracker', 'reveal', 403);
   assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
   console.log(
     'PASS',

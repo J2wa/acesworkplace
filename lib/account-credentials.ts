@@ -129,11 +129,12 @@ export async function accountCredentials(u: Actor, value: unknown) {
       return { saved: true, revision: next.rows[0].revision };
     }
     // A tracking assignment can be older than the explicit sharing workflow.
+    // An existing tracker can include a project member with an ADMIN workspace role.
     // Snapshot the recipients again under the same write lock as the first save.
     const recipients = admin && !row.ciphertext && b.action !== 'reveal'
       ? (await tx.execute(stmt(
           `SELECT m.user_id id,u.name,u.email,
-            (u.active=1 AND u.role='EMPLOYEE' AND p.user_id IS NOT NULL
+            (u.active=1 AND u.role IN ('EMPLOYEE','ADMIN') AND p.user_id IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=m.user_id)
               AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=m.user_id)) eligible
           FROM account_assignments m LEFT JOIN users u ON u.id=m.user_id
