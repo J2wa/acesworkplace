@@ -30,6 +30,7 @@ import {
   setOnboardingDraft,
 } from '@/lib/nav-preferences';
 import { formatManilaDate } from '@/lib/status-labels';
+import WorkspaceSkeleton from './workspace-skeleton';
 import type { OnboardingRequirements } from '@/lib/contracts';
 import type { ProfileCompletion } from '@/lib/profile';
 
@@ -1400,7 +1401,7 @@ export default function ProfileContracts({
               )}
               {confirmPhotoRemove && (
                 <div className="inline-confirm-chip">
-                  <span>Remove photo?</span>
+                  <span>Remove profile photo for {profile?.user.name ?? user.name}?</span>
                   <button
                     type="button"
                     className="button row-action danger-button"
@@ -1734,7 +1735,7 @@ export default function ProfileContracts({
           )}
         </div>
         {loading ? (
-          <p role="status">Loading contracts…</p>
+          <WorkspaceSkeleton variant="cards" label="Loading contracts…" rows={2} />
         ) : !records.length ? (
           <p>No contract has been assigned yet.</p>
         ) : (
@@ -1913,7 +1914,7 @@ export default function ProfileContracts({
             </div>
           </div>
           {profileLoading ? (
-            <p role="status">Loading assigned projects…</p>
+            <WorkspaceSkeleton variant="cards" label="Loading assigned projects…" rows={2} />
           ) : !assignedProjects.length ? (
             <p>No projects are currently assigned to your account.</p>
           ) : (

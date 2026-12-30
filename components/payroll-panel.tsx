@@ -4,6 +4,7 @@ import PayrollPayModal, { type PayRowTarget } from './payroll-pay-modal';
 import LoadingStatus from './loading-status';
 import DownloadButton from './download-button';
 import StatusBadge from './status-badge';
+import HelpTip from './help-tip';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import RecordDeletion from './record-deletion';
 import {
@@ -469,7 +470,13 @@ export default function PayrollPanel({
       <div className="stats-grid payroll-earnings">
         <article className="stat-card">
           <div className="stat-label">
-            Estimated earnings
+            <span className="label-with-tip">
+              Estimated earnings
+              <HelpTip
+                label="Estimated earnings"
+                text="Sum of Pending approval + Approved unpaid + Paid in the selected period. Mutually exclusive breakdown—do not add the cards together."
+              />
+            </span>
             <Wallet size={18} aria-hidden="true" />
           </div>
           <div className="stat-value money-value tabular">{fmt(periodBreakdown.estimatedCents)}</div>
@@ -479,7 +486,13 @@ export default function PayrollPanel({
         </article>
         <article className="stat-card">
           <div className="stat-label">
-            Pending approval
+            <span className="label-with-tip">
+              Pending approval
+              <HelpTip
+                label="Pending approval"
+                text="Estimated pay for submitted work still awaiting QA or working-hours approval."
+              />
+            </span>
             <Clock3 size={18} aria-hidden="true" />
           </div>
           <div className="stat-value money-value tabular">{fmt(periodBreakdown.pendingCents)}</div>
@@ -489,7 +502,13 @@ export default function PayrollPanel({
         </article>
         <article className="stat-card">
           <div className="stat-label">
-            Approved unpaid
+            <span className="label-with-tip">
+              Approved unpaid
+              <HelpTip
+                label="Approved unpaid"
+                text="Work approved for payment that has not yet been included in a paid invoice."
+              />
+            </span>
             <ShieldCheck size={18} aria-hidden="true" />
           </div>
           <div className="stat-value money-value tabular">{fmt(periodBreakdown.approvedUnpaidCents)}</div>
@@ -499,7 +518,13 @@ export default function PayrollPanel({
         </article>
         <article className="stat-card">
           <div className="stat-label">
-            Total paid
+            <span className="label-with-tip">
+              Total paid
+              <HelpTip
+                label="Total paid"
+                text="Completed payouts across recorded invoices. Pay bases: Per task (count × rate), Per video hour (duration × rate), Per working hour (logged hours × rate)."
+              />
+            </span>
             <CheckCheck size={18} aria-hidden="true" />
           </div>
           <div className="stat-value money-value tabular">{fmt(earned.paid_cents)}</div>
