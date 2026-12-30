@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useId, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { KeyRound, RefreshCw, Play, X } from 'lucide-react';
 import AccountCredentials from './account-credentials';
+import { getSelectedAccount, setSelectedAccount } from '@/lib/nav-preferences';
 import styles from './project-accounts.module.css';
 
 type Account = {
@@ -389,14 +390,23 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
     [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(''),
+    [selectedMineId, setSelectedMineId] = useState(''),
     [version, setVersion] = useState(0);
   const [accountId, setAccountId] = useState('');
   const picker = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     request(projectId, 'list', {}, controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted) setData(next);
+      .then((next: Data) => {
+        if (controller.signal.aborted) return;
+        setData(next);
+        const saved = getSelectedAccount(projectId);
+        const ownList = (next.items || []).filter((a) => a.mine);
+        if (saved && ownList.some((a) => a.id === saved)) {
+          setSelectedMineId(saved);
+        } else if (ownList.length > 0) {
+          setSelectedMineId((prev) => (ownList.some((a) => a.id === prev) ? prev : ownList[0].id));
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
@@ -448,7 +458,10 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
     }
   }
   const mine = data?.items.filter((a) => a.mine) ?? [];
+  const activeMine = mine.find((a) => a.id === selectedMineId) ?? mine[0];
   const available = data?.items.some((a) => a.status === 'Available');
+  const statusPillClass = (s: string) =>
+    s === 'Claimed' ? styles.accountPillOk : styles.accountPillWarn;
   return (
     <>
       {(!inDialog || error || (data?.enabled && !data.owns && !available)) && (
@@ -498,35 +511,105 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
       )}
       {data &&
         !admin &&
-        (mine.length ? (
-          mine.map((a) => (
-            <div key={a.id}>
-              <h3>My Work Account · {a.name}</h3>
-              {a.status === 'Claimed' ? (
+        (mine.length && activeMine ? (
+          mine.length === 1 ? (
+            <div>
+              <div className={styles.accountHeadingRow}>
+                <h3>My Work Account · {activeMine.name}</h3>
+                <span
+                  className={`${styles.accountPill} ${
+                    activeMine.shared ? styles.accountPillShared : styles.accountPillIndividual
+                  }`}
+                >
+                  {activeMine.shared ? 'Shared' : 'Individual'}
+                </span>
+                <span className={`${styles.accountPill} ${statusPillClass(activeMine.status)}`}>
+                  {activeMine.status === 'Claimed' ? 'Active' : activeMine.status}
+                </span>
+              </div>
+              {activeMine.status === 'Claimed' ? (
                 <>
-                  {mine.length > 1 ? (
-                    <p>Select {a.name} when logging tasks completed with this account.</p>
-                  ) : (
-                    <p>Use this account for every batch in this project.</p>
-                  )}
-                  {a.tracking_only ? (
+                  <p>Use this account for every batch in this project.</p>
+                  {activeMine.tracking_only ? (
                     <p>Use this account to log work. No website login has been saved yet.</p>
                   ) : (
                     <>
-                      {a.shared && <p>Shared login. Contact your administrator for password changes.</p>}
-                      <AccountCredentials accountId={a.id} isAdmin={false} expanded />
+                      {activeMine.shared && (
+                        <p>Shared login. Contact your administrator for password changes.</p>
+                      )}
+                      <AccountCredentials accountId={activeMine.id} isAdmin={false} expanded />
                     </>
                   )}
                 </>
               ) : (
                 <p>
-                  {a.status === 'Rotation required'
+                  {activeMine.status === 'Rotation required'
                     ? 'An administrator must rotate this password before access resumes.'
                     : 'Account disabled. Please contact your project manager.'}
                 </p>
               )}
             </div>
-          ))
+          ) : (
+            <div>
+              <div
+                className={styles.accountSelector}
+                role="group"
+                aria-label="Assigned work accounts"
+              >
+                {mine.map((a) => {
+                  const selectedTab = activeMine.id === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={`${styles.accountTab} ${selectedTab ? styles.accountTabActive : ''}`}
+                      aria-pressed={selectedTab}
+                      onClick={() => {
+                        setSelectedMineId(a.id);
+                        setSelectedAccount(projectId, a.id);
+                      }}
+                    >
+                      <span>My Work Account · {a.name}</span>
+                      <span className={styles.accountTabBadges}>
+                        <span
+                          className={`${styles.accountPill} ${
+                            a.shared ? styles.accountPillShared : styles.accountPillIndividual
+                          }`}
+                        >
+                          {a.shared ? 'Shared' : 'Individual'}
+                        </span>
+                        <span className={`${styles.accountPill} ${statusPillClass(a.status)}`}>
+                          {a.status === 'Claimed' ? 'Active' : a.status}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className={styles.activeAccountDetail}>
+                {activeMine.status === 'Claimed' ? (
+                  <>
+                    <p>Select {activeMine.name} when logging tasks completed with this account.</p>
+                    {activeMine.shared && (
+                      <p>Shared login. Contact your administrator for password changes.</p>
+                    )}
+                    <AccountCredentials
+                      key={activeMine.id}
+                      accountId={activeMine.id}
+                      isAdmin={false}
+                      expanded
+                    />
+                  </>
+                ) : (
+                  <p>
+                    {activeMine.status === 'Rotation required'
+                      ? 'An administrator must rotate this password before access resumes.'
+                      : 'Account disabled. Please contact your project manager.'}
+                  </p>
+                )}
+              </div>
+            </div>
+          )
         ) : data.owns ? (
           <p>Your account is unavailable. Please contact your project manager.</p>
         ) : !data.enabled ? (

@@ -1,17 +1,59 @@
 'use client';
 import { path } from './zone/shared';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowRight, ArrowUpRight, Ban, CalendarDays, Check, CheckCheck,
-  Clock3, Download, FileSpreadsheet, FolderKanban, Hand,
-  ListChecks, Play, Plus, RotateCcw, Search, Settings, ShieldCheck, SlidersHorizontal,
-  Square, Trash2, Users, Wallet, ExternalLink, FileText, X
+  AlertCircle, ArrowRight, ArrowUpRight, Ban, Briefcase, CalendarDays, Check, CheckCheck,
+  ChevronDown, ChevronUp, Clock3, Download, FileSpreadsheet, FileText, FolderKanban, Hand,
+  Headphones, Image as ImageIcon, Layers, LayoutGrid, List, ListChecks, Megaphone, Play, Plus,
+  RotateCcw, Search, Settings, ShieldCheck, SlidersHorizontal, Square, Star, Trash2, Users,
+  Video, Wallet, X
 } from 'lucide-react';
 import { day, weekStart, addDays, duration, hours, splitDays, PAY_BASES } from '@/lib/core.mjs';
 import { payableWork } from '@/lib/payroll-core.mjs';
+import {
+  DASHBOARD_WIDGET_IDS,
+  NAV_PREFS_EVENT,
+  getDashboardWidgets,
+  getFavoriteProjects,
+  getProjectViewMode,
+  getRecentProjects,
+  getSelectedAccount,
+  resetDashboardWidgets,
+  setDashboardWidgets,
+  setProjectViewMode,
+  toggleFavoriteProject,
+  type DashboardWidgetId,
+  type DashboardWidgetsPrefs,
+  type ProjectViewMode,
+} from '@/lib/nav-preferences';
+import {
+  computeProjectProgress,
+  formatDeadlinePht,
+  getProjectCategoryKind,
+  normalizeProjectStatus,
+  projectStatusTone,
+} from '@/lib/project-display';
 import { ClaimBadge } from './task-claims';
 
 import type {Row} from '@/lib/workspace-row';
+
+const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
+  'current-work': 'Current work & deadlines',
+  'assigned-projects': 'My assigned projects',
+  'work-queue': 'Work queue',
+  'weekly-summary': 'Weekly activity & earnings',
+  'recent-activity': 'Recent activity & announcements',
+};
+
+function renderProjectCategoryIcon(category?: string | null, name?: string | null) {
+  const kind = getProjectCategoryKind(category, name);
+  if (kind === 'audio') return <Headphones size={16} aria-hidden="true" />;
+  if (kind === 'video') return <Video size={16} aria-hidden="true" />;
+  if (kind === 'image') return <ImageIcon size={16} aria-hidden="true" />;
+  if (kind === 'text') return <FileText size={16} aria-hidden="true" />;
+  if (kind === 'specialist') return <Briefcase size={16} aria-hidden="true" />;
+  return <Layers size={16} aria-hidden="true" />;
+}
 
 const money = (n: number) =>
   new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 2 }).format(n);
@@ -57,6 +99,7 @@ function StatusBadge({ status }: { status: string }) {
 
 export interface OverviewBentoProps {
   zoneProjects: Row[];
+  zonePosts?: Row[];
   canManageWorkspace: boolean;
   management: boolean;
   data: Row;
@@ -130,12 +173,65 @@ export default function OverviewBento(props: OverviewBentoProps) {
   } = props;
 
   const { management, zoneProjects, canManageWorkspace } = props;
+  const zonePosts: Row[] = useMemo(() => props.zonePosts ?? [], [props.zonePosts]);
   const [projectQuery, setProjectQuery] = useState('');
+  const [employeeProjectSearch, setEmployeeProjectSearch] = useState('');
+  const [employeeProjectSort, setEmployeeProjectSort] = useState<'recent' | 'deadline' | 'name' | 'pending'>('recent');
+  const [projectViewMode, setProjectViewModeState] = useState<ProjectViewMode>('grid');
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [recentIds, setRecentIds] = useState<string[]>([]);
+  const [selectedAccountsMap, setSelectedAccountsMap] = useState<Record<string, string>>({});
+  const [widgetPrefs, setWidgetPrefs] = useState<DashboardWidgetsPrefs>({
+    order: [...DASHBOARD_WIDGET_IDS],
+    hidden: [],
+  });
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const customizeRef = useRef<HTMLDivElement>(null);
   const [queueTab, setQueueTab] = useState<string>('');
-  const [historyTab, setHistoryTab] = useState<'tasks' | 'timesheet'>('tasks');
+  const [historyTab, setHistoryTab] = useState<'tasks' | 'timesheet' | 'announcements'>('tasks');
   const [claimingId, setClaimingId] = useState<string | null>(null);
-  const [employeeProjectFilter, setEmployeeProjectFilter] = useState<'all' | 'tracking' | 'task' | 'hourly'>('all');
+  const [employeeProjectFilter, setEmployeeProjectFilter] = useState<'all' | 'favorites' | 'tracking' | 'task' | 'hourly'>('all');
   const [adminProjectFilter, setAdminProjectFilter] = useState<'all' | 'needs_review' | 'direct' | 'leads'>('all');
+
+  useEffect(() => {
+    const sync = () => {
+      setFavoriteIds(getFavoriteProjects());
+      setRecentIds(getRecentProjects());
+      setProjectViewModeState(getProjectViewMode());
+      setWidgetPrefs(getDashboardWidgets());
+      const sel: Record<string, string> = {};
+      for (const p of allowedProjects) {
+        const saved = getSelectedAccount(String(p.id));
+        if (saved) sel[String(p.id)] = saved;
+      }
+      setSelectedAccountsMap(sel);
+    };
+    sync();
+    window.addEventListener(NAV_PREFS_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(NAV_PREFS_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [allowedProjects]);
+
+  useEffect(() => {
+    if (!customizeOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (customizeRef.current && !customizeRef.current.contains(e.target as Node)) {
+        setCustomizeOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setCustomizeOpen(false);
+    }
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [customizeOpen]);
 
   const todayManila = day(now);
   const currentWeek = weekStart(todayManila);
@@ -268,14 +364,14 @@ export default function OverviewBento(props: OverviewBentoProps) {
   }, [queueTab, pendingReviewTasks.length, pendingReviewHours.length, submittedSheets.length, attentionClaims.length]);
 
   const activeEmployeeTab = useMemo(() => {
-    if (queueTab && ['claimed', 'available', 'returned'].includes(queueTab)) return queueTab;
-    if (myClaims.length) return 'claimed';
+    if (queueTab && ['returned', 'claimed', 'available'].includes(queueTab)) return queueTab;
     if (returnedTasks.length) return 'returned';
+    if (myClaims.length) return 'claimed';
     if (availableClaims.length) return 'available';
-    return 'claimed';
+    return 'returned';
   }, [queueTab, myClaims.length, returnedTasks.length, availableClaims.length]);
 
-  const employeeQueueTotal = myClaims.length + availableClaims.length + returnedTasks.length;
+  const personalQueueTotal = returnedTasks.length + myClaims.length;
 
   // --- Double-width History table selection & bulk state ---
   const historyRows = useMemo(() => tasks.slice(0, 12), [tasks]);
@@ -435,11 +531,64 @@ export default function OverviewBento(props: OverviewBentoProps) {
   }, [isAdmin, data.payout_status_by_user, selectedPay.people, activeMembers]);
 
   const employeeProjects = useMemo(() => {
-    if (employeeProjectFilter === 'tracking') return allowedProjects.filter(p => active?.project_id === p.id);
-    if (employeeProjectFilter === 'task') return allowedProjects.filter(p => p.pay_basis === 'TASK');
-    if (employeeProjectFilter === 'hourly') return allowedProjects.filter(p => (p.pay_basis ?? 'WORKING_HOUR') !== 'TASK');
-    return allowedProjects;
-  }, [allowedProjects, employeeProjectFilter, active]);
+    const q = employeeProjectSearch.trim().toLowerCase();
+    const filtered = allowedProjects.filter(p => {
+      if (employeeProjectFilter === 'favorites' && !favoriteIds.includes(String(p.id))) return false;
+      if (employeeProjectFilter === 'tracking' && active?.project_id !== p.id) return false;
+      if (employeeProjectFilter === 'task' && p.pay_basis !== 'TASK') return false;
+      if (employeeProjectFilter === 'hourly' && (p.pay_basis ?? 'WORKING_HOUR') === 'TASK') return false;
+      if (q && !String(p.name || '').toLowerCase().includes(q) && !String(p.category || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+    const recentOrder = new Map(recentIds.map((id, idx) => [id, idx]));
+    const detailMap = new Map(zoneProjects.map(z => [String(z.id), z]));
+    return [...filtered].sort((a, b) => {
+      if (employeeProjectSort === 'name') return String(a.name).localeCompare(String(b.name));
+      if (employeeProjectSort === 'deadline') {
+        const da = formatDeadlinePht(detailMap.get(String(a.id))?.due ?? a.due).timestamp ?? Number.MAX_SAFE_INTEGER;
+        const db = formatDeadlinePht(detailMap.get(String(b.id))?.due ?? b.due).timestamp ?? Number.MAX_SAFE_INTEGER;
+        return da - db;
+      }
+      if (employeeProjectSort === 'pending') {
+        const sa = projectStatsMap.get(String(a.id));
+        const sb = projectStatsMap.get(String(b.id));
+        const na = (sa?.pendingTasks ?? 0) + (sa?.returnedTasks ?? 0);
+        const nb = (sb?.pendingTasks ?? 0) + (sb?.returnedTasks ?? 0);
+        if (nb !== na) return nb - na;
+        return String(a.name).localeCompare(String(b.name));
+      }
+      const ra = recentOrder.get(String(a.id)) ?? 999;
+      const rb = recentOrder.get(String(b.id)) ?? 999;
+      if (ra !== rb) return ra - rb;
+      if (active?.project_id === a.id) return -1;
+      if (active?.project_id === b.id) return 1;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [allowedProjects, employeeProjectFilter, employeeProjectSearch, employeeProjectSort, favoriteIds, recentIds, zoneProjects, projectStatsMap, active]);
+
+  const employeeEarningsByProject = useMemo(() => {
+    const byProject = new Map<string, { projectId: string; name: string; approvedCents: number; estimatedCents: number }>();
+    for (const row of payRows) {
+      const pid = String(row.project_id);
+      const current = byProject.get(pid) ?? {
+        projectId: pid,
+        name: String(project(pid)?.name ?? 'Project'),
+        approvedCents: 0,
+        estimatedCents: 0,
+      };
+      current.approvedCents += Number(row.paid_invoice_id ? row.cents : row.approved_cents) || 0;
+      current.estimatedCents += Number(row.cents) || 0;
+      byProject.set(pid, current);
+    }
+    return Array.from(byProject.values()).sort((a, b) => b.approvedCents - a.approvedCents || b.estimatedCents - a.estimatedCents);
+  }, [payRows, project]);
+
+  const employeeFavoriteCount = useMemo(
+    () => allowedProjects.filter(p => favoriteIds.includes(String(p.id))).length,
+    [allowedProjects, favoriteIds]
+  );
 
   const adminProjects = useMemo(() => {
     if (adminProjectFilter === 'needs_review') {
@@ -668,7 +817,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const earningsCard = (
     <article className="bento-card bento-earnings">
       <div className="bento-card__head">
-        <span className="bento-eyebrow">{isAdmin ? 'PAYABLE TEAM PAYROLL' : 'APPROVED EARNINGS'}</span>
+        <span className="bento-eyebrow">{isAdmin ? 'PAYABLE TEAM PAYROLL' : 'PERIOD EARNINGS BREAKDOWN'}</span>
         <button
           type="button"
           className="icon-button bento-corner-link"
@@ -680,21 +829,43 @@ export default function OverviewBento(props: OverviewBentoProps) {
         </button>
       </div>
 
-      <div className="bento-earnings__center">
-        <div className="bento-earnings__amount tabular">
-          {isAdmin ? money(selectedPay.total_cents / 100) : money(employeeApprovedCents / 100)}
+      {isAdmin ? (
+        <div className="bento-earnings__center">
+          <div className="bento-earnings__amount tabular">{money(selectedPay.total_cents / 100)}</div>
+          <div className="bento-earnings__period">{periodCaption}</div>
+          <p className="bento-earnings__caption">
+            {`${selectedPay.task_count} approved tasks · ${selectedPay.people.length} ${selectedPay.people.length === 1 ? 'employee' : 'employees'} ready`}
+          </p>
         </div>
-        <div className="bento-earnings__period">{periodCaption}</div>
-        <p className="bento-earnings__caption">
-          {isAdmin
-            ? `${selectedPay.task_count} approved tasks · ${selectedPay.people.length} ${selectedPay.people.length === 1 ? 'employee' : 'employees'} ready`
-            : employeeUnpaidApprovedCents > 0
+      ) : (
+        <div className="bento-earnings__breakdown">
+          <div className="bento-earnings__period">{periodCaption}</div>
+          {employeeEarningsByProject.length > 0 ? (
+            <ul className="earnings-project-list">
+              {employeeEarningsByProject.slice(0, 4).map(row => (
+                <li key={row.projectId}>
+                  <span className="earnings-project-list__name">{row.name.split(' – ')[0]}</span>
+                  <span className="earnings-project-list__vals tabular">
+                    <strong>{money(row.approvedCents / 100)}</strong>
+                    {row.estimatedCents > row.approvedCents && (
+                      <small>{money(row.estimatedCents / 100)} est.</small>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="bento-earnings__caption">No earnings recorded in this period yet.</p>
+          )}
+          <p className="bento-earnings__caption">
+            {employeeUnpaidApprovedCents > 0
               ? `${money(employeeUnpaidApprovedCents / 100)} unpaid approved · ${money(employeeEstimatedCents / 100)} est.`
               : employeeEstimatedCents > employeeApprovedCents
                 ? `${money(employeeEstimatedCents / 100)} estimated (incl. pending)`
-                : 'Approved work in selected period'}
-        </p>
-      </div>
+                : 'Matches the Approved earnings KPI above.'}
+          </p>
+        </div>
+      )}
 
       <div className="bento-earnings__links">
         <button type="button" className="text-button" onClick={() => go('Payroll')}>
@@ -720,12 +891,17 @@ export default function OverviewBento(props: OverviewBentoProps) {
           <p className="bento-queue__sub">
             {isAdmin
               ? 'Approve tasks, hours, timesheets, or claim requests.'
-              : 'Claimed assignments, open pool tasks, and returned fixes.'}
+              : 'Returned fixes, active claims, and open pool tasks.'}
           </p>
         </div>
-        <span className={'queue-count tabular' + (isAdmin && adminTotalPending > 0 ? ' is-warning' : '')}>
-          {isAdmin ? adminTotalPending : employeeQueueTotal}
-        </span>
+        <div className="queue-head-badges">
+          {!isAdmin && availableClaims.length > 0 && (
+            <span className="queue-pool-pill tabular">+{availableClaims.length} in open pool</span>
+          )}
+          <span className={'queue-count tabular' + ((isAdmin ? adminTotalPending : personalQueueTotal) > 0 ? ' is-warning' : '')}>
+            {isAdmin ? adminTotalPending : personalQueueTotal}
+          </span>
+        </div>
       </div>
 
       {isAdmin ? (
@@ -752,9 +928,9 @@ export default function OverviewBento(props: OverviewBentoProps) {
       ) : (
         <div className="queue-tabs" role="tablist" aria-label="Work queue categories">
           {[
+            ['returned', 'Returned', returnedTasks.length],
             ['claimed', 'Claimed', myClaims.length],
             ['available', 'Available', availableClaims.length],
-            ['returned', 'Returned', returnedTasks.length],
           ].map(([key, label, count]) => (
             <button
               key={String(key)}
@@ -1133,9 +1309,6 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
   const details = new Map(zoneProjects.map(p => [p.id, p]));
   const assignedAccountIds = new Set((data.account_assignments ?? []).map((a: Row) => a.account_id));
-  const nextProject = allowedProjects
-    .filter(p => details.get(p.id)?.due >= todayManila)
-    .sort((a, b) => details.get(a.id)?.due.localeCompare(details.get(b.id)?.due))[0];
   const directory = activeProjects.filter(p =>
     (!filters.project || p.id === filters.project) &&
     p.name.toLowerCase().includes(projectQuery.trim().toLowerCase()));
@@ -1270,27 +1443,110 @@ export default function OverviewBento(props: OverviewBentoProps) {
       </div>
 
       {!isAdmin && (
-        <section className="work-summary" aria-label="Work summary">
-          <button type="button" onClick={() => go('Payroll')}>
-            <span><Wallet size={16} />Approved earnings</span>
-            <strong>{money(employeeApprovedCents / 100)}</strong>
-          </button>
-          <button type="button" onClick={() => document.getElementById('work-queue-card')?.scrollIntoView({block: 'start'})}>
-            <span><ListChecks size={16} />Work queue</span>
-            <strong>{employeeQueueTotal}</strong>
-          </button>
-          {nextProject ? (
-            <a href={path(nextProject.id)}>
-              <span><CalendarDays size={16} />Next deadline · {shortDate(details.get(nextProject.id)?.due)}</span>
-              <strong>{nextProject.name}</strong>
-            </a>
-          ) : (
+        <div className="employee-summary-bar">
+          <section className="work-summary" aria-label="Work summary">
             <button type="button" onClick={() => go('Projects')}>
-              <span><FolderKanban size={16} />Active projects</span>
-              <strong>{allowedProjects.length}</strong>
+              <span><FolderKanban size={16} aria-hidden="true" />Active projects</span>
+              <strong className="tabular">{allowedProjects.length}</strong>
             </button>
-          )}
-        </section>
+            <button type="button" onClick={() => go('Timesheets')}>
+              <span><Clock3 size={16} aria-hidden="true" />Hours worked</span>
+              <strong className="tabular">{hours(totalSeconds)}h</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => document.getElementById('work-queue-card')?.scrollIntoView({ block: 'start' })}
+            >
+              <span><ListChecks size={16} aria-hidden="true" />Pending tasks</span>
+              <strong className="tabular">{personalQueueTotal}</strong>
+            </button>
+            <button type="button" onClick={() => go('Payroll')}>
+              <span><Wallet size={16} aria-hidden="true" />Approved earnings</span>
+              <strong className="tabular">{money(employeeApprovedCents / 100)}</strong>
+            </button>
+          </section>
+
+          <div className="customize-layout-wrap" ref={customizeRef}>
+            <button
+              type="button"
+              className="button row-action customize-layout-btn"
+              aria-haspopup="menu"
+              aria-expanded={customizeOpen}
+              onClick={() => setCustomizeOpen(prev => !prev)}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              Customize layout
+            </button>
+            {customizeOpen && (
+              <div className="customize-layout-popover" role="region" aria-label="Customize dashboard layout">
+                <div className="customize-layout-head">
+                  <strong>Dashboard widgets</strong>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => setWidgetPrefs(resetDashboardWidgets())}
+                  >
+                    Reset
+                  </button>
+                </div>
+                <ul className="customize-layout-list">
+                  {widgetPrefs.order.map((id, idx) => {
+                    const isHidden = widgetPrefs.hidden.includes(id);
+                    const toggleVisible = () => {
+                      const nextHidden = isHidden
+                        ? widgetPrefs.hidden.filter(h => h !== id)
+                        : [...widgetPrefs.hidden, id];
+                      const next = { ...widgetPrefs, hidden: nextHidden };
+                      setWidgetPrefs(next);
+                      setDashboardWidgets(next);
+                    };
+                    const move = (dir: -1 | 1) => {
+                      const target = idx + dir;
+                      if (target < 0 || target >= widgetPrefs.order.length) return;
+                      const nextOrder = [...widgetPrefs.order];
+                      [nextOrder[idx], nextOrder[target]] = [nextOrder[target], nextOrder[idx]];
+                      const next = { ...widgetPrefs, order: nextOrder };
+                      setWidgetPrefs(next);
+                      setDashboardWidgets(next);
+                    };
+                    return (
+                      <li key={id}>
+                        <label className="customize-layout-toggle">
+                          <input
+                            type="checkbox"
+                            checked={!isHidden}
+                            onChange={toggleVisible}
+                          />
+                          <span>{WIDGET_LABELS[id]}</span>
+                        </label>
+                        <div className="customize-layout-moves">
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Move ${WIDGET_LABELS[id]} up`}
+                            disabled={idx === 0}
+                            onClick={() => move(-1)}
+                          >
+                            <ChevronUp size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`Move ${WIDGET_LABELS[id]} down`}
+                            disabled={idx === widgetPrefs.order.length - 1}
+                            onClick={() => move(1)}
+                          >
+                            <ChevronDown size={14} />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Non-blocking Profile Incomplete notice for employees */}
@@ -1299,9 +1555,10 @@ export default function OverviewBento(props: OverviewBentoProps) {
           <div className="dashboard-profile-notice__copy">
             <AlertCircle size={17} aria-hidden="true" />
             <div>
-              <strong>Profile Incomplete</strong>
+              <strong>Payment profile incomplete</strong>
               <span>
-                Missing: {(data.profile_completion.missingLabels ?? []).join(', ')}. You still have access to your assigned projects.
+                Does not block project work · Required before payout. Missing:{' '}
+                {(data.profile_completion.missingLabels ?? []).join(', ')}.
               </span>
             </div>
           </div>
@@ -1316,216 +1573,462 @@ export default function OverviewBento(props: OverviewBentoProps) {
       )}
 
       {!isAdmin ? (
-        <>
-          {/* Employee Spotlight: My Assigned Projects (above the fold) */}
-          <section className="overview-projects-section is-employee" aria-label="My Assigned Projects">
-            <div className="overview-projects-head">
-              <div className="overview-projects-head__title">
-                <h2>
-                  My Assigned Projects
-                  <span className="count-pill tabular">{allowedProjects.length} Active</span>
-                </h2>
-                {filters.project && (
-                  <button
-                    type="button"
-                    className="overview-scope-chip"
-                    onClick={() => setFilters(prev => ({ ...prev, project: '', account: '' }))}
-                    title="Clear project filter"
-                  >
-                    Scoped: {scopedProjectName.split(' – ')[0]}
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+        (() => {
+          const focusProject =
+            (active ? allowedProjects.find(p => p.id === active.project_id) : undefined) ||
+            recentIds
+              .map(id => allowedProjects.find(p => String(p.id) === id))
+              .find(Boolean) ||
+            (rawTasks[0] ? allowedProjects.find(p => p.id === rawTasks[0].project_id) : undefined) ||
+            allowedProjects[0];
 
-              <div className="overview-project-filters" role="tablist" aria-label="Filter assigned projects">
-                {([
-                  ['all', `All Assigned`, allowedProjects.length],
-                  ['tracking', 'Tracking Live', employeeTrackingCount],
-                  ['task', 'Task-Based', employeeTaskCount],
-                  ['hourly', 'Hourly', employeeHourlyCount],
-                ] as const).map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="tab"
-                    aria-selected={employeeProjectFilter === key}
-                    className={'overview-filter-chip' + (employeeProjectFilter === key ? ' is-active' : '')}
-                    onClick={() => setEmployeeProjectFilter(key)}
-                  >
-                    {label}
-                    <span className="tabular">{count}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+          const focusStats = focusProject
+            ? (projectStatsMap.get(String(focusProject.id)) ?? emptyProjectStats)
+            : emptyProjectStats;
+          const focusAccountId = focusProject ? selectedAccountsMap[String(focusProject.id)] : '';
+          const focusAccount = focusProject
+            ? (focusStats.projectAccounts.find(a => String(a.id) === focusAccountId) ??
+              focusStats.projectAccounts[0])
+            : undefined;
+          const focusCanTimer = focusProject
+            ? (focusProject.pay_basis ?? 'WORKING_HOUR') !== 'TASK' &&
+              timerProjects.some(tp => tp.id === focusProject.id)
+            : false;
+          const focusTracking = !!focusProject && active?.project_id === focusProject.id;
 
-            {employeeProjects.length > 0 ? (
-              <div className="overview-projects-grid is-employee">
-                {employeeProjects.map(p => {
-                  const stats = projectStatsMap.get(String(p.id)) ?? emptyProjectStats;
-                  const basis = (p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES;
-                  const isTaskBasis = basis === 'TASK';
-                  const isTracking = active?.project_id === p.id;
-                  const isScoped = filters.project === p.id;
-                  const rateLabel = isTaskBasis
-                    ? `${money(p.rate_cents / 100)} / task`
-                    : `${money(p.rate_cents / 100)} / hr`;
-                  const progressPct = isTaskBasis
-                    ? stats.totalTasks > 0
-                      ? Math.min(100, Math.round((stats.approvedTasks / stats.totalTasks) * 100))
-                      : 0
-                    : p.hourly_target > 0
-                      ? Math.min(100, Math.round((stats.loggedSeconds / 3600 / p.hourly_target) * 100))
-                      : stats.totalTasks > 0
-                        ? Math.min(100, Math.round((stats.approvedTasks / stats.totalTasks) * 100))
-                        : 0;
-                  const canTimer = !isTaskBasis && timerProjects.some(tp => tp.id === p.id);
+          const upcomingDeadlines = [
+            ...myClaims
+              .filter(c => c.deadline_at != null)
+              .map(c => ({
+                key: 'claim-' + c.id,
+                title: String(c.video_id),
+                sub: String(project(c.project_id)?.name ?? 'Project').split(' – ')[0],
+                href: path(c.project_id, 'tasks'),
+                info: formatDeadlinePht(c.deadline_at, now),
+                isOverdue: c.overdue === 1 || Number(c.deadline_at) <= now,
+                kind: 'Claim',
+              })),
+            ...allowedProjects
+              .map(p => ({
+                p,
+                info: formatDeadlinePht(details.get(p.id)?.due ?? p.due, now),
+              }))
+              .filter(x => x.info.timestamp != null)
+              .map(({ p, info }) => ({
+                key: 'proj-' + p.id,
+                title: String(p.name),
+                sub: 'Project deadline',
+                href: path(p.id),
+                info,
+                isOverdue: info.urgency === 'overdue',
+                kind: 'Project',
+              })),
+          ]
+            .sort((a, b) => {
+              if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+              return (a.info.timestamp ?? Number.MAX_SAFE_INTEGER) - (b.info.timestamp ?? Number.MAX_SAFE_INTEGER);
+            })
+            .slice(0, 5);
 
-                  return (
-                    <article
-                      key={p.id}
-                      className={'overview-project-card' + (isScoped ? ' is-scoped' : '') + (isTracking ? ' is-tracking' : '')}
-                    >
-                      <a
-                        className="overview-project-card__select"
-                        href={path(p.id)}
-                        aria-label={`Open project ${p.name}`}
-                      >
-                        <div className="overview-project-card__top">
-                          <h3 className="overview-project-card__title">{p.name}</h3>
-                          {isTracking && active ? (
-                            <span className="tracking-pill tabular">
-                              <span className="tracking-pill__dot" />
-                              Tracking · {duration((now - active.start_ms) / 1000)}
-                            </span>
-                          ) : (
-                            <span className="badge active">
-                              <span />
-                              Active
-                            </span>
-                          )}
-                        </div>
+          const widgetNodes: Partial<Record<DashboardWidgetId, React.ReactNode>> = {
+            'current-work': (
+              <section key="current-work" className="current-work-grid" aria-label="Current work and upcoming deadlines">
+                <article className="bento-card current-work-card">
+                  <div className="bento-card__head">
+                    <div>
+                      <span className="bento-eyebrow">CURRENT WORK</span>
+                      <h2 className="current-work-title">
+                        {focusProject ? focusProject.name : 'No active project assigned'}
+                      </h2>
+                    </div>
+                    {focusTracking && active ? (
+                      <span className="tracking-pill tabular">
+                        <span className="tracking-pill__dot" />
+                        Live · {duration((now - active.start_ms) / 1000)}
+                      </span>
+                    ) : focusProject ? (
+                      <span className="badge active">
+                        <span />
+                        {normalizeProjectStatus(focusProject.status, details.get(focusProject.id)?.phase ?? focusProject.phase)}
+                      </span>
+                    ) : null}
+                  </div>
 
-                        <div className="overview-project-card__meta">
-                          <span className="overview-project-card__rate tabular">{rateLabel}</span>
-                          {deadline(p.id)}
-                          <span className="basis-chip">{PAY_BASES[basis]}</span>
-                        </div>
-
-                        <div className="project-progress-block">
-                          <div className="project-progress-track" aria-hidden="true">
-                            <span
-                              className={'project-progress-fill' + (isTracking ? ' is-tracking' : '')}
-                              style={{ width: `${Math.max(stats.totalTasks > 0 || stats.loggedSeconds > 0 ? 6 : 0, progressPct)}%` }}
-                            />
-                          </div>
-                          <div className="project-progress-caption tabular">
-                            {isTaskBasis ? (
-                              <>
-                                <b>{stats.approvedTasks}</b> approved · <span>{stats.pendingTasks} pending</span>
-                              </>
-                            ) : (
-                              <>
-                                <b>{hours(stats.loggedSeconds)} hrs</b> logged · <span>{stats.approvedTasks} approved</span> · <span>{stats.pendingTasks} pending</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {stats.projectAccounts.length > 0 && (
-                          <div className="project-account-chips">
-                            {stats.projectAccounts.slice(0, 2).map(acc => (
-                              <span key={acc.id} className="project-account-chip">{acc.name}</span>
-                            ))}
-                            {stats.projectAccounts.length > 2 && (
-                              <span className="project-account-chip is-more">+{stats.projectAccounts.length - 2}</span>
-                            )}
-                          </div>
+                  {focusProject ? (
+                    <>
+                      <div className="current-work-meta">
+                        <span className="z-role-tag">{focusProject.project_role || 'Contributor'}</span>
+                        <span className="basis-chip">
+                          {PAY_BASES[(focusProject.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES]}
+                        </span>
+                        {focusAccount && (
+                          <span className="project-account-chip">Account: {focusAccount.name}</span>
                         )}
-                      </a>
-
-                      <div className="overview-project-card__actions">
-                        {props.renderProjectActions(p.id)}
-                        {canTimer && (
-                          isTracking ? (
+                      </div>
+                      <div className="current-work-actions">
+                        <a className="button primary" href={path(focusProject.id)}>
+                          Continue Working
+                          <ArrowRight size={15} aria-hidden="true" />
+                        </a>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => {
+                            open('task');
+                            setForm(prev => ({
+                              ...prev,
+                              project_id: focusProject.id,
+                              account_id: focusAccount ? String(focusAccount.id) : '',
+                            }));
+                          }}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          Log task
+                        </button>
+                        {focusCanTimer &&
+                          (focusTracking ? (
                             <button
                               type="button"
-                              className="button row-action timer-stop-chip"
+                              className="button timer-stop-chip"
                               disabled={busy}
-                              onClick={e => {
-                                e.stopPropagation();
-                                void act('timer', { action: 'stop' }, false);
-                              }}
+                              onClick={() => void act('timer', { action: 'stop' }, false)}
                             >
-                              <Square size={11} />
+                              <Square size={13} aria-hidden="true" />
                               Stop timer
                             </button>
                           ) : (
                             <button
                               type="button"
-                              className="button row-action"
+                              className="button"
                               disabled={busy || !!active}
-                              title={active ? 'Stop your active timer first' : 'Start focus timer for this project'}
-                              onClick={e => {
-                                e.stopPropagation();
+                              onClick={() => {
                                 open('timer');
-                                setForm(prev => ({ ...prev, project_id: p.id }));
+                                setForm(prev => ({ ...prev, project_id: focusProject.id }));
                               }}
                             >
-                              <Play size={12} />
+                              <Play size={13} aria-hidden="true" />
                               Start timer
                             </button>
-                          )
-                        )}
-                        {p.assistant_enabled === 1 && p.assistant_url && (
-                          <a
-                            className="button row-action"
-                            href={p.assistant_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            AI assistant
-                            <ExternalLink size={12} />
-                          </a>
-                        )}
+                          ))}
                       </div>
-                    </article>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="bento-card overview-projects-empty">
-                <FolderKanban size={24} />
-                <h3>
-                  {allowedProjects.length === 0
-                    ? 'No assigned projects yet'
-                    : 'No projects match this filter'}
-                </h3>
-                <p>
-                  {allowedProjects.length === 0
-                    ? 'Once an administrator assigns you to a project, it will appear here for one-click access.'
-                    : 'Switch back to All Assigned to view all of your active projects.'}
-                </p>
-                {employeeProjectFilter !== 'all' && (
-                  <button type="button" className="button row-action" onClick={() => setEmployeeProjectFilter('all')}>
-                    Show all assigned
-                  </button>
+                    </>
+                  ) : (
+                    <p className="current-work-empty">
+                      Once assigned to an active project, your focus card and quick resume actions will appear here.
+                    </p>
+                  )}
+                </article>
+
+                <article className="bento-card upcoming-deadlines-card">
+                  <div className="bento-card__head">
+                    <span className="bento-eyebrow">UPCOMING DEADLINES</span>
+                    <CalendarDays size={16} aria-hidden="true" />
+                  </div>
+                  {upcomingDeadlines.length > 0 ? (
+                    <ul className="upcoming-deadlines-list">
+                      {upcomingDeadlines.map(item => (
+                        <li key={item.key}>
+                          <a href={item.href}>
+                            <div className="upcoming-deadlines-list__main">
+                              <strong>{item.title}</strong>
+                              <span>{item.sub} · {item.kind}</span>
+                            </div>
+                            <span
+                              className={
+                                'upcoming-deadlines-list__due tabular' +
+                                (item.isOverdue
+                                  ? ' is-overdue'
+                                  : item.info.urgency === 'soon'
+                                    ? ' is-soon'
+                                    : '')
+                              }
+                            >
+                              <b>{item.info.remaining || item.info.exact}</b>
+                              <small>{item.info.exact}</small>
+                            </span>
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="current-work-empty">No upcoming claim or project deadlines scheduled.</p>
+                  )}
+                </article>
+              </section>
+            ),
+            'assigned-projects': (
+              <section key="assigned-projects" className="overview-projects-section is-employee" aria-label="My Assigned Projects">
+                <div className="overview-projects-head">
+                  <div className="overview-projects-head__title">
+                    <h2>
+                      My Assigned Projects
+                      <span className="count-pill tabular">{allowedProjects.length} Active</span>
+                    </h2>
+                    {filters.project && (
+                      <button
+                        type="button"
+                        className="overview-scope-chip"
+                        onClick={() => setFilters(prev => ({ ...prev, project: '', account: '' }))}
+                        title="Clear project filter"
+                      >
+                        Scoped: {scopedProjectName.split(' – ')[0]}
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="overview-projects-toolbar">
+                    <label className="overview-proj-search">
+                      <Search size={14} aria-hidden="true" />
+                      <input
+                        type="search"
+                        placeholder="Search assigned…"
+                        aria-label="Search assigned projects"
+                        value={employeeProjectSearch}
+                        onChange={e => setEmployeeProjectSearch(e.target.value)}
+                      />
+                    </label>
+                    <select
+                      aria-label="Sort assigned projects"
+                      value={employeeProjectSort}
+                      onChange={e => setEmployeeProjectSort(e.target.value as typeof employeeProjectSort)}
+                    >
+                      <option value="recent">Sort: Recently active</option>
+                      <option value="deadline">Sort: Deadline</option>
+                      <option value="name">Sort: Name</option>
+                      <option value="pending">Sort: Pending &amp; returned</option>
+                    </select>
+                    <div className="z-views" role="group" aria-label="Assigned project layout">
+                      <button
+                        type="button"
+                        aria-label="Grid view"
+                        title="Grid view"
+                        aria-pressed={projectViewMode === 'grid'}
+                        onClick={() => {
+                          setProjectViewModeState('grid');
+                          setProjectViewMode('grid');
+                        }}
+                      >
+                        <LayoutGrid size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="List view"
+                        title="List view"
+                        aria-pressed={projectViewMode === 'list'}
+                        onClick={() => {
+                          setProjectViewModeState('list');
+                          setProjectViewMode('list');
+                        }}
+                      >
+                        <List size={15} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="overview-project-filters" role="tablist" aria-label="Filter assigned projects">
+                  {([
+                    ['all', 'All Assigned', allowedProjects.length],
+                    ['favorites', 'Favorites', employeeFavoriteCount],
+                    ['tracking', 'Tracking Live', employeeTrackingCount],
+                    ['task', 'Task-Based', employeeTaskCount],
+                    ['hourly', 'Hourly', employeeHourlyCount],
+                  ] as const).map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={employeeProjectFilter === key}
+                      className={'overview-filter-chip' + (employeeProjectFilter === key ? ' is-active' : '')}
+                      onClick={() => setEmployeeProjectFilter(key)}
+                    >
+                      {key === 'favorites' && <Star size={12} fill={employeeProjectFilter === 'favorites' ? 'currentColor' : 'none'} aria-hidden="true" />}
+                      {label}
+                      <span className="tabular">{count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {employeeProjects.length > 0 ? (
+                  <div className={'overview-projects-grid is-employee' + (projectViewMode === 'list' ? ' is-list' : '')}>
+                    {employeeProjects.map(p => {
+                      const stats = projectStatsMap.get(String(p.id)) ?? emptyProjectStats;
+                      const detail = details.get(p.id);
+                      const basis = (p.pay_basis ?? 'WORKING_HOUR') as keyof typeof PAY_BASES;
+                      const isTaskBasis = basis === 'TASK';
+                      const isTracking = active?.project_id === p.id;
+                      const isScoped = filters.project === p.id;
+                      const isFav = favoriteIds.includes(String(p.id));
+                      const rateLabel = isTaskBasis
+                        ? `${money(p.rate_cents / 100)} / task`
+                        : `${money(p.rate_cents / 100)} / hr`;
+                      const statusLabel = normalizeProjectStatus(p.status, detail?.phase ?? p.phase);
+                      const statusTone = projectStatusTone(statusLabel);
+                      const dueInfo = formatDeadlinePht(detail?.due ?? p.due, now);
+                      const prog = computeProjectProgress({
+                        pay_basis: basis,
+                        hourly_target: p.hourly_target,
+                        task_target: p.task_target ?? detail?.target,
+                        approved: stats.approvedTasks,
+                        pending: stats.pendingTasks,
+                        returned: stats.returnedTasks,
+                        hours: stats.loggedSeconds / 3600,
+                        submitted_total: stats.totalTasks,
+                      });
+
+                      return (
+                        <article
+                          key={p.id}
+                          className={'overview-project-card' + (isScoped ? ' is-scoped' : '') + (isTracking ? ' is-tracking' : '') + (projectViewMode === 'list' ? ' is-list' : '')}
+                        >
+                          <div className="overview-project-card__fav">
+                            <button
+                              type="button"
+                              className={`z-card-fav-btn${isFav ? ' is-active' : ''}`}
+                              aria-pressed={isFav}
+                              aria-label={isFav ? `Remove ${p.name} from favorites` : `Add ${p.name} to favorites`}
+                              onClick={() => setFavoriteIds(toggleFavoriteProject(String(p.id)))}
+                            >
+                              <Star size={14} fill={isFav ? 'currentColor' : 'none'} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <a
+                            className="overview-project-card__select"
+                            href={path(p.id)}
+                            aria-label={`Open project ${p.name}`}
+                          >
+                            <div className="overview-project-card__top">
+                              <span className="overview-project-card__icon" aria-hidden="true">
+                                {renderProjectCategoryIcon(detail?.category ?? p.category, p.name)}
+                              </span>
+                              <div className="overview-project-card__heading">
+                                <h3 className="overview-project-card__title">{p.name}</h3>
+                                <span className="z-role-tag">{p.project_role || 'Contributor'}</span>
+                              </div>
+                              {isTracking && active ? (
+                                <span className="tracking-pill tabular">
+                                  <span className="tracking-pill__dot" />
+                                  Tracking · {duration((now - active.start_ms) / 1000)}
+                                </span>
+                              ) : (
+                                <span className={'badge ' + (statusTone === 'ok' ? 'active' : statusTone === 'warn' ? 'pending' : 'draft')}>
+                                  <span />
+                                  {statusLabel}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="overview-project-card__meta">
+                              <span className="overview-project-card__rate tabular">{rateLabel}</span>
+                              <span className="basis-chip">{PAY_BASES[basis]}</span>
+                              {dueInfo.exact && (
+                                <time
+                                  className={'dashboard-deadline' + (dueInfo.urgency === 'overdue' ? ' is-overdue' : dueInfo.urgency === 'soon' ? ' is-soon' : '')}
+                                  dateTime={String(detail?.due ?? p.due)}
+                                >
+                                  <CalendarDays size={13} aria-hidden="true" />
+                                  {dueInfo.exact}{dueInfo.remaining ? ` · ${dueInfo.remaining}` : ''}
+                                </time>
+                              )}
+                            </div>
+
+                            <div className="project-progress-block">
+                              <div className="project-progress-labels tabular">
+                                <span>{prog.label}</span>
+                                <b>{prog.shortPct}</b>
+                              </div>
+                              {prog.percent !== null && (
+                                <div
+                                  className="project-progress-track"
+                                  role="progressbar"
+                                  aria-label={prog.ariaLabel}
+                                  aria-valuemin={0}
+                                  aria-valuemax={prog.barMax}
+                                  aria-valuenow={prog.barValue}
+                                >
+                                  <span
+                                    className={'project-progress-fill' + (isTracking ? ' is-tracking' : '')}
+                                    style={{ width: `${prog.percent}%` }}
+                                  />
+                                </div>
+                              )}
+                              <div className="project-progress-caption tabular">
+                                <b>{stats.approvedTasks}</b> approved · <span>{stats.pendingTasks} pending</span>
+                                {stats.returnedTasks > 0 && (
+                                  <> · <strong className="z-error-text">{stats.returnedTasks} returned</strong></>
+                                )}
+                              </div>
+                            </div>
+
+                            {stats.projectAccounts.length > 0 && (
+                              <div className="project-account-chips">
+                                {stats.projectAccounts.slice(0, 2).map(acc => (
+                                  <span key={acc.id} className="project-account-chip">{acc.name}</span>
+                                ))}
+                                {stats.projectAccounts.length > 2 && (
+                                  <span className="project-account-chip is-more">+{stats.projectAccounts.length - 2}</span>
+                                )}
+                              </div>
+                            )}
+                          </a>
+
+                          <div className="overview-project-card__actions">
+                            {props.renderProjectActions(p.id)}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="bento-card overview-projects-empty">
+                    <FolderKanban size={24} />
+                    <h3>
+                      {allowedProjects.length === 0
+                        ? 'No assigned projects yet'
+                        : 'No projects match this filter'}
+                    </h3>
+                    <p>
+                      {allowedProjects.length === 0
+                        ? 'Once an administrator assigns you to a project, it will appear here for one-click access.'
+                        : 'Try clearing your search or switching back to All Assigned.'}
+                    </p>
+                    {(employeeProjectFilter !== 'all' || employeeProjectSearch) && (
+                      <button
+                        type="button"
+                        className="button row-action"
+                        onClick={() => {
+                          setEmployeeProjectFilter('all');
+                          setEmployeeProjectSearch('');
+                        }}
+                      >
+                        Show all assigned
+                      </button>
+                    )}
+                  </div>
                 )}
+              </section>
+            ),
+            'work-queue': (
+              <div key="work-queue" className="employee-widget-full">
+                {queueCard}
               </div>
-            )}
-          </section>
+            ),
+            'weekly-summary': (
+              <div key="weekly-summary" className="employee-widget-weekly">
+                {summaryStrip}
+                <section className="overview-metrics-row is-employee" aria-label="Weekly activity and earnings breakdown">
+                  {hoursCard}
+                  {earningsCard}
+                </section>
+              </div>
+            ),
+          };
 
-          {summaryStrip}
-
-          {/* 3-Column Employee Supporting Metrics Row */}
-          <section className="overview-metrics-row is-employee" aria-label="Employee metrics and work queue">
-            {hoursCard}
-            {earningsCard}
-            {queueCard}
-          </section>
-        </>
+          return widgetPrefs.order
+            .filter(id => id !== 'recent-activity' && !widgetPrefs.hidden.includes(id))
+            .map(id => widgetNodes[id]);
+        })()
       ) : (
         <>
           {/* Admin 4-Card Command KPI Strip */}
@@ -1808,7 +2311,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
         </>
       )}
 
-      {/* Full-Width Task History & Weekly Timesheet Card */}
+      {/* Full-Width Task History, Weekly Timesheet & Announcements Card */}
+      {(isAdmin || !widgetPrefs.hidden.includes('recent-activity')) && (
       <section className="overview-history-wrap" aria-label="Recent activity log">
         <article className="bento-card bento-history">
           <div className="bento-history__head">
@@ -1818,8 +2322,11 @@ export default function OverviewBento(props: OverviewBentoProps) {
                   ? isAdmin
                     ? 'Recent team task log'
                     : 'Recent task history'
-                  : 'Weekly timesheet'}
+                  : historyTab === 'timesheet'
+                    ? 'Weekly timesheet'
+                    : 'Announcements'}
                 {historyTab === 'tasks' && <span className="count-pill tabular">{tasks.length}</span>}
+                {historyTab === 'announcements' && <span className="count-pill tabular">{zonePosts.length}</span>}
               </h2>
               <div className="segmented" role="tablist" aria-label="History view">
                 <button
@@ -1840,6 +2347,15 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 >
                   Timesheet
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={historyTab === 'announcements'}
+                  className={historyTab === 'announcements' ? 'selected' : ''}
+                  onClick={() => setHistoryTab('announcements')}
+                >
+                  Announcements
+                </button>
               </div>
             </div>
 
@@ -1857,9 +2373,21 @@ export default function OverviewBento(props: OverviewBentoProps) {
               <button
                 type="button"
                 className="text-button"
-                onClick={() => go(historyTab === 'tasks' ? 'Task log' : 'Timesheets')}
+                onClick={() =>
+                  go(
+                    historyTab === 'tasks'
+                      ? 'Task log'
+                      : historyTab === 'timesheet'
+                        ? 'Timesheets'
+                        : 'Home',
+                  )
+                }
               >
-                {historyTab === 'tasks' ? 'Full task log' : 'Open timesheets'}
+                {historyTab === 'tasks'
+                  ? 'Full task log'
+                  : historyTab === 'timesheet'
+                    ? 'Open timesheets'
+                    : 'All announcements'}
                 <ArrowRight size={14} />
               </button>
             </div>
@@ -2066,7 +2594,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 </div>
               )}
             </>
-          ) : (
+          ) : historyTab === 'timesheet' ? (
             <>
               <div className="overview-sheet-meta">
                 <span>
@@ -2140,9 +2668,55 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 </button>
               </div>
             </>
+          ) : (
+            <div className="overview-announcements">
+              {zonePosts.length > 0 ? (
+                <ul className="overview-announcements-list">
+                  {zonePosts.slice(0, 8).map(post => {
+                    const href = post.scope ? path(String(post.scope), post.kind === 'Announcement' ? 'announcements' : 'resources') : '/work/Home';
+                    const dateText = post.event || post.publish
+                      ? new Date(Number(post.event || post.publish)).toLocaleDateString('en-US', {
+                          timeZone: 'Asia/Manila',
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })
+                      : '';
+                    return (
+                      <li key={String(post.id)}>
+                        <a href={href}>
+                          <div className="overview-announcements-list__main">
+                            <div className="overview-announcements-list__badges">
+                              <span className="z-mini-tag">{post.kind || 'Update'}</span>
+                              {!!post.pinned && <span className="z-mini-tag is-blue">Pinned</span>}
+                              {!!post.required && !post.ack && <span className="z-mini-tag is-danger">Required</span>}
+                              {Number(post.revision) > 1 && (
+                                <span className="z-mini-tag is-blue">Updated · v{post.revision}</span>
+                              )}
+                            </div>
+                            <strong>{post.title}</strong>
+                            <span className="overview-announcements-list__meta">
+                              {post.scope ? (project(String(post.scope))?.name || 'Project') : 'Company-wide'}
+                              {dateText ? ` · ${dateText}` : ''}
+                            </span>
+                          </div>
+                          <ArrowUpRight size={15} aria-hidden="true" />
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="queue-empty">
+                  <Megaphone size={20} aria-hidden="true" />
+                  <p>No announcements or updates posted yet.</p>
+                </div>
+              )}
+            </div>
           )}
         </article>
       </section>
+      )}
     </div>
   );
 }

@@ -402,6 +402,13 @@ export function Directory({ p, d, save }: Props) {
               <div>
                 <strong>{x.name}</strong>
                 {!p && d.admin && x.email && <small className="z-cell-sub">{x.email}</small>}
+                {p && x.contact_email && (
+                  <small className="z-cell-sub">
+                    <a className="z-contact-link" href={`mailto:${encodeURIComponent(String(x.contact_email))}`}>
+                      <Mail size={11} aria-hidden="true" /> {x.contact_email}
+                    </a>
+                  </small>
+                )}
               </div>
             </div>
           ),
@@ -749,6 +756,9 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
                           <Pin size={11} /> Pinned
                         </span>
                       )}
+                      {Number(x.revision) > 1 && (
+                        <span className="z-mini-tag is-blue">Updated · v{x.revision}</span>
+                      )}
                       {x.priority && x.priority !== 'Normal' && <StatusPill status={x.priority} />}
                       {needsAck && <span className="z-mini-tag is-danger">Required</span>}
                       {!!x.ack && (
@@ -764,6 +774,11 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
                   </div>
                 </summary>
                 <div className="z-post-body">
+                  {Number(x.revision) > 1 && x.change_note && (
+                    <p className="z-post-change-note" role="note">
+                      <strong>What changed (v{x.revision}):</strong> {x.change_note}
+                    </p>
+                  )}
                   <Rich text={x.body} />
                   <div className="z-post-foot">
                     <div className="z-post-links">

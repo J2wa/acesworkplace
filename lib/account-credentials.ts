@@ -228,8 +228,20 @@ export async function accountCredentials(u: Actor, value: unknown) {
     return {
       username: old.username,
       configured: !!row.ciphertext,
+      shared: !!row.shared,
       login_url: link || (!admin && row.work_enabled ? platformUrl(String(row.work_url)) : ''),
       ...(canUpdatePassword ? { can_update_password: true, revision: row.revision } : {}),
+      ...(!admin
+        ? {
+            password_update_reason: canUpdatePassword
+              ? 'self_claimed'
+              : row.shared
+                ? 'shared'
+                : !row.ciphertext
+                  ? 'not_configured'
+                  : 'admin_assigned',
+          }
+        : {}),
       ...(admin
         ? {
             revision: row.revision,

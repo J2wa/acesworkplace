@@ -247,3 +247,86 @@ button.workAction.workAction {
     min-height: 44px;
   }
 }
+.accountSelector {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.accountTab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.accountTab:hover {
+  border-color: var(--accent);
+}
+.accountTabActive {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.accountTabBadges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.accountHeadingRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+.accountHeadingRow h3 {
+  margin: 0;
+}
+.accountPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+}
+.accountPillIndividual {
+  background: var(--info-soft, var(--accent-soft));
+  color: var(--info-text, var(--accent));
+  border-color: transparent;
+}
+.accountPillShared {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  border-color: transparent;
+}
+.accountPillOk {
+  background: var(--green-soft);
+  color: var(--green-text);
+  border-color: transparent;
+}
+.accountPillWarn {
+  background: var(--red-soft);
+  color: var(--red-text);
+  border-color: transparent;
+}
+.activeAccountDetail {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
