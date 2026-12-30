@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { day } from '../lib/core.mjs';
+import { addDays, day } from '../lib/core.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'workzone-'));
 const secret = () => randomBytes(30).toString('hex');
 const base = 'http://localhost',
@@ -452,6 +452,48 @@ try {
   });
   await get(manager, a, 'settings', 403);
   assert((await get(manager, b, 'quality')).review);
+  // Administrators can allocate minutes once to an existing, pending zero-hour task.
+  const allocatedProject = (await request(admin, 'projects', {
+    name: 'Allocated hours', employee_ids: [eid], status: 'active',
+    pay_basis: 'WORKING_HOUR', hourly_target: 80, rate_cents: 20000,
+    color: '#647c45',
+  })).id;
+  const allocatedAccount = (await request(admin, 'accounts', {
+    project_id: allocatedProject, name: 'Allocated account', active: 1, sheet_tab: '', employee_ids: [eid],
+  })).id;
+  const baseLog = {date: addDays(day(), -1), project_id: allocatedProject,
+    account_id: allocatedAccount, user_id: eid, status: 'PENDING', notes: 'Preserve this note',
+    duration: '0:00:00', minutes: 0};
+  const zeroId = (await request(admin,'tasks',{...baseLog,video_id:'ZERO-HOURS-1'})).id;
+  const secondId = (await request(admin,'tasks',{...baseLog,video_id:'ZERO-HOURS-2'})).id;
+  const firstEdit = {...baseLog, id:zeroId, video_id:'ZERO-HOURS-1', version:1, minutes:120};
+  await request(employee,'tasks',firstEdit,409);
+  await request(admin,'tasks',{...firstEdit,status:'APPROVED'},409);
+  await request(admin,'tasks',{...firstEdit,video_id:'REPLACED'},409);
+  await request(admin,'tasks',firstEdit);
+  await request(admin,'tasks',firstEdit,409);
+  await request(admin,'tasks',{...firstEdit,version:2},409);
+  await request(admin,'tasks',{...firstEdit,id:secondId,video_id:'ZERO-HOURS-2'});
+  const logRows = (await db.execute({sql:'SELECT id, user_id, account_id, notes, status, version FROM task_entries WHERE project_id=?',args:[allocatedProject]})).rows;
+  assert.equal(logRows.length,2);
+  for (const row of logRows) {
+    assert.equal(row.user_id,eid);
+    assert.equal(row.account_id,allocatedAccount);
+    assert.equal(row.notes,'Preserve this note');
+    assert.equal(row.status,'PENDING');
+    assert.equal(row.version,2);
+  }
+  const allocations = (await db.execute({sql:'SELECT * FROM time_entries WHERE project_id=? ORDER BY start_ms',args:[allocatedProject]})).rows;
+  assert.equal(allocations.length,2);
+  for (const row of allocations) {
+    assert.equal(row.end_ms-row.start_ms,120*60000);
+    assert.equal(row.user_id,eid);
+    assert.equal(row.rate_cents,20000);
+    assert.match(row.notes,/Admin-assigned.*not exact clock times/);
+  }
+  assert(allocations[0].end_ms <= allocations[1].start_ms);
+  assert.equal((await db.execute({sql:'SELECT COUNT(*) AS n FROM task_hour_reviews WHERE task_id IN (?,?)',args:[zeroId,secondId]})).rows[0].n,0);
+  assert.equal((await db.execute({sql:"SELECT COUNT(*) AS n FROM audit_log WHERE action='admin_allocated' AND entity_id IN (?,?)",args:allocations.map(t=>t.id)})).rows[0].n,2);
   console.log(
     'PASS',
     checks,
