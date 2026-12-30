@@ -329,4 +329,306 @@ button.workAction.workAction {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
-
+.barGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.accountPillNeutral {
+  background: var(--bg);
+  color: var(--muted);
+  border-color: var(--line);
+}
+.adminToolbar {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.adminSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input, var(--surface));
+  color: var(--muted);
+}
+.adminSearch input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+  min-height: 40px;
+}
+.filterChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filterChip b {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.filterChipActive {
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
+  color: #fff;
+}
+.filterChipActive b {
+  color: rgb(255 255 255 / 0.88);
+}
+.adminHint {
+  color: var(--muted);
+  font-size: 13px;
+}
+.assigneeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0;
+}
+.assigneeChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.assigneeChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-2, var(--bg));
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.availabilityLine {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 8px 0;
+}
+.sharedManage {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.impactDialog {
+  width: min(560px, calc(100vw - 24px));
+}
+.impactBody {
+  display: grid;
+  gap: 14px;
+  padding: 14px 0;
+}
+.impactLead {
+  margin: 0 !important;
+  color: var(--text);
+  line-height: 1.5;
+}
+.affectedList {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.affectedTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.affectedRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.affectedRow small {
+  margin-top: 2px;
+}
+.impactFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.drawerBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  background: rgb(9 20 43 / 52%);
+  display: flex;
+  justify-content: flex-end;
+}
+.drawer {
+  width: min(480px, 100vw);
+  height: 100dvh;
+  background: var(--surface);
+  color: var(--text);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 40px rgb(0 0 0 / 22%);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.drawerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.drawerHeader small {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.drawerHeader h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+}
+.drawerHeader button {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+.drawerFilters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.drawerFilters label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.drawerFilters select {
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.drawerBody {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 20px 24px;
+}
+.historyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.historyItem {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  display: grid;
+  gap: 4px;
+}
+.historyItem p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.historyItem small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.historyItemTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.drawerEmpty {
+  color: var(--muted);
+  font-size: 13.5px;
+  text-align: center;
+  padding: 28px 12px;
+}
+@media (max-width: 720px) {
+  .filterChip {
+    min-height: 44px;
+  }
+  .adminSearch input {
+    font-size: 16px;
+  }
+  .drawerFilters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+  .drawerHeader,
+  .drawerBody {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .impactFooter button {
+    flex: 1 1 140px;
+    min-height: 44px;
+  }
+  .barGroup button {
+    min-height: 44px;
+  }
+}

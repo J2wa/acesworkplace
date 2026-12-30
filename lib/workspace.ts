@@ -18,7 +18,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
   }
   const optTablesRes = await client.execute(
-    "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing','work_account_controls','work_account_credentials','project_account_claiming','approved_shared_accounts','dedicated_accounts','wz_spaces','wz_roles')",
+    "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing','work_account_controls','work_account_credentials','project_account_claiming','approved_shared_accounts','dedicated_accounts','wz_spaces','wz_roles','user_onboarding','contract_templates','contract_assignments','contract_signatures','wz_recruitment_onboardings')",
   );
   const optNames = new Set(optTablesRes.rows.map(r => String(r.name)));
   const hasUserProfiles = optNames.has('user_profiles');
@@ -34,6 +34,12 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const hasDedicatedAccountsView = optNames.has('dedicated_accounts');
   const hasWzSpaces = optNames.has('wz_spaces');
   const hasWzRoles = optNames.has('wz_roles');
+  const hasUserOnboarding = optNames.has('user_onboarding');
+  const hasContracts =
+    optNames.has('contract_templates') &&
+    optNames.has('contract_assignments') &&
+    optNames.has('contract_signatures');
+  const hasWzRecruitmentOnboardings = optNames.has('wz_recruitment_onboardings');
 
   const range = workspaceRange(q), lightTasks = q?.get('view') === 'tasks';
   const where = u.role === 'ADMIN' ? '' : ' WHERE t.user_id=?', args = u.role === 'ADMIN' ? [] : [u.id];
@@ -47,7 +53,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const isAdmin = u.role === 'ADMIN';
   const checkSuperAdmin = isAdmin && reserved(u.email ?? '');
 
-  const userPhotoSelect = `${hasUserProfiles ? 'up.photo_updated_at' : 'NULL'} AS photo_updated_at, ${hasWzStaff ? 'ws.photo' : 'NULL'} AS staff_photo`;
+  const userPhotoSelect = `${hasUserProfiles ? 'up.photo_updated_at' : 'NULL'} AS photo_updated_at, ${hasWzStaff ? 'ws.photo' : 'NULL'} AS staff_photo${isAdmin && hasWzStaff ? ', ws.department, ws.position, ws.employment, ws.availability, ws.code' : ''}`;
   const userPhotoJoins = `${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=users.id' : ''}${hasWzStaff ? ' LEFT JOIN wz_staff ws ON ws.user_id=users.id' : ''}`;
 
   const invoiceMetaCols = hasInvoiceMeta
@@ -91,6 +97,22 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       : '0 AS shared,',
     '(SELECT COUNT(*) FROM account_assignments aa WHERE aa.account_id=accounts.id) AS owners_count,',
   ].join('');
+  const pendingOnboardingClauses: string[] = [];
+  if (hasUserOnboarding) {
+    pendingOnboardingClauses.push(
+      'EXISTS(SELECT 1 FROM user_onboarding uo WHERE uo.user_id=u.id AND uo.require_password_change=1)',
+    );
+  }
+  if (hasContracts) {
+    pendingOnboardingClauses.push(
+      'EXISTS(SELECT 1 FROM contract_templates ct WHERE NOT EXISTS(SELECT 1 FROM contract_assignments ca JOIN contract_signatures cs ON cs.assignment_id=ca.id WHERE ca.template_id=ct.id AND ca.user_id=u.id))',
+    );
+  }
+  if (hasWzRecruitmentOnboardings) {
+    pendingOnboardingClauses.push(
+      "EXISTS(SELECT 1 FROM wz_recruitment_onboardings ro WHERE ro.workzone_user_id=u.id AND ro.status IN ('shortlisted','onboarding_invited','email_verified','contract_pending','ready_for_activation'))",
+    );
+  }
   const buildBatch = () => {
     const entries: { key: string; s: ReturnType<typeof stmt> }[] = [
       { key: 'due', s: stmt("SELECT 1 FROM task_pool WHERE status='CLAIMED' AND overdue=0 AND deadline_at<=? LIMIT 1", Date.now()) },
@@ -130,6 +152,14 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       entries.push(
         { key: 'clientRates', s: stmt('SELECT * FROM project_client_rates') },
       );
+      if (pendingOnboardingClauses.length > 0) {
+        entries.push({
+          key: 'pendingOnboarding',
+          s: stmt(
+            `SELECT u.id FROM users u WHERE u.role='EMPLOYEE' AND u.active=1 AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id) AND (${pendingOnboardingClauses.join(' OR ')})`,
+          ),
+        });
+      }
       if (!lightTasks) {
         entries.push({ key: 'workClientRates', s: stmt('SELECT * FROM work_client_rates') });
       }
@@ -163,6 +193,15 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       active: r.active,
       deleted_at: r.deleted_at,
       photo,
+      ...(isAdmin && hasWzStaff
+        ? {
+            department: r.department ?? '',
+            position: r.position ?? '',
+            employment: r.employment ?? '',
+            availability: r.availability ?? '',
+            code: r.code ?? '',
+          }
+        : {}),
     };
   });
   const currentUserPhoto = users.find(r => String(r.id) === u.id)?.photo ?? null;
@@ -275,6 +314,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       };
     }
     result.payout_status_by_user = payout_status_by_user;
+    result.pending_onboarding_user_ids = (rows.pendingOnboarding ?? []).map(r => String(r.id));
 
     const clientRates = rows.clientRates;
     const linkedProjects = new Set<string>();
