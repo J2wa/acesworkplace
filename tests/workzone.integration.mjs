@@ -494,6 +494,25 @@ try {
   assert(allocations[0].end_ms <= allocations[1].start_ms);
   assert.equal((await db.execute({sql:'SELECT COUNT(*) AS n FROM task_hour_reviews WHERE task_id IN (?,?)',args:[zeroId,secondId]})).rows[0].n,0);
   assert.equal((await db.execute({sql:"SELECT COUNT(*) AS n FROM audit_log WHERE action='admin_allocated' AND entity_id IN (?,?)",args:allocations.map(t=>t.id)})).rows[0].n,2);
+  // Admin defaults to 'Admin' without explicit wz_roles, and soft-deleted members are excluded from project size.
+  const ownerId = (await db.execute({ sql: 'SELECT id FROM users WHERE email=?', args: [owner] })).rows[0].id;
+  const [deletedUid] = await add('deleted-member@example.test');
+  await db.batch(
+    [
+      { sql: 'INSERT INTO project_assignments(project_id,user_id) VALUES(?,?)', args: [allocatedProject, deletedUid] },
+      {
+        sql: "INSERT INTO deleted_records(entity,entity_id,deleted_at,deleted_by,previous_state) VALUES('users',?,?,?,'{}')",
+        args: [deletedUid, Date.now(), ownerId],
+      },
+    ],
+    'write',
+  );
+  const adminAllocProj = (await get(admin, '', 'Home')).projects.find((x) => x.id === allocatedProject);
+  const employeeAllocProj = (await get(employee, '', 'Home')).projects.find((x) => x.id === allocatedProject);
+  assert.equal(adminAllocProj.my_role, 'Admin');
+  assert.equal(adminAllocProj.size, 1);
+  assert.equal(employeeAllocProj.my_role, 'Contributor');
+  assert.equal(employeeAllocProj.size, 1);
   console.log(
     'PASS',
     checks,

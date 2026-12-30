@@ -817,7 +817,7 @@ export default function PayrollPanel({
       )}
       <section className="card">
         <div className="table-scroll">
-          <table>
+          <table className="invoices-table">
             <thead>
               <tr>
                 <th>Invoice</th>
@@ -843,8 +843,8 @@ export default function PayrollPanel({
                         {invoice.meta_project_name ? ` · ${invoice.meta_project_name}` : ''}
                       </small>
                     </td>
-                    <td>{invoice.employee_name}</td>
-                    <td className="tabular">{formatManilaDateTime(Number(invoice.paid_at))}</td>
+                    <td className="invoice-emp-cell">{invoice.employee_name}</td>
+                    <td className="tabular invoice-date-cell">{formatManilaDateTime(Number(invoice.paid_at))}</td>
                     <td className="tabular">{fmt(invoice.total_cents)}</td>
                     <td>{invoice.reference || '—'}</td>
                     <td>
