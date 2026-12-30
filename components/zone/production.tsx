@@ -38,7 +38,6 @@ import {
   type Props,
   type Row,
   type KpiItem,
-  format,
   formatRange,
   shortDate,
   phase,
@@ -54,6 +53,9 @@ import {
   type ChartPoint,
 } from './shared';
 import { csv } from '@/lib/core.mjs';
+import { formatManilaDateTime } from '@/lib/status-labels';
+import StatusBadge from '../status-badge';
+import QaPerformancePanel from '../qa-performance-panel';
 
 export function Production({
   d,
@@ -64,7 +66,18 @@ export function Production({
   quality,
   hideSubmissions = false,
   user,
-}: Props & { open: (kind: string, label?: string) => void; quality: boolean; hideSubmissions?: boolean; user: string }) {
+  current,
+  now = 0,
+  onEditReturnedTask,
+}: Props & {
+  open: (kind: string, label?: string) => void;
+  quality: boolean;
+  hideSubmissions?: boolean;
+  user: string;
+  current?: Row;
+  now?: number;
+  onEditReturnedTask?: (task: Row) => void;
+}) {
   const [board, setBoard] = useState(true),
     [selected, setSelected] = useState<string[]>([]),
     [item, setItem] = useState<Row | null>(null),
@@ -72,10 +85,18 @@ export function Production({
     [statusFilter, setStatusFilter] = useState(''),
     [search, setSearch] = useState(''),
     [reviewerFilter, setReviewerFilter] = useState(''),
+    [categoryFilter, setCategoryFilter] = useState(''),
     [selectedQueue, setSelectedQueue] = useState<string[]>([]),
     [bulkReviewer, setBulkReviewer] = useState(''),
+    [bulkReviewOpen, setBulkReviewOpen] = useState(false),
+    [bulkScore, setBulkScore] = useState(''),
+    [bulkCategory, setBulkCategory] = useState(''),
+    [bulkDecision, setBulkDecision] = useState<'Feedback' | 'Revision' | 'Approve' | 'Escalate'>('Feedback'),
+    [bulkFeedback, setBulkFeedback] = useState(''),
     [bulkBusy, setBulkBusy] = useState(false),
     [bulkMsg, setBulkMsg] = useState(''),
+    [historyDecision, setHistoryDecision] = useState(''),
+    [historySearch, setHistorySearch] = useState(''),
     [showAllocate, setShowAllocate] = useState(false);
 
   const jobs: Row[] = d.jobs.slice(0, 100);
@@ -173,6 +194,7 @@ export function Production({
     const q = search.trim().toLowerCase();
     return sampledQueue.filter((t) => {
       if (statusFilter && t.status !== statusFilter) return false;
+      if (categoryFilter && String(t.category ?? '').trim() !== categoryFilter) return false;
       if (reviewerFilter === '__unassigned' && t.assigned_qa) return false;
       if (reviewerFilter && reviewerFilter !== '__unassigned' && t.assigned_qa !== reviewerFilter)
         return false;
@@ -182,7 +204,7 @@ export function Production({
       }
       return true;
     });
-  }, [sampledQueue, statusFilter, reviewerFilter, search]);
+  }, [sampledQueue, statusFilter, categoryFilter, reviewerFilter, search]);
 
   const hasExtraFields = filteredQueue.some((t) => details(t));
   const hasReviewMeta = filteredQueue.some((t) => t.score != null || t.category || t.feedback);
@@ -228,6 +250,73 @@ export function Production({
     if (failed) parts.push(`${failed} failed`);
     setBulkMsg(parts.join(' · ') + '.');
   }
+
+  async function applyBulkReview(e: React.FormEvent) {
+    e.preventDefault();
+    const targets = queue.filter((t) => selectedQueue.includes(t.id) && t.status === 'PENDING');
+    if (!targets.length) return;
+    const score = Number(bulkScore);
+    if (!Number.isInteger(score) || score < 0 || score > 100) {
+      setBulkMsg('Enter a whole-number score between 0 and 100.');
+      return;
+    }
+    const threshold = Number(d.config?.threshold ?? 0);
+    if (bulkDecision === 'Approve' && score < threshold) {
+      setBulkMsg(`Score ${score}% is below the project approval threshold (${threshold}%).`);
+      return;
+    }
+    if (!bulkFeedback.trim()) {
+      setBulkMsg('Enter feedback before applying a bulk review.');
+      return;
+    }
+    setBulkBusy(true);
+    setBulkMsg('');
+    let ok = 0,
+      skipped = 0,
+      failed = 0;
+    for (const t of targets) {
+      if (String(t.user_id) === String(user)) {
+        skipped++;
+        continue;
+      }
+      try {
+        await api(p, 'review', {
+          task: t.id,
+          version: t.version,
+          score,
+          category: bulkCategory.trim(),
+          feedback: bulkFeedback.trim(),
+          decision: bulkDecision,
+        });
+        ok++;
+      } catch {
+        failed++;
+      }
+    }
+    setSelectedQueue([]);
+    setBulkBusy(false);
+    setBulkReviewOpen(false);
+    setBulkScore('');
+    setBulkCategory('');
+    setBulkFeedback('');
+    refresh();
+    const parts = [`Reviewed ${ok} submission${ok === 1 ? '' : 's'} (${bulkDecision})`];
+    if (skipped) parts.push(`${skipped} skipped (own task)`);
+    if (failed) parts.push(`${failed} failed`);
+    setBulkMsg(parts.join(' · ') + '.');
+  }
+
+  const filteredReviews = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return ((d.reviews ?? []) as Row[]).filter((r) => {
+      if (historyDecision && String(r.decision) !== historyDecision) return false;
+      if (q) {
+        const hay = [r.video_id, r.name, r.category, r.feedback, r.decision].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [d.reviews, historyDecision, historySearch]);
 
   return (
     <>
@@ -414,6 +503,20 @@ export function Production({
         </article>
       )}
 
+      {quality && (
+        <QaPerformancePanel
+          d={d}
+          p={p}
+          current={current}
+          userId={user}
+          now={now}
+          save={save}
+          onFilterCategory={setCategoryFilter}
+          activeCategory={categoryFilter}
+          onEditReturnedTask={onEditReturnedTask}
+        />
+      )}
+
       {(!hideSubmissions || quality) && (
       <article className="z-card">
         <div className="z-card-head z-card-head--row">
@@ -460,6 +563,15 @@ export function Production({
             onChange={setStatusFilter}
           />
           <div className="z-toolbar-controls">
+            {categoryFilter && (
+              <button
+                type="button"
+                className="qa-active-filter-chip"
+                onClick={() => setCategoryFilter('')}
+              >
+                Category: {categoryFilter} <X size={13} aria-hidden="true" />
+              </button>
+            )}
             <label className="z-search-field">
               <Search size={15} aria-hidden="true" />
               <input
@@ -494,34 +606,122 @@ export function Production({
           </div>
         )}
 
-        {d.manage && selectedQueue.length > 0 && (
-          <div className="z-bulk-bar" role="region" aria-label="Bulk reviewer assignment">
-            <span className="z-bulk-count">
-              <CheckCircle2 size={15} /> {selectedQueue.length} selected
-            </span>
-            <select
-              aria-label="Select reviewer for selected tasks"
-              value={bulkReviewer}
-              onChange={(e) => setBulkReviewer(e.target.value)}
-            >
-              <option value="">Project queue</option>
-              {reviewers.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="z-primary"
-              disabled={bulkBusy}
-              onClick={() => void assignSelectedReviewers()}
-            >
-              {bulkBusy ? 'Assigning…' : 'Assign reviewer'}
-            </button>
-            <button type="button" className="z-btn-ghost" onClick={() => setSelectedQueue([])}>
-              Clear
-            </button>
+        {(d.manage || d.review || d.lead) && selectedQueue.length > 0 && (
+          <div className="qa-bulk-wrap" role="region" aria-label="Bulk QA controls">
+            <div className="z-bulk-bar">
+              <span className="z-bulk-count">
+                <CheckCircle2 size={15} /> {selectedQueue.length} selected
+              </span>
+              {d.manage && (
+                <>
+                  <select
+                    aria-label="Select reviewer for selected tasks"
+                    value={bulkReviewer}
+                    onChange={(e) => setBulkReviewer(e.target.value)}
+                  >
+                    <option value="">Project queue</option>
+                    {reviewers.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="z-primary"
+                    disabled={bulkBusy}
+                    onClick={() => void assignSelectedReviewers()}
+                  >
+                    {bulkBusy ? 'Assigning…' : 'Assign reviewer'}
+                  </button>
+                </>
+              )}
+              {(d.review || d.lead) && quality && (
+                <button
+                  type="button"
+                  className={bulkReviewOpen ? 'z-btn-active' : 'z-btn-subtle'}
+                  aria-expanded={bulkReviewOpen}
+                  onClick={() => setBulkReviewOpen((v) => !v)}
+                >
+                  Bulk review
+                </button>
+              )}
+              <button
+                type="button"
+                className="z-btn-ghost"
+                onClick={() => {
+                  setSelectedQueue([]);
+                  setBulkReviewOpen(false);
+                }}
+              >
+                Clear
+              </button>
+            </div>
+            {bulkReviewOpen && (d.review || d.lead) && quality && (
+              <form className="z-panel-form qa-bulk-review-form" onSubmit={applyBulkReview}>
+                <div className="form-grid">
+                  <label className="field">
+                    Score (0–100)
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      required
+                      value={bulkScore}
+                      onChange={(e) => setBulkScore(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    Category
+                    <input
+                      maxLength={150}
+                      placeholder="e.g. Labeling accuracy"
+                      value={bulkCategory}
+                      onChange={(e) => setBulkCategory(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    Decision
+                    <select
+                      value={bulkDecision}
+                      onChange={(e) =>
+                        setBulkDecision(e.target.value as 'Feedback' | 'Revision' | 'Approve' | 'Escalate')
+                      }
+                    >
+                      <option value="Feedback">Feedback</option>
+                      <option value="Escalate">Escalate</option>
+                      {d.review && <option value="Revision">Revision</option>}
+                      {d.approve && <option value="Approve">Approve</option>}
+                    </select>
+                  </label>
+                </div>
+                <label className="field">
+                  Feedback
+                  <textarea
+                    rows={2}
+                    required
+                    maxLength={2000}
+                    placeholder="Shared feedback for the selected pending submissions…"
+                    value={bulkFeedback}
+                    onChange={(e) => setBulkFeedback(e.target.value)}
+                  />
+                </label>
+                <div className="heading-actions">
+                  <button type="submit" className="z-primary" disabled={bulkBusy}>
+                    {bulkBusy ? 'Applying…' : `Apply bulk ${bulkDecision.toLowerCase()}`}
+                  </button>
+                  <button
+                    type="button"
+                    className="z-btn-ghost"
+                    disabled={bulkBusy}
+                    onClick={() => setBulkReviewOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
 
@@ -580,10 +780,24 @@ export function Production({
 
         <Table
           rowKey={(t) => t.id}
-          selectedIds={d.manage ? selectedQueue : undefined}
-          onToggleRow={d.manage ? (id) => setSelectedQueue((prev) => toggle(prev, id)) : undefined}
-          onToggleAll={d.manage ? (next) => setSelectedQueue(next) : undefined}
-          canSelect={d.manage ? (t) => t.status === 'PENDING' : undefined}
+          selectedIds={d.manage || (quality && (d.review || d.lead)) ? selectedQueue : undefined}
+          onToggleRow={
+            d.manage || (quality && (d.review || d.lead))
+              ? (id) => setSelectedQueue((prev) => toggle(prev, id))
+              : undefined
+          }
+          onToggleAll={
+            d.manage || (quality && (d.review || d.lead))
+              ? (next) => setSelectedQueue(next)
+              : undefined
+          }
+          canSelect={
+            d.manage
+              ? (t) => t.status === 'PENDING'
+              : quality && (d.review || d.lead)
+                ? (t) => t.status === 'PENDING' && String(t.user_id) !== String(user)
+                : undefined
+          }
           columns={tableColumns}
           rows={filteredQueue.map((t) => ({
             ...t,
@@ -640,18 +854,19 @@ export function Production({
           }}
           emptyTitle="No submissions match"
           emptyHint={
-            statusFilter || search || reviewerFilter
-              ? 'Try clearing your search or status filter.'
+            statusFilter || search || reviewerFilter || categoryFilter
+              ? 'Try clearing your search, category, or status filter.'
               : 'Submissions logged in this project will appear here.'
           }
           emptyAction={
-            statusFilter || search || reviewerFilter ? (
+            statusFilter || search || reviewerFilter || categoryFilter ? (
               <button
                 type="button"
                 onClick={() => {
                   setStatusFilter('');
                   setSearch('');
                   setReviewerFilter('');
+                  setCategoryFilter('');
                 }}
               >
                 Clear filters
@@ -660,30 +875,81 @@ export function Production({
           }
         />
 
-        {quality && (
-          <details className="z-disclosure">
-            <summary>Review history</summary>
-            <div className="z-disclosure-body">
-              <Table
-                compact
-                rows={
-                  d.reviews?.map((r: Row) => ({
-                    ...r,
-                    _created: String(r.created || ''),
-                    created: format(r.created),
-                  })) || []
-                }
-                columns={['video_id', 'name', 'created', 'score', 'category', 'feedback', 'decision']}
-                render={{
-                  video_id: (r) => <span className="z-id-chip">{r.video_id}</span>,
-                }}
-                emptyTitle="No reviews recorded yet"
-                emptyHint="Completed QA reviews will appear in this log."
-              />
-            </div>
-          </details>
-        )}
       </article>
+      )}
+
+      {quality && (
+        <article className="z-card qa-history-card" aria-label="Previous corrections and audit history">
+          <div className="z-card-head z-card-head--row">
+            <div className="z-head-inline">
+              <h2>Previous corrections &amp; audit history</h2>
+              <span className="z-count-pill">{filteredReviews.length}</span>
+            </div>
+            <label className="z-search-field">
+              <Search size={15} aria-hidden="true" />
+              <input
+                aria-label="Search review history"
+                placeholder="Search task, reviewer, or feedback"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="z-toolbar">
+            <FilterChips
+              label="Filter history by decision"
+              options={[
+                { value: '', label: 'All', count: (d.reviews ?? []).length },
+                { value: 'Approve', label: 'Approve', tone: 'green' },
+                { value: 'Revision', label: 'Revision', tone: 'amber' },
+                { value: 'Escalate', label: 'Escalate', tone: 'red' },
+                { value: 'Feedback', label: 'Feedback' },
+              ]}
+              value={historyDecision}
+              onChange={setHistoryDecision}
+            />
+          </div>
+          <Table
+            compact
+            rows={filteredReviews.map((r: Row) => ({
+              ...r,
+              _created: String(r.created || ''),
+              created: formatManilaDateTime(Number(r.created)),
+            }))}
+            columns={['video_id', 'name', 'created', 'score', 'category', 'feedback', 'decision']}
+            render={{
+              video_id: (r) => <span className="z-id-chip">{r.video_id}</span>,
+              score: (r) => {
+                const target = Number(d.config?.threshold ?? 0);
+                const val = Number(r.score);
+                if (r.score == null || !Number.isFinite(val)) return '—';
+                return (
+                  <span className={`tabular${target > 0 ? (val >= target ? ' qa-good' : ' qa-warn') : ''}`}>
+                    {val}%{target > 0 ? ` / ${target}%` : ''}
+                  </span>
+                );
+              },
+              decision: (r) => {
+                const dec = String(r.decision || 'Feedback');
+                const tone =
+                  dec === 'Approve'
+                    ? 'approved'
+                    : dec === 'Revision'
+                      ? 'returned'
+                      : dec === 'Escalate'
+                        ? 'failed'
+                        : 'claimed';
+                return <StatusBadge label={dec} tone={tone} />;
+              },
+            }}
+            emptyTitle="No reviews match"
+            emptyHint={
+              historyDecision || historySearch
+                ? 'Try clearing your history search or decision filter.'
+                : 'Completed QA reviews and corrections will appear in this log.'
+            }
+          />
+        </article>
       )}
     </>
   );

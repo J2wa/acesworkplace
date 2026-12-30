@@ -195,3 +195,16 @@ export function formatManilaWeekRange(weekStartDate: string, weekEndDate: string
   const endLabel = formatManilaDate(weekEndDate, true);
   return `${startLabel} – ${endLabel} (PHT, UTC+8)`;
 }
+
+export const MASKED_CURRENCY = '₱••••••';
+
+const PHP_CURRENCY = new Intl.NumberFormat('en-PH', {
+  style: 'currency',
+  currency: 'PHP',
+});
+
+export function formatCurrencyMasked(cents: number, hidden: boolean): string {
+  if (hidden) return MASKED_CURRENCY;
+  return PHP_CURRENCY.format((Number.isFinite(cents) ? cents : 0) / 100);
+}
+
