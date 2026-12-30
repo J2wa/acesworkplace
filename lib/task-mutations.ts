@@ -1,10 +1,10 @@
 import type { Transaction } from '@libsql/client';
 import { getClient } from './database';
-import { audit, fail, stmt } from './auth';
-import { day, midnight, parseDuration } from './core.mjs';
+import { audit, fail, id, stmt } from './auth';
+import { allocateTaskTime, day, midnight, parseDuration } from './core.mjs';
 import { ensureClaimDetailsSchema } from './claim-details-schema.mjs';
 type User = {id:string;role:string};
-type LogRow = {id:string;user_id:string;version:number;date:string;status:string;project_id:string;account_id:string;video_id:string;pay_basis:string;notes:string;start_ms:number;end_ms:number|null};
+type LogRow = {id:string;user_id:string;version:number;date:string;status:string;project_id:string;account_id:string;video_id:string;pay_basis:string;rate_cents:number;notes:string;start_ms:number;end_ms:number|null};
 type EditInput = {id?:string;version?:number;project_id:string;account_id:string;user_id?:string;status:string;minutes:number;date:string;video_id:string;duration?:string;notes:string};
 const read = async (tx: Transaction, sql: string, ...args: (string | number)[]) => (await tx.execute({sql,args})).rows as unknown as LogRow[];
 const one = async (tx: Transaction, sql: string, ...args: (string | number)[]) => (await read(tx,sql,...args))[0];
@@ -100,18 +100,35 @@ export async function editTask(user: User,b: EditInput) {
     try {
         const old = await one(tx,'SELECT * FROM task_entries WHERE id=?',b.id!);
         if (!old) fail('Task not found.',404);
-        await unlocked(tx,old,user,b.version,false);
+        const linked = await unlocked(tx,old,user,b.version,false);
         if (b.project_id !== old.project_id) fail('Project cannot change on an existing task.');
         if (b.user_id && b.user_id !== old.user_id) fail('The annotator cannot change on an existing task.');
         if (user.role !== 'ADMIN' && !['PENDING','SKIPPED (NO CHANGES)'].includes(b.status)) fail('Only coordinators can approve or return tasks.',403);
-        if (b.minutes > 0) fail('Edit working time in Timesheets to avoid double counting.');
+        if (b.minutes > 0) {
+            if (user.role !== 'ADMIN' || linked.length || old.status !== 'PENDING' || b.status !== 'PENDING' || old.pay_basis === 'TASK') fail('Only an administrator may allocate minutes to an existing pending task with no linked hours.',409);
+            if (b.date !== old.date || b.account_id !== old.account_id || b.video_id !== old.video_id) fail('Allocate minutes without changing the date, account, or task ID.',409);
+        }
         if (!await one(tx,"SELECT 1 FROM projects p JOIN accounts a ON a.project_id=p.id WHERE p.id=? AND p.status='active' AND a.id=? AND a.active=1 AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=a.id) AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=p.id)",b.project_id,b.account_id)) fail('Choose an active account for this project.');
         if (user.role !== 'ADMIN' && (!await one(tx,'SELECT 1 FROM account_assignments WHERE account_id=? AND user_id=?',b.account_id,user.id) || !await one(tx,'SELECT 1 FROM project_assignments WHERE project_id=? AND user_id=?',b.project_id,user.id))) fail('You are not assigned to this account or project.',403);
         await unlockedWeek(tx,old.user_id,midnight(b.date),midnight(b.date)+1);
         if (await one(tx,'SELECT 1 FROM task_entries WHERE project_id=? AND account_id=? AND video_id=? AND id!=?',b.project_id,b.account_id,b.video_id,b.id!)) fail('This task ID already exists in this project and account.',409);
         const seconds = old.pay_basis === 'VIDEO_HOUR' ? parseDuration(b.duration) : 0;
         const after = {...old,date:b.date,account_id:b.account_id,video_id:b.video_id,duration_seconds:seconds,status:b.status,notes:b.notes,version:old.version+1,updated_at:Date.now()};
-        await tx.batch([stmt('UPDATE task_entries SET date=?,account_id=?,video_id=?,duration_seconds=?,status=?,notes=?,version=?,updated_at=? WHERE id=?',after.date,after.account_id,after.video_id,seconds,after.status,after.notes,after.version,after.updated_at,old.id),audit(user,'task_entries',old.id,'updated',old,after)]);
+        const statements = [stmt('UPDATE task_entries SET date=?,account_id=?,video_id=?,duration_seconds=?,status=?,notes=?,version=?,updated_at=? WHERE id=?',after.date,after.account_id,after.video_id,seconds,after.status,after.notes,after.version,after.updated_at,old.id),audit(user,'task_entries',old.id,'updated',old,after)];
+        if (b.minutes > 0) {
+            const now = Date.now(), start = midnight(old.date);
+            const occupied = await read(tx,'SELECT start_ms,end_ms FROM time_entries WHERE user_id=? AND start_ms<? AND COALESCE(end_ms,?)>?',old.user_id,start+86400000,now,start);
+            let slots;
+            try { slots = allocateTaskTime(old.date,b.minutes,occupied,now); }
+            catch (error) { fail((error as Error).message); }
+            for (const slot of slots) {
+                await unlockedWeek(tx,old.user_id,slot.start_ms,slot.end_ms);
+                const eid = id(), note = 'Admin-assigned task minutes: automatically allocated; not exact clock times.';
+                statements.push(stmt("INSERT INTO time_entries(id,project_id,user_id,task_id,start_ms,end_ms,rate_cents,source,notes,created_at,pay_basis) VALUES(?,?,?,?,?,?,?,'task',?,?,?)",eid,old.project_id,old.user_id,old.id,slot.start_ms,slot.end_ms,old.rate_cents,note,now,old.pay_basis));
+                statements.push(audit(user,'time_entries',eid,'admin_allocated',null,{task_id:old.id,user_id:old.user_id,project_id:old.project_id,...slot,notes:note}));
+            }
+        }
+        await tx.batch(statements);
         await tx.commit();
     } catch(error) { await tx.rollback(); throw error; } finally {tx.close();}
 }
