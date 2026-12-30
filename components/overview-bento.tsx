@@ -1863,6 +1863,27 @@ export default function OverviewBento(props: OverviewBentoProps) {
                             </button>
                           ))}
                       </div>
+                      {focusCanTimer && !focusTracking && active && (
+                        <p className="project-action-hint" role="note" style={{ marginTop: 10 }}>
+                          Timer is currently running on{' '}
+                          <a href={path(String(active.project_id))} className="inline-link-btn">
+                            {String(project(String(active.project_id))?.name ?? 'another project').split(' – ')[0]}
+                          </a>{' '}
+                          ({duration((now - Number(active.start_ms)) / 1000)}) — stop it before starting a new session.
+                          {!inPreview && !busy && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="text-button inline-link-btn"
+                                onClick={() => void act('timer', { action: 'stop' }, false)}
+                              >
+                                Stop timer
+                              </button>
+                            </>
+                          )}
+                        </p>
+                      )}
                     </>
                   ) : (
                     <p className="current-work-empty">
