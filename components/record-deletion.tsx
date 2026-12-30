@@ -18,7 +18,7 @@ export default function RecordDeletion({ entity, id, label, deleted, onReload, o
             const result = await response.json();
             if (!response.ok) throw new Error(result.error ?? 'Unable to change this record.');
             onNotice(result.message); setOpen(false);
-            try { await onReload(); } catch { setError('Saved. Refresh Workhub to see the updated list.'); }
+            try { await onReload(); } catch { setError('Saved. Refresh Workzone to see the updated list.'); }
         } catch (failure) { setError((failure as Error).message); }
         finally { setBusy(false); }
     }

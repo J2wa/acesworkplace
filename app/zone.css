@@ -184,15 +184,15 @@
 }
 
 .zone button.z-primary {
-  background: linear-gradient(180deg, #2d6bf3, #1b54d1);
-  border-color: #1b54d1;
+  background: var(--primary-bg);
+  border-color: var(--primary-bg);
   color: #fff;
-  box-shadow: 0 1px 2px rgba(10, 53, 148, 0.25);
+  box-shadow: var(--shadow-xs);
 }
 
 .zone button.z-primary:hover {
-  background: #184dc3;
-  border-color: #184dc3;
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 
 .zone button.z-btn-subtle,
@@ -835,10 +835,17 @@
   place-items: center;
   border-radius: 50%;
   font-weight: 700;
+  background: hsl(var(--avatar-hue, 217) 75% 92%);
+  color: hsl(var(--avatar-hue, 217) 58% 30%);
   background-size: cover;
   background-position: center;
   flex-shrink: 0;
   user-select: none;
+}
+
+[data-theme='dark'] .z-avatar {
+  background: hsl(var(--avatar-hue, 217) 34% 24%);
+  color: hsl(var(--avatar-hue, 217) 88% 84%);
 }
 
 .z-avatar--xs {
@@ -2080,7 +2087,7 @@ a.z-compact-row:hover {
 
 .z-tabs {
   position: sticky;
-  top: 64px;
+  top: var(--header-height);
   z-index: 4;
   display: flex;
   align-items: center;
@@ -3082,12 +3089,149 @@ a.z-compact-row:hover {
 
 .topnav-shell .sidebar nav {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.topnav-shell .sidebar nav button {
-  min-height: 36px;
+.sidebar-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.sidebar-nav-group:first-child {
+  margin-top: 0;
+}
+
+.sidebar-nav-group__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--subtle);
+  text-align: left;
+  transition: color 0.15s, background 0.15s;
+}
+
+.sidebar-nav-group__toggle:hover {
+  color: var(--text-2);
+  background: var(--hover);
+}
+
+.sidebar-nav-group__toggle svg {
+  color: var(--subtle);
+  transition: transform 0.16s var(--ease);
+  flex-shrink: 0;
+}
+
+.sidebar-nav-group__toggle[aria-expanded='false'] svg {
+  transform: rotate(-90deg);
+}
+
+.sidebar-nav-group__items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar-shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.sidebar-shortcuts__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--subtle);
+  padding: 4px 10px 2px;
+}
+
+.sidebar-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sidebar-shortcut-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-shortcut-row > button:first-child span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-shortcut-star {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--subtle);
+}
+
+.sidebar-shortcut-star:hover,
+.sidebar-shortcut-star.is-active {
+  color: var(--warning);
+  background: var(--hover);
+}
+
+.z-fav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.z-fav-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.z-fav-btn[aria-pressed='true'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
+  background: var(--warning-soft);
+}
+
+.topnav-shell .sidebar nav .sidebar-nav-item {
   font-size: 13px;
-  padding: 8px 12px;
+  padding: 8px 10px;
+}
+
+.topnav-shell .sidebar nav .sidebar-nav-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topnav-shell .sidebar-bottom {
@@ -3096,7 +3240,18 @@ a.z-compact-row:hover {
 }
 
 .topnav-shell .sidebar .brand aces-logo.aces-logo {
-  width: 76px;
+  width: 84px;
+}
+
+.access-restricted-card {
+  max-width: 520px;
+  margin: 48px auto;
+  padding: 32px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
 }
 
 .company-notice {
@@ -3147,6 +3302,9 @@ a.z-compact-row:hover {
    Responsive Breakpoints
    ============================================================================ */
 @media (min-width: 1025px) {
+  .topnav-shell .sidebar nav button {
+    min-height: 36px;
+  }
   .topnav-shell.z-open .sidebar.mobile-drawer {
     display: flex;
     position: fixed;
@@ -3154,13 +3312,13 @@ a.z-compact-row:hover {
     top: 0;
     bottom: 0;
     transform: none;
-    width: 228px;
+    width: var(--sidebar-width);
     visibility: visible;
     flex-direction: column;
   }
   .topnav-shell.z-open .main-shell {
-    margin-left: 228px;
-    width: calc(100% - 228px);
+    margin-left: var(--sidebar-width);
+    width: calc(100% - var(--sidebar-width));
   }
   .topnav-shell.z-open .brand-header,
   .topnav-shell .sidebar-close,
@@ -3168,14 +3326,40 @@ a.z-compact-row:hover {
     display: none;
   }
   .topnav-shell.z-open .sidebar .brand {
-    margin: 10px auto 15px;
+    margin: 8px auto 12px;
   }
   .topnav-shell.z-open .app-header__left .navigation-toggle {
     background: var(--green-soft);
     color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 25%, var(--line));
   }
   .topnav-shell .sidebar .nav-label {
     margin-top: 0;
+  }
+}
+
+@media (max-width: 1024px) {
+  .topnav-shell .sidebar nav button,
+  .topnav-shell .sidebar-bottom > button,
+  .sidebar-nav-group__toggle,
+  .sidebar-shortcut-star {
+    min-height: 44px;
+  }
+  .sidebar-shortcut-star {
+    width: 44px;
+  }
+  .z-finder > button,
+  .app-header__left .navigation-toggle {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+  }
+  .app-header__left .navigation-toggle {
+    width: 44px;
+  }
+  .z-fav-btn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -3242,6 +3426,9 @@ a.z-compact-row:hover {
   .z-finder {
     gap: 4px;
   }
+  .z-projects-sec .z-chip {
+    min-height: 44px;
+  }
   .app-header__inner,
   .app-header__right {
     gap: 8px;
@@ -3281,7 +3468,7 @@ a.z-compact-row:hover {
   }
   .z-quick-actions > .z-primary {
     width: 100%;
-    min-height: 42px;
+    min-height: 44px;
   }
   .z-quick-secondary {
     display: grid;
@@ -3293,6 +3480,9 @@ a.z-compact-row:hover {
   .z-quick-secondary a {
     width: 100%;
     justify-content: center;
+  }
+  .z-fav-btn span {
+    display: none;
   }
 
   /* Horizontal scroll strip for KPIs on Home */
@@ -3322,19 +3512,20 @@ a.z-compact-row:hover {
   }
 
   .z-tabs {
-    top: 56px;
+    top: var(--header-height);
   }
 
   /* Fixed Mobile Bottom Tab Bar */
   .z-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: center;
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 40;
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--line);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
@@ -3354,10 +3545,28 @@ a.z-compact-row:hover {
     padding: 4px 2px;
     cursor: pointer;
     min-height: 44px;
+    min-width: 0;
   }
 
   .z-bottom-nav button.is-active {
-    color: var(--blue);
+    color: var(--accent);
+  }
+
+  .z-bottom-nav button.is-primary {
+    color: var(--accent-strong);
+  }
+
+  .z-bottom-nav button.is-primary .z-bottom-nav-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    background: var(--primary-bg);
+    color: #fff;
+    box-shadow: var(--shadow-sm, var(--shadow));
+  }
+
+  .z-bottom-nav button.is-primary:disabled {
+    opacity: 0.48;
   }
 
   .z-bottom-nav-icon {
@@ -3375,7 +3584,7 @@ a.z-compact-row:hover {
     height: 16px;
     padding: 0 4px;
     border-radius: 999px;
-    background: var(--accent);
+    background: var(--primary-bg);
     color: #fff;
     font-size: 9.5px;
     font-weight: 700;
@@ -3385,15 +3594,15 @@ a.z-compact-row:hover {
   }
 
   .main-shell {
-    padding-bottom: calc(74px + env(safe-area-inset-bottom));
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
   }
 
   .main-shell .timer-bar {
-    bottom: calc(64px + env(safe-area-inset-bottom));
+    bottom: calc(68px + env(safe-area-inset-bottom));
   }
 
   .toast {
-    bottom: calc(136px + env(safe-area-inset-bottom));
+    bottom: calc(140px + env(safe-area-inset-bottom));
     z-index: 45;
   }
 }
@@ -3403,14 +3612,14 @@ a.z-compact-row:hover {
   .app-header .z-finder,
   .app-header__left,
   .app-header__right {
-    gap: 5px;
+    gap: 4px;
   }
   .app-header__inner {
-    padding: 0 12px;
-    gap: 6px;
+    padding: 0 8px;
+    gap: 4px;
   }
   .brand-header aces-logo.aces-logo {
-    width: 46px;
+    width: 44px;
   }
   .company-notice {
     display: grid;
@@ -3425,9 +3634,18 @@ a.z-compact-row:hover {
   }
 }
 
-@media (max-width: 355px) {
+@media (max-width: 380px) {
+  .app-header__inner {
+    padding: 0 6px;
+    gap: 3px;
+  }
+  .app-header .brand-header {
+    display: none;
+  }
   .app-header .account-trigger {
     padding: 4px;
+    min-width: 44px;
+    justify-content: center;
   }
   .account-trigger > svg {
     display: none;
@@ -3724,25 +3942,25 @@ a.z-compact-row:hover {
 }
 
 .zone button.z-btn-danger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #fff;
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
+  color: var(--danger-text);
 }
 
 .zone button.z-btn-danger:hover {
-  filter: brightness(0.94);
-  background: var(--danger);
-  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  color: var(--danger-text);
 }
 
 .zone button.z-pdf-remove-btn {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .zone button.z-pdf-remove-btn:hover {
-  border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .z-pdf-feedback {

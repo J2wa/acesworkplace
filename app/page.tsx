@@ -1,8 +1,20 @@
 'use client';
+import Link from 'next/link';
 import Zone,{Finder,zonePages,locationPage,CompanyNotice,MobileBottomNav,clearZoneCache} from '@/components/zone';
 import {fieldNames} from '@/lib/wz-common';
 import {jump,path} from '@/components/zone/shared';
-import {Home,Bell,Library,Building2,Contact,Upload,ChartColumn} from 'lucide-react';
+import {Home,Bell,Library,Building2,Contact,Upload,ChartColumn,Star,Receipt,KeyRound,Megaphone} from 'lucide-react';
+import {
+    NAV_PREFS_EVENT,
+    getSidebarOpen,
+    setSidebarOpen,
+    getCollapsedGroups,
+    setCollapsedGroups,
+    getFavoriteProjects,
+    toggleFavoriteProject,
+    getRecentProjects,
+    recordRecentProject,
+} from '@/lib/nav-preferences';
 import ProfileContracts, { EmployeeOnboarding } from '@/components/profile-contracts';
 import ProjectAccounts from '@/components/project-accounts';
 import ProjectActions from '@/components/project-actions';
@@ -71,7 +83,33 @@ function Avatar({ name, photo, small = false }: {
 export default function Workhub() {
     const [zoneProjects, setZoneProjects] = useState<Row[]>([]);
     const [route,setRoute]=useState({p:'',tab:'overview'}),[unread,setUnread]=useState(0);
-    useEffect(()=>{function sync(){const r=locationPage();setPage(r.page);setRoute(r);setMobile(false)}sync();window.addEventListener('popstate',sync);return()=>window.removeEventListener('popstate',sync)},[]);
+    const [financeSection, setFinanceSection] = useState<'earnings' | 'invoices' | 'history'>('earnings');
+    const [managementSection, setManagementSection] = useState<'projects' | 'accounts'>('projects');
+    const [collapsedGroups, setCollapsedGroupsState] = useState<Record<string, boolean>>({});
+    const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+    const [recentIds, setRecentIds] = useState<string[]>([]);
+    useEffect(() => {
+        const syncPrefs = () => {
+            setFavoriteIds(getFavoriteProjects());
+            setRecentIds(getRecentProjects());
+        };
+        setCollapsedGroupsState(getCollapsedGroups());
+        syncPrefs();
+        window.addEventListener(NAV_PREFS_EVENT, syncPrefs);
+        window.addEventListener('storage', syncPrefs);
+        return () => {
+            window.removeEventListener(NAV_PREFS_EVENT, syncPrefs);
+            window.removeEventListener('storage', syncPrefs);
+        };
+    }, []);
+    function toggleNavGroup(groupId: string) {
+        setCollapsedGroupsState(prev => {
+            const next = { ...prev, [groupId]: !prev[groupId] };
+            setCollapsedGroups(next);
+            return next;
+        });
+    }
+    useEffect(()=>{function sync(){const r=locationPage();if(r.p)setRecentIds(recordRecentProject(r.p));setPage(r.page);setRoute(r);setMobile(false)}sync();window.addEventListener('popstate',sync);return()=>window.removeEventListener('popstate',sync)},[]);
     const [data, setData] = useState<Row | null>(null), [mode, setMode] = useState('loading'), [auth, setAuth] = useState<Row>({}), [page, setPage] = useState('Overview'), [modal, setModal] = useState<Row | null>(null), [form, setForm] = useState<Row>({}), [toast, setToast] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false), [dark, setDark] = useState(false), [mobile, setMobile] = useState(false), [now, setNow] = useState(Date.now()), [search, setSearch] = useState(''), [tablePage, setTablePage] = useState(0), [groupBy, setGroupBy] = useState('employee'), [sort, setSort] = useState('date'), [reverse, setReverse] = useState(true), [week, setWeek] = useState(weekStart()), [timeUser, setTimeUser] = useState(''), [daily, setDaily] = useState(false), [selectedDay, setSelectedDay] = useState(day()), [auditRows, setAuditRows] = useState<Row[]>([]), [filters, setFilters] = useState<Row>({ from: weekStart(), to: day(), project: '', employee: '', account: '', status: '' });
     const [taskResult,setTaskResult] = useState<Row>({tasks:[],times:[],summaries:{},total:0});
     const [financeRange,setFinanceRange]=useState({from:addDays(day(),-29),to:day()});
@@ -106,17 +144,18 @@ export default function Workhub() {
     const [archiveView, setArchiveView] = useState(false);
     useEffect(() => { try { setHideTimer(localStorage.getItem('aces-hide-timer') === 'true'); } catch {} }, []);
     function toggleTimer(hidden: boolean) { setHideTimer(hidden); try { localStorage.setItem('aces-hide-timer', String(hidden)); } catch {} }
-    const [sidebarHidden, setSidebarHidden] = useState(true);
+    const [sidebarHidden, setSidebarHidden] = useState(false);
     useEffect(() => {
-        try { setSidebarHidden(localStorage.getItem('aces-show-sidebar') !== 'true'); } catch {}
+        setSidebarHidden(!getSidebarOpen());
     }, []);
     function toggleSidebar() {
         if (compactNavigation) { setMobile(true); return; }
-        try { localStorage.setItem('aces-show-sidebar', String(sidebarHidden)); } catch {}
-        setSidebarHidden(!sidebarHidden);
+        const nextHidden = !sidebarHidden;
+        setSidebarOpen(!nextHidden);
+        setSidebarHidden(nextHidden);
         setHeaderMenu(null);
     }
-    const [headerMenu, setHeaderMenu] = useState<'more' | 'account' | null>(null);
+    const [headerMenu, setHeaderMenu] = useState<'account' | null>(null);
     const navigationRef = useRef<HTMLElement>(null);
     const headerRef = useRef<HTMLElement>(null);
     const navigationOpen = compactNavigation ? mobile : !sidebarHidden;
@@ -152,7 +191,8 @@ export default function Workhub() {
         return () => { document.body.style.overflow = overflow; document.removeEventListener('keydown', keyboard); if (previous?.isConnected) previous.focus(); };
     }, [compactNavigation, mobile]);
     function closeNavigation() {
-        setMobile(false); if(!compactNavigation)setSidebarHidden(true);
+        setMobile(false);
+        if (!compactNavigation) { setSidebarOpen(false); setSidebarHidden(true); }
         requestAnimationFrame(() => document.getElementById('navigation-toggle')?.focus());
     }
     const [showDeletedAccounts,setShowDeletedAccounts] = useState(false);
@@ -183,9 +223,10 @@ export default function Workhub() {
     }, [restoreAttempt]);
     useEffect(() => {
         try {
-            const savedDark = localStorage.getItem('aces-theme') === 'dark';
-            setDark(savedDark);
-            document.documentElement.dataset.theme = savedDark ? 'dark' : 'light';
+            const saved = localStorage.getItem('aces-theme');
+            const initialDark = saved === 'dark' ? true : saved === 'light' ? false : (document.documentElement.dataset.theme === 'dark' || window.matchMedia('(prefers-color-scheme: dark)').matches);
+            setDark(initialDark);
+            document.documentElement.dataset.theme = initialDark ? 'dark' : 'light';
         } catch { }
         const tick = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(tick);
@@ -338,7 +379,7 @@ export default function Workhub() {
         } catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};
             setError(`${confirmed ? `Hours approval confirmed for ${confirmed} tasks. ` : ''}${e.message ?? 'Could not confirm the remaining approvals.'} Refresh the list before trying again.`);
         } finally {
-            try { await reload(); } catch { setError(previous => `${previous ? previous + ' ' : ''}The list could not refresh. Reload Workhub to see the latest approvals.`); }
+            try { await reload(); } catch { setError(previous => `${previous ? previous + ' ' : ''}The list could not refresh. Reload Workzone to see the latest approvals.`); }
             setHoursApprovalProgress(''); setBusy(false);
         }
     }
@@ -361,6 +402,7 @@ export default function Workhub() {
     const active = rawTimes.find((t: Row) => t.user_id === user.id && !t.end_ms), allowedProjects = projects.filter((p: Row) => p.status === 'active' && (isAdmin || data?.assignments.some((a: Row) => a.user_id === user.id && a.project_id === p.id)));
     const timerProjects = allowedProjects.filter((p: Row) => p.time_tracking_enabled === 1);
     function go(p: string,project='',tab='overview') {
+        if (project) setRecentIds(recordRecentProject(project));
         history.pushState(null,'',project?path(project,tab):jump(p));
         setRoute({p:project,tab});window.scrollTo(0,0);setPage(p); setMobile(false); setHeaderMenu(null); setSearch(''); }
     useEffect(() => {
@@ -726,21 +768,158 @@ export default function Workhub() {
     const title: Row = { Overview: isAdmin ? 'A clear view of your team.' : 'Make every hour count.', 'Task log': 'Good work, all in one place.', 'Task archive': 'Review your failed task submissions.', 'Available projects': 'Browse open internal projects and track your applications.', 'Database health': 'Monitor database capacity and hosted function usage.', Timesheets: 'Your time, accounted for.', Projects: 'Keep every project moving.', 'Project management': isAdmin ? 'Configure projects, direct employee assignments, and work accounts.' : 'Review your assigned projects and work accounts.', Team: 'The people behind the work.', Payroll: 'Your earnings, payments, and invoices.', 'Company profit': 'Client revenue, employee pay, and gross profit by project.', Profile: 'Your account and agreements.', Settings: 'Manage your Workzone preferences.' };
     const canManageWorkspace = isAdmin && !!data.super_admin && !inPreview;
     const roleNav = nav.filter(([n]) => (n !== 'Super Admin' || canManageWorkspace) && (isAdmin || !['Team','Company profit','Database health','Executive','Bulk'].includes(n)) && (n !== 'Available projects' || Boolean(data.capabilities?.projectMarketplace)));
-    const label = (n:string) => n==='Home' ? 'Company' : n==='Bulk' ? 'Bulk accounts' : n==='Executive' ? 'Executive dashboard' : n==='Project management' && !isAdmin ? 'Work accounts' : n;
-    const primary = new Set(['Overview','Projects','Task log','Timesheets','Payroll']);
-    const primaryNav = roleNav.filter(([n]) => primary.has(n));
-    const overflowNav = roleNav.filter(([n]) => !primary.has(n));
-    const adminOverflowSet = new Set(['Super Admin', ...(isAdmin ? ['Project management'] : []),'Team','Bulk','Executive','Company profit','Database health']);
-    const workzoneOverflow = overflowNav.filter(([n]) => !adminOverflowSet.has(n) && n !== 'Profile');
-    const adminOverflow = overflowNav.filter(([n]) => adminOverflowSet.has(n));
-    const profileOverflow = overflowNav.filter(([n]) => n === 'Profile');
-    const overflowActive = overflowNav.some(([n]) => n === page) || page === 'Settings';
-    return <div className={'app-shell topnav-shell ' + (sidebarHidden?'z-closed ':'z-open ') + (isAdmin ? 'is-admin-shell' : 'is-employee-shell')}>{!inPreview && <PresenceHeartbeat userId={mode==='live'?user.id:undefined}/>}{compactNavigation && mobile && <button className="sidebar-backdrop" aria-label="Close navigation" tabIndex={-1} onClick={() => setMobile(false)}/>}<aside id="workspace-navigation" ref={navigationRef} className={'sidebar mobile-drawer ' + (mobile ? 'mobile-open' : '')} inert={!navigationOpen} role={compactNavigation ? 'dialog' : undefined} aria-modal={compactNavigation && mobile ? true : undefined} aria-label="Workspace navigation"><button className="sidebar-close" onClick={closeNavigation}><PanelLeftClose size={18}/><span>Close menu</span><X size={16}/></button><a className="brand" href="#" onClick={e => { e.preventDefault(); go('Overview'); }}><aces-logo className="aces-logo" size="76" theme={dark ? 'dark' : 'light'} wordmark="show" data-animate="none"/></a><div className="nav-label">WORKSPACE</div><nav>{[primaryNav,workzoneOverflow,adminOverflow,profileOverflow].map((group,i)=>group.length ? <Fragment key={i}>{i>0 && <div className="nav-label">{['','MORE','ADMIN','ACCOUNT'][i]}</div>}{group.map(([n, Icon]) => <button key={n} aria-current={page===n?'page':undefined} className={page === n ? 'active' : ''} onClick={() => go(n)}><Icon size={19}/><span>{label(n)}</span>{n==='Notifications'&&unread>0&&<small>{unread}</small>}{n === 'Task log' && pending > 0 && <small>{pending}</small>}</button>)}</Fragment> : null)}</nav><div className="sidebar-bottom"><label className="timer-preference"><input type="checkbox" checked={hideTimer} onChange={e => toggleTimer(e.target.checked)}/>Hide floating timer</label>{hideTimer && <div className="sidebar-timer"><small className="sidebar-timer-status">{active ? `Running · ${duration((now - active.start_ms) / 1000)}` : "Timer controls"}</small><button className="button primary sidebar-timer-button" disabled={busy || (!active && !timerProjects.length)} onClick={() => { setMobile(false); if (active) { void act("timer", {action:"stop"}, false); } else { open("timer"); } }}>{active ? <Square size={15}/> : <Play size={15}/>} {active ? "Stop timer" : "Start timer"}</button><small className="sidebar-timer-hint">{active ? "Keeps running while hidden." : "Choose a project to track time."}</small></div>}<button className={page === 'Settings' ? 'active' : ''} onClick={() => go('Settings')}><Settings size={19}/>Settings</button><button onClick={() => { setMobile(false); open('help'); }}><HelpCircle size={19}/>Help &amp; quick guide<ArrowUpRight size={15}/></button><div className="user-footer"><Avatar name={user.name} photo={user.photo}/><div><b>{user.name}</b><small>{data.super_admin?'Super administrator':isAdmin ? 'Workspace admin' : 'Employee'}</small></div><button className="icon-button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={16}/></button></div></div></aside>
- <div className="main-shell" inert={compactNavigation && mobile}><header className="topbar app-header" ref={headerRef}><div className="app-header__inner"><div className="app-header__left"><button id="navigation-toggle" className="icon-button navigation-toggle" onClick={toggleSidebar} title={navigationOpen?'Hide navigation':'Show navigation'} aria-label={navigationOpen?'Hide navigation':'Open navigation'} aria-controls="workspace-navigation" aria-expanded={navigationOpen}><Menu size={20}/><span className="menu-label">Menu</span></button><a className="brand-header" href="#" aria-label="ACES Workzone overview" onClick={e => { e.preventDefault(); go('Overview'); }}><aces-logo className="aces-logo" size="68" theme={dark ? 'dark' : 'light'} wordmark="show" data-animate="none"/></a></div><div className="app-header__right"><nav className="header-nav-pill" aria-label="Primary workspace navigation">{primaryNav.map(([n]) => <button key={n} type="button" aria-current={page===n?'page':undefined} className={page === n ? 'active' : ''} onClick={() => go(n)}><span>{label(n)}</span>{n==='Notifications'&&unread>0&&<small>{unread}</small>}{n === 'Task log' && pending > 0 && <small className="tabular">{pending}</small>}</button>)}{overflowNav.length>0 && <div className="header-menu-wrap"><button type="button" className={'header-more-btn' + (overflowActive ? ' active' : '')} aria-haspopup="menu" aria-expanded={headerMenu === 'more'} onClick={() => setHeaderMenu(m => m === 'more' ? null : 'more')}><span>More</span><ChevronDown size={14}/></button>{headerMenu === 'more' && <div className="header-popover workspace-more" role="menu" aria-label="More pages">{workzoneOverflow.length > 0 && <><div className="popover-section-label">Workzone</div>{workzoneOverflow.map(([n, Icon]) => <button key={n} type="button" role="menuitem" className={page === n ? 'active' : ''} onClick={() => go(n)}><Icon size={16}/><span>{label(n)}</span></button>)}</>}{adminOverflow.length > 0 && <><div className="popover-divider"/><div className="popover-section-label">Admin</div>{adminOverflow.map(([n, Icon]) => <button key={n} type="button" role="menuitem" className={page === n ? 'active' : ''} onClick={() => go(n)}><Icon size={16}/><span>{label(n)}</span></button>)}</>}<div className="popover-divider"/><div className="popover-section-label">Account</div>{profileOverflow.map(([n, Icon]) => <button key={n} type="button" role="menuitem" className={page === n ? 'active' : ''} onClick={() => go(n)}><Icon size={16}/><span>{label(n)}</span></button>)}<button type="button" role="menuitem" className={page === 'Settings' ? 'active' : ''} onClick={() => go('Settings')}><Settings size={16}/><span>Settings</span></button><button type="button" role="menuitem" onClick={() => { setHeaderMenu(null); open('help'); }}><HelpCircle size={16}/><span>Help &amp; quick guide</span></button></div>}</div>}</nav><Finder data={data} go={go} pages={[...roleNav.map(([n])=>n),"Settings"]} unread={unread}/><div className="header-utilities"><span className={'header-role-chip ' + (isAdmin ? 'is-admin' : 'is-employee')}>{isAdmin ? <ShieldCheck size={13}/> : <Users size={13}/>}<span>{data.super_admin?'Super admin':isAdmin ? 'Admin' : 'Employee'}</span></span><button type="button" className="icon-button header-icon-btn" title={dark ? 'Light mode' : 'Dark mode'} aria-label="Toggle color theme" onClick={toggleTheme}>{dark ? <Sun size={18}/> : <Moon size={18}/>}</button><div className="header-menu-wrap"><button type="button" className="account-trigger" aria-haspopup="menu" aria-expanded={headerMenu === 'account'} aria-label="Account menu" onClick={() => setHeaderMenu(m => m === 'account' ? null : 'account')}><Avatar name={user.name} photo={user.photo} small/><ChevronDown size={14}/></button>{headerMenu === 'account' && <div className="header-popover account-popover" role="menu"><div className="account-popover__head"><Avatar name={user.name} photo={user.photo}/><div><b>{user.name}</b><small>{user.email}</small></div></div><div className="account-popover__status"><span className="online-dot"/><span>{updating ? 'Updating…' : updateMessage ? 'Reconnecting…' : 'Live'} · Manila (UTC+08)</span></div><div className="popover-divider"/><button type="button" role="menuitem" className={page === 'Profile' ? 'active' : ''} onClick={() => go('Profile')}><FileText size={15}/><span>Profile &amp; contracts</span></button><button type="button" role="menuitem" className={page === 'Settings' ? 'active' : ''} onClick={() => go('Settings')}><Settings size={15}/><span>Settings</span></button>{data.super_admin && data.capabilities?.employeePreview && !inPreview && <button type="button" role="menuitem" onClick={() => void openEmployeePreviewModal()}><Eye size={15}/><span>View as Employee</span></button>}<button type="button" role="menuitem" onClick={() => { setHeaderMenu(null); open('help'); }}><HelpCircle size={15}/><span>Help &amp; quick guide</span></button><label className="popover-check"><input type="checkbox" checked={hideTimer} onChange={e => toggleTimer(e.target.checked)}/><span>Hide floating timer</span></label>{hideTimer && <button type="button" role="menuitem" disabled={busy || (!active && !timerProjects.length)} onClick={() => { setHeaderMenu(null); if (active) { void act('timer', { action: 'stop' }, false); } else { open('timer'); } }}>{active ? <Square size={14}/> : <Play size={14}/>}<span>{active ? `Stop timer (${duration((now - active.start_ms) / 1000)})` : 'Start timer'}</span></button>}<div className="popover-divider"/><button type="button" role="menuitem" className="danger-item" disabled={busy} onClick={() => { setHeaderMenu(null); void signOut(); }}><LogOut size={15}/><span>Sign out</span></button></div>}</div></div></div></div></header>
+    const label = (n:string) => ({
+        Home: 'Company',
+        Projects: 'My Projects',
+        'Available projects': 'Available Projects',
+        'Task log': 'Task Log',
+        Bulk: 'Bulk Accounts',
+        Executive: 'Executive Dashboard',
+        'Company profit': 'Company Profit',
+        'Database health': 'System Health',
+        'Project management': isAdmin ? 'Project Management' : 'Work Accounts',
+    }[n] ?? n);
+    const adminOnlyRoutes = new Set(['Team', 'Company profit', 'Database health', 'Executive', 'Bulk']);
+    const accessDenied = (adminOnlyRoutes.has(page) && !isAdmin) || (page === 'Available projects' && !data.capabilities?.projectMarketplace);
+    const accessibleProjects = projects.filter((p: Row) => !p.deleted_at && (isAdmin || data.assignments.some((a: Row) => a.project_id === p.id && a.user_id === user.id)));
+    const favoriteProjects = favoriteIds.map(id => accessibleProjects.find((p: Row) => p.id === id)).filter(Boolean) as Row[];
+    const recentProjects = recentIds.filter(id => !favoriteIds.includes(id)).map(id => accessibleProjects.find((p: Row) => p.id === id)).filter(Boolean) as Row[];
+    function openFinance(section: 'earnings' | 'invoices' | 'history') {
+        setFinanceSection(section);
+        go('Payroll');
+        setTimeout(() => {
+            const targetId = section === 'invoices' ? 'payroll-invoices' : section === 'history' ? 'payroll-history' : 'payroll-earnings';
+            document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+    }
+    function openManagement(section: 'projects' | 'accounts') {
+        setManagementSection(section);
+        go('Project management');
+        if (section === 'accounts') {
+            setTimeout(() => {
+                document.getElementById('work-accounts-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 80);
+        }
+    }
+    type NavItem = { key: string; label: string; icon: React.ComponentType<{ size?: number }>; active: boolean; badge?: number; onClick: () => void };
+    const sidebarGroups: Array<{ id: string; title: string; items: NavItem[] }> = [
+        {
+            id: 'workspace',
+            title: 'Workspace',
+            items: [
+                { key: 'Overview', label: 'Overview', icon: LayoutDashboard, active: page === 'Overview' || (page === 'Super Admin' && !canManageWorkspace), onClick: () => go('Overview') },
+                { key: 'Projects', label: 'My Projects', icon: FolderKanban, active: page === 'Projects', onClick: () => go('Projects') },
+                ...(data.capabilities?.projectMarketplace ? [{ key: 'Available projects', label: 'Available Projects', icon: Briefcase, active: page === 'Available projects', onClick: () => go('Available projects') }] : []),
+            ],
+        },
+        {
+            id: 'my-work',
+            title: 'My Work',
+            items: [
+                { key: 'Task log', label: 'Task Log', icon: ListChecks, active: page === 'Task log' && !(isAdmin && filters.status === 'PENDING'), badge: pending, onClick: () => { if (isAdmin && filters.status === 'PENDING') setFilters(prev => ({ ...prev, status: '' })); go('Task log'); } },
+                { key: 'Timesheets', label: 'Timesheets', icon: Clock3, active: page === 'Timesheets', onClick: () => go('Timesheets') },
+                ...(!isAdmin ? [{ key: 'Work accounts', label: 'Work Accounts', icon: KeyRound, active: page === 'Project management', onClick: () => go('Project management') }] : []),
+            ],
+        },
+        {
+            id: 'communication',
+            title: 'Communication',
+            items: [
+                { key: 'Home', label: 'Company', icon: Megaphone, active: page === 'Home', onClick: () => go('Home') },
+                { key: 'Notifications', label: 'Notifications', icon: Bell, active: page === 'Notifications', badge: unread, onClick: () => go('Notifications') },
+                { key: 'Calendar', label: 'Calendar', icon: CalendarDays, active: page === 'Calendar', onClick: () => go('Calendar') },
+                { key: 'Resources', label: 'Resources', icon: Library, active: page === 'Resources', onClick: () => go('Resources') },
+                { key: 'Directory', label: 'Directory', icon: Contact, active: page === 'Directory', onClick: () => go('Directory') },
+            ],
+        },
+        {
+            id: 'finance',
+            title: 'Finance',
+            items: [
+                { key: 'Payroll-earnings', label: 'Earnings', icon: Wallet, active: page === 'Payroll' && financeSection === 'earnings', onClick: () => openFinance('earnings') },
+                { key: 'Payroll-invoices', label: 'Invoices', icon: Receipt, active: page === 'Payroll' && financeSection === 'invoices', onClick: () => openFinance('invoices') },
+                { key: 'Payroll-history', label: 'Payment History', icon: History, active: page === 'Payroll' && financeSection === 'history', onClick: () => openFinance('history') },
+            ],
+        },
+        ...(isAdmin ? [
+            {
+                id: 'management',
+                title: 'Management',
+                items: [
+                    { key: 'Project management', label: 'Project Management', icon: Building2, active: page === 'Project management' && managementSection === 'projects', onClick: () => openManagement('projects') },
+                    { key: 'Team', label: 'Team', icon: Users, active: page === 'Team', onClick: () => go('Team') },
+                    { key: 'Account management', label: 'Account Management', icon: KeyRound, active: page === 'Project management' && managementSection === 'accounts', onClick: () => openManagement('accounts') },
+                    { key: 'Bulk', label: 'Bulk Accounts', icon: Upload, active: page === 'Bulk', onClick: () => go('Bulk') },
+                    { key: 'QA reviews', label: 'QA Reviews', icon: CheckCheck, active: page === 'Task log' && filters.status === 'PENDING', onClick: () => { setFilters(prev => ({ ...prev, status: 'PENDING' })); go('Task log'); } },
+                ],
+            },
+            {
+                id: 'administration',
+                title: 'Administration',
+                items: [
+                    ...(canManageWorkspace ? [{ key: 'Super Admin', label: 'Super Admin', icon: ShieldCheck, active: page === 'Super Admin', onClick: () => go('Super Admin') }] : []),
+                    { key: 'Executive', label: 'Executive Dashboard', icon: ChartColumn, active: page === 'Executive', onClick: () => go('Executive') },
+                    { key: 'Company profit', label: 'Company Profit', icon: Wallet, active: page === 'Company profit', onClick: () => go('Company profit') },
+                    { key: 'Database health', label: 'System Health', icon: Database, active: page === 'Database health', onClick: () => go('Database health') },
+                ],
+            },
+        ] : []),
+        {
+            id: 'personal',
+            title: 'Personal',
+            items: [
+                { key: 'Profile', label: 'Profile', icon: FileText, active: page === 'Profile' && profileFocus !== 'contracts', onClick: () => { setProfileFocus(''); go('Profile'); } },
+                { key: 'Contracts', label: 'Contracts', icon: ShieldCheck, active: page === 'Profile' && profileFocus === 'contracts', onClick: () => { setProfileFocus('contracts'); go('Profile'); } },
+                { key: 'Settings', label: 'Settings', icon: Settings, active: page === 'Settings', onClick: () => go('Settings') },
+                { key: 'Help', label: 'Help', icon: HelpCircle, active: false, onClick: () => { setMobile(false); open('help'); } },
+            ],
+        },
+    ];
+    const activeProject = route.p ? projects.find((x: Row) => x.id === route.p) : null;
+    const breadcrumbLabel = page === 'Super Admin' && !canManageWorkspace ? 'Overview' : label(page);
+    return <div className={'app-shell topnav-shell ' + (sidebarHidden?'z-closed ':'z-open ') + (isAdmin ? 'is-admin-shell' : 'is-employee-shell')}>{!inPreview && <PresenceHeartbeat userId={mode==='live'?user.id:undefined}/>}{compactNavigation && mobile && <button className="sidebar-backdrop" aria-label="Close navigation" tabIndex={-1} onClick={() => setMobile(false)}/>}<aside id="workspace-navigation" ref={navigationRef} className={'sidebar mobile-drawer ' + (mobile ? 'mobile-open' : '')} inert={!navigationOpen} role={compactNavigation ? 'dialog' : undefined} aria-modal={compactNavigation && mobile ? true : undefined} aria-label="Workspace navigation"><button className="sidebar-close" onClick={closeNavigation}><PanelLeftClose size={18}/><span>Close menu</span><X size={16}/></button><Link className="brand" href="/" aria-label="ACES Workzone overview" onClick={e => { e.preventDefault(); go('Overview'); }}><aces-logo className="aces-logo" size="84" theme={dark ? 'dark' : 'light'} wordmark="show" track="off" data-animate="none"/></Link><nav aria-label="Workspace navigation">{sidebarGroups.map((group, idx) => {
+        const isCollapsed = Boolean(collapsedGroups[group.id]);
+        return <Fragment key={group.id}>
+            <div className="sidebar-nav-group">
+                <button type="button" className="sidebar-nav-group__toggle" aria-expanded={!isCollapsed} onClick={() => toggleNavGroup(group.id)}>
+                    <span>{group.title}</span>
+                    <ChevronDown size={14} aria-hidden="true"/>
+                </button>
+                {!isCollapsed && <div className="sidebar-nav-group__items">{group.items.map(item => {
+                    const Icon = item.icon;
+                    return <button key={item.key} type="button" aria-current={item.active ? 'page' : undefined} className={'sidebar-nav-item' + (item.active ? ' active' : '')} onClick={item.onClick}><Icon size={18}/><span>{item.label}</span>{!!item.badge && item.badge > 0 && <small className="tabular">{item.badge > 99 ? '99+' : item.badge}</small>}</button>;
+                })}</div>}
+            </div>
+            {idx === 0 && (favoriteProjects.length > 0 || recentProjects.length > 0) && <div className="sidebar-shortcuts">
+                {favoriteProjects.length > 0 && <>
+                    <div className="sidebar-shortcuts__label"><Star size={11} aria-hidden="true"/>Favorites</div>
+                    {favoriteProjects.map((fp: Row) => <div key={'fav-' + fp.id} className="sidebar-shortcut-row">
+                        <button type="button" className={'sidebar-nav-item' + (route.p === fp.id ? ' active' : '')} onClick={() => go('Projects', fp.id)}><FolderKanban size={15}/><span>{fp.name}</span></button>
+                        <button type="button" className="sidebar-shortcut-star is-active" aria-label={`Remove ${fp.name} from favorites`} onClick={() => setFavoriteIds(toggleFavoriteProject(fp.id))}><Star size={13} fill="currentColor"/></button>
+                    </div>)}
+                </>}
+                {recentProjects.length > 0 && <>
+                    <div className="sidebar-shortcuts__label"><Clock3 size={11} aria-hidden="true"/>Recent</div>
+                    {recentProjects.map((rp: Row) => <div key={'rec-' + rp.id} className="sidebar-shortcut-row">
+                        <button type="button" className={'sidebar-nav-item' + (route.p === rp.id ? ' active' : '')} onClick={() => go('Projects', rp.id)}><FolderKanban size={15}/><span>{rp.name}</span></button>
+                        <button type="button" className="sidebar-shortcut-star" aria-label={`Add ${rp.name} to favorites`} onClick={() => setFavoriteIds(toggleFavoriteProject(rp.id))}><Star size={13}/></button>
+                    </div>)}
+                </>}
+            </div>}
+        </Fragment>;
+    })}</nav><div className="sidebar-bottom"><label className="timer-preference"><input type="checkbox" checked={hideTimer} onChange={e => toggleTimer(e.target.checked)}/>Hide floating timer</label>{hideTimer && <div className="sidebar-timer"><small className="sidebar-timer-status">{active ? `Running · ${duration((now - active.start_ms) / 1000)}` : "Timer controls"}</small><button className="button primary sidebar-timer-button" disabled={busy || (!active && !timerProjects.length)} onClick={() => { setMobile(false); if (active) { void act("timer", {action:"stop"}, false); } else { open("timer"); } }}>{active ? <Square size={15}/> : <Play size={15}/>} {active ? "Stop timer" : "Start timer"}</button><small className="sidebar-timer-hint">{active ? "Keeps running while hidden." : "Choose a project to track time."}</small></div>}<div className="user-footer"><Avatar name={user.name} photo={user.photo}/><div><b>{user.name}</b><small>{data.super_admin?'Super administrator':isAdmin ? 'Workspace admin' : 'Employee'}</small></div><button className="icon-button" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={16}/></button></div></div></aside>
+ <div className="main-shell" inert={compactNavigation && mobile}><header className="topbar app-header" ref={headerRef}><div className="app-header__inner"><div className="app-header__left"><button id="navigation-toggle" type="button" className="icon-button navigation-toggle" onClick={toggleSidebar} title={navigationOpen?'Hide navigation':'Show navigation'} aria-label={navigationOpen?'Hide navigation':'Open navigation'} aria-controls="workspace-navigation" aria-expanded={navigationOpen}><Menu size={20}/><span className="menu-label">Menu</span></button><Link className="brand-header" href="/" aria-label="ACES Workzone overview" onClick={e => { e.preventDefault(); go('Overview'); }}><aces-logo className="aces-logo" size="64" theme={dark ? 'dark' : 'light'} wordmark="show" track="off" data-animate="none"/></Link><nav className="header-breadcrumb" aria-label="Breadcrumb"><Link href="/" className="header-breadcrumb__root" onClick={e => { e.preventDefault(); go('Overview'); }}>Workzone</Link><ChevronRight size={14} aria-hidden="true"/>{activeProject ? <><Link href="/projects" className="header-breadcrumb__link" onClick={e => { e.preventDefault(); go('Projects'); }}>My Projects</Link><ChevronRight size={14} aria-hidden="true"/><b>{activeProject.name}</b></> : <b>{breadcrumbLabel}</b>}</nav></div><div className="app-header__right"><Finder data={data} go={go} pages={[...roleNav.map(([n])=>n),"Settings"]} unread={unread} labelMap={label}/><div className="header-utilities"><span className={'header-role-chip ' + (isAdmin ? 'is-admin' : 'is-employee')}>{isAdmin ? <ShieldCheck size={13}/> : <Users size={13}/>}<span>{data.super_admin?'Super admin':isAdmin ? 'Admin' : 'Employee'}</span></span><button type="button" className="icon-button header-icon-btn" title={dark ? 'Light mode' : 'Dark mode'} aria-label="Toggle color theme" onClick={toggleTheme}>{dark ? <Sun size={18}/> : <Moon size={18}/>}</button><div className="header-menu-wrap"><button type="button" className="account-trigger" aria-haspopup="menu" aria-expanded={headerMenu === 'account'} aria-label="Account menu" onClick={() => setHeaderMenu(m => m === 'account' ? null : 'account')}><Avatar name={user.name} photo={user.photo} small/><ChevronDown size={14}/></button>{headerMenu === 'account' && <div className="header-popover account-popover" role="menu"><div className="account-popover__head"><Avatar name={user.name} photo={user.photo}/><div><b>{user.name}</b><small>{user.email}</small></div></div><div className="account-popover__status"><span className="online-dot"/><span>{updating ? 'Updating…' : updateMessage ? 'Reconnecting…' : 'Live'} · Manila (UTC+08)</span></div><div className="popover-divider"/><button type="button" role="menuitem" className={page === 'Profile' ? 'active' : ''} onClick={() => { setProfileFocus(''); go('Profile'); }}><FileText size={15}/><span>Profile &amp; contracts</span></button><button type="button" role="menuitem" className={page === 'Settings' ? 'active' : ''} onClick={() => go('Settings')}><Settings size={15}/><span>Settings</span></button>{data.super_admin && data.capabilities?.employeePreview && !inPreview && <button type="button" role="menuitem" onClick={() => void openEmployeePreviewModal()}><Eye size={15}/><span>View as Employee</span></button>}<button type="button" role="menuitem" onClick={() => { setHeaderMenu(null); open('help'); }}><HelpCircle size={15}/><span>Help &amp; quick guide</span></button><label className="popover-check"><input type="checkbox" checked={hideTimer} onChange={e => toggleTimer(e.target.checked)}/><span>Hide floating timer</span></label>{hideTimer && <button type="button" role="menuitem" disabled={busy || (!active && !timerProjects.length)} onClick={() => { setHeaderMenu(null); if (active) { void act('timer', { action: 'stop' }, false); } else { open('timer'); } }}>{active ? <Square size={14}/> : <Play size={14}/>}<span>{active ? `Stop timer (${duration((now - active.start_ms) / 1000)})` : 'Start timer'}</span></button>}<div className="popover-divider"/><button type="button" role="menuitem" className="danger-item" disabled={busy} onClick={() => { setHeaderMenu(null); void signOut(); }}><LogOut size={15}/><span>Sign out</span></button></div>}</div></div></div></div></header>
  {inPreview && <div role="region" aria-label="Employee preview banner" className="employee-preview-banner"><div className="employee-preview-banner__info"><Eye size={16} aria-hidden="true"/><strong>Employee Preview — Read Only</strong><span>Viewing as: <b>{data.employee_preview?.targetUser?.name}</b> ({data.employee_preview?.mode === 'generic' ? 'Synthetic generic employee' : data.employee_preview?.targetUser?.email})</span><span className="employee-preview-banner__meta">Real session: {data.employee_preview?.realAdmin?.email}</span></div><button type="button" className="button employee-preview-banner__btn" disabled={previewBusy} onClick={() => void exitEmployeePreview()}>{previewBusy ? 'Exiting…' : 'Exit Preview / Return to Admin'}</button></div>}
  {String(mode) === 'demo' && <div className="demo-bar"><span><span className="demo-dot"/>Demo workspace <span className="demo-detail">· Sample data. Changes stay in this browser.</span></span><button onClick={() => open(auth.setup ? 'setup' : 'login')}>Open live workspace<ArrowRight size={14}/></button></div>}
  <main>{!isAdmin && !inPreview && <PendingInvite/>}{inPreview && data.onboarding_preview && <div className="notice" role="status"><AlertCircle size={16}/><span>This employee currently has pending onboarding requirements (password change: {data.onboarding_preview.requires_password_change ? 'Yes' : 'No'}, unsigned contract: {data.onboarding_preview.requires_contract_signature ? 'Yes' : 'No'}).</span></div>}{auth.preview&&<div className="notice">Isolated preview · Use test data only. Records reset on server restart.</div>}{(busy || downloading) && <div className="request-progress"><LoadingStatus>{downloading ? 'Preparing your download…' : hoursApprovalProgress || 'Working on your request…'}</LoadingStatus></div>}{updateMessage && <div className="notice" role="status">{updateMessage}</div>}
- {zonePages.includes(page)?<Zone renderProjectActions={renderProjectActions} key={[user.id,page,route.p,route.tab].join('/')} page={page} data={data} p={route.p} tab={route.tab} go={go} reload={reload} onUnread={setUnread} onFinance={setFinanceRange} finance={financeRange} now={now} onEditTask={(task:Row)=>open('task',task)} onExportProject={(projectId:string)=>{setFilters(f=>({...f,project:projectId}));open('export');}} open={(type,label)=>{
+ {accessDenied ? (
+  <section className="card access-restricted-card" role="alert">
+   <ShieldCheck size={28} aria-hidden="true"/>
+   <h2>Access restricted</h2>
+   <p className="muted">You do not have permission to view this page with your current role.</p>
+   <button type="button" className="button primary" onClick={() => go('Overview')}>Back to Overview</button>
+  </section>
+ ) : zonePages.includes(page)?<Zone renderProjectActions={renderProjectActions} key={[user.id,page,route.p,route.tab].join('/')} page={page} data={data} p={route.p} tab={route.tab} go={go} reload={reload} onUnread={setUnread} onFinance={setFinanceRange} finance={financeRange} now={now} onEditTask={(task:Row)=>open('task',task)} onExportProject={(projectId:string)=>{setFilters(f=>({...f,project:projectId}));open('export');}} open={(type,label)=>{
     if (type === 'account' && route.p && isAdmin && !inPreview) {
         const row = label && accounts.find((a: Row) => a.id === label && a.project_id === route.p && !a.deleted_at);
         if (label && !row) { setToast('Account unavailable. Refresh this project.'); return; }
@@ -805,7 +984,7 @@ export default function Workhub() {
      {renderProjectActions(p.id)}
      {(isAdmin || !p.work_action) && <ProjectAccounts projectId={p.id} admin={isAdmin} reload={reload}/>}
    </>
- )}</div>)}</div> : <div className="empty"><FolderKanban size={26}/><h3>{archiveView ? 'No archived projects.' : isAdmin ? 'No active projects yet.' : 'No assigned projects yet.'}</h3><p>{archiveView ? 'Archived projects will appear here and can be restored anytime.' : isAdmin ? 'Create your first project to assign active employees and track work.' : 'Ask an administrator to assign you to an active project.'}</p>{isAdmin && !archiveView && <button type="button" className="button primary" onClick={() => open('project')}><Plus size={16}/>New project</button>}</div>}<div className="section-heading"><div><h2>Work accounts</h2>{isAdmin&&<label className="timer-preference"><input type="checkbox" checked={showDeletedAccounts} onChange={e=>setShowDeletedAccounts(e.target.checked)}/>Show deleted work accounts</label>}<p>Keep project work accounts and employee assignments organized.</p></div>{isAdmin && <button className="button" onClick={() => open('account')}><Plus size={15}/>Add account</button>}</div><section className="card"><div className="table-scroll"><table><thead><tr><th>Account</th><th>Project</th><th>Assigned employees</th><th>Status</th><th /></tr></thead><tbody>{accounts.filter((a: Row) => (!a.deleted_at || (isAdmin && showDeletedAccounts)) && !project(a.project_id)?.deleted_at && (isAdmin || data.account_assignments.some((x: Row) => x.account_id === a.id && x.user_id === user.id))).map((a: Row) => <tr key={a.id}><td><b>{a.name}</b></td><td>{project(a.project_id)?.name.split(' – ')[0]}</td><td>{data.account_assignments.filter((x: Row) => x.account_id === a.id).map((x: Row) => person(x.user_id)).join(', ') || 'Unassigned'}</td><td><Badge status={a.deleted_at ? 'DELETED' : a.active ? 'ACTIVE' : 'ARCHIVED'}/></td><td>{isAdmin && <div className="record-actions">{!a.deleted_at&&<button className="button row-action" onClick={() => open('account', a)}>Edit</button>}<RecordDeletion entity="accounts" id={a.id} label={a.name} deleted={!!a.deleted_at} onReload={reload} onNotice={setToast}/></div>}</td></tr>)}</tbody></table></div>{!accounts.length && <div className="empty"><p>Add a work account before your team starts logging tasks.</p></div>}</section></>;
+ )}</div>)}</div> : <div className="empty"><FolderKanban size={26}/><h3>{archiveView ? 'No archived projects.' : isAdmin ? 'No active projects yet.' : 'No assigned projects yet.'}</h3><p>{archiveView ? 'Archived projects will appear here and can be restored anytime.' : isAdmin ? 'Create your first project to assign active employees and track work.' : 'Ask an administrator to assign you to an active project.'}</p>{isAdmin && !archiveView && <button type="button" className="button primary" onClick={() => open('project')}><Plus size={16}/>New project</button>}</div>}<div id="work-accounts-section" className="section-heading"><div><h2>Work accounts</h2>{isAdmin&&<label className="timer-preference"><input type="checkbox" checked={showDeletedAccounts} onChange={e=>setShowDeletedAccounts(e.target.checked)}/>Show deleted work accounts</label>}<p>Keep project work accounts and employee assignments organized.</p></div>{isAdmin && <button className="button" onClick={() => open('account')}><Plus size={15}/>Add account</button>}</div><section className="card"><div className="table-scroll"><table><thead><tr><th>Account</th><th>Project</th><th>Assigned employees</th><th>Status</th><th /></tr></thead><tbody>{accounts.filter((a: Row) => (!a.deleted_at || (isAdmin && showDeletedAccounts)) && !project(a.project_id)?.deleted_at && (isAdmin || data.account_assignments.some((x: Row) => x.account_id === a.id && x.user_id === user.id))).map((a: Row) => <tr key={a.id}><td><b>{a.name}</b></td><td>{project(a.project_id)?.name.split(' – ')[0]}</td><td>{data.account_assignments.filter((x: Row) => x.account_id === a.id).map((x: Row) => person(x.user_id)).join(', ') || 'Unassigned'}</td><td><Badge status={a.deleted_at ? 'DELETED' : a.active ? 'ACTIVE' : 'ARCHIVED'}/></td><td>{isAdmin && <div className="record-actions">{!a.deleted_at&&<button className="button row-action" onClick={() => open('account', a)}>Edit</button>}<RecordDeletion entity="accounts" id={a.id} label={a.name} deleted={!!a.deleted_at} onReload={reload} onNotice={setToast}/></div>}</td></tr>)}</tbody></table></div>{!accounts.length && <div className="empty"><p>Add a work account before your team starts logging tasks.</p></div>}</section></>;
  })()}
  {page === 'Team' && isAdmin && <>{mode==='live'&&<UserPresence/>}<div className="team-summary"><Users size={22}/><b>{users.filter((u: Row) => u.active).length} active members</b><span>Great work starts with a great team.</span></div><section className="card"><div className="table-scroll"><table><thead><tr><th>Team member</th><th>Role</th><th>Assigned projects</th><th>Tasks logged</th><th>Working hours</th><th>Status</th><th /></tr></thead><tbody>{users.filter((u: Row) => !u.deleted_at || showDeleted).map((u: Row) => <tr key={u.id}><td><div className="person-cell"><Avatar name={u.name} photo={u.photo}/><span><b>{u.name}</b><small className="cell-sub">{u.email}</small></span></div></td><td>{u.role === 'ADMIN' ? 'Administrator' : 'Annotator'}</td><td>{data.assignments.filter((a: Row) => a.user_id === u.id).map((a: Row) => project(a.project_id)?.name.split(' – ')[0]).join(', ') || '—'}</td><td>{rawTasks.filter((t: Row) => t.user_id === u.id).length}</td><td>{hours(rawTimes.filter((t: Row) => t.user_id === u.id && t.end_ms).reduce((s: number, t: Row) => s + (t.end_ms - t.start_ms) / 1000, 0))}h</td><td><Badge status={u.deleted_at ? 'DELETED' : u.active ? 'ACTIVE' : 'INACTIVE'}/></td><td><div className="record-actions">{!u.deleted_at && <><button className="button row-action" onClick={() => {go('Task log');setFilters({from:'',to:'',project:'',account:'',status:'',employee:u.id});setTablePage(0);}}>View tasks</button><button className="button row-action" onClick={() => open('user', u)}>Manage</button></>}{u.role === 'EMPLOYEE' && mode === 'live' && <RecordDeletion entity="users" id={u.id} label={u.name} deleted={!!u.deleted_at} onReload={reload} onNotice={setToast}/>}</div></td></tr>)}</tbody></table></div></section><div className="notice quiet"><ShieldCheck size={19}/><span>Employees see only their own entries. Coordinators can review all entries and manage assignments.</span></div></>}
  {page === 'Available projects' && Boolean(data.capabilities?.projectMarketplace) && <AvailableProjectsView readOnlyPreview={inPreview} onGoProjects={() => go('Projects')} onNotice={setToast}/>}
@@ -822,13 +1001,13 @@ export default function Workhub() {
  {/* eslint-disable-next-line @next/next/no-img-element */}
  <footer className="page-footer"><span><img className="footer-logo" src={dark ? '/aces-logo-dark.svg' : '/aces-logo.svg'} alt="Aces Intelligence"/> ACES INTELLIGENCE <i /> Work thoughtfully. Build intelligently.</span><span>All times in Asia/Manila</span></footer></main>
  {!inPreview && !hideTimer && (active||timerProjects.length>0) && <div className={'timer-bar ' + (active ? 'running' : '')}><span className="timer-symbol"><Timer size={20}/></span><div><b>{active ? <a href={path(active.project_id)} style={{color:'inherit'}}>{project(active.project_id)?.name.split(' – ')[0]}</a> : 'Ready to focus?'}</b><small>{active ? 'Your timer is running' : timerProjects.length ? 'Track time as you work' : 'An administrator must enable time tracking in project settings'}</small></div>{active && <strong className="tabular">{duration((now - active.start_ms) / 1000)}</strong>}<button className="button primary" disabled={busy || (!active && !timerProjects.length)} onClick={() => active ? act('timer', { action: 'stop' }, false) : open('timer')}>{active ? <Square size={13}/> : <Play size={13}/>} {active ? 'Stop timer' : 'Start timer'}</button></div>}
- <MobileBottomNav page={page} go={go} onMenu={() => setMobile(true)} pending={pending}/>
+ <MobileBottomNav page={page} go={go} onMenu={() => setMobile(true)} onLogTask={() => open('task')} inPreview={inPreview} pending={pending} unread={unread}/>
  </div>{toast && <div className="toast" role="status"><span><Check size={16}/></span>{toast}<button aria-label="Dismiss notification" onClick={() => setToast('')}><X size={14}/></button></div>}
  {deleteTargets && <TaskDeleteDialog tasks={deleteTargets as {id:string;video_id:string}[]} busy={busy} error={deleteError} onCancel={()=>setDeleteTargets(null)} onConfirm={deleteSelectedTasks}/>}
  {bulkAction && <TaskBulkActionDialog kind={bulkAction.kind} tasks={bulkAction.tasks.map(t=>({id:t.id,video_id:t.video_id,annotator:person(t.user_id)}))} busy={busy} error={bulkActionError} onCancel={()=>setBulkAction(null)} onConfirm={executeTaskBulkAction}/>}
  {modal?.type === 'bulk-task' && <BulkTaskEntry projects={route.p?allowedProjects.filter((x:Row)=>x.id===route.p):allowedProjects} accounts={accounts.filter((a: Row) => a.active && (isAdmin || data.account_assignments.some((assignment: Row) => assignment.account_id === a.id && assignment.user_id === user.id)))} isAdmin={isAdmin} annotator={user.name} userId={user.id} employees={users.filter((u: Row) => u.active)} onClose={() => setModal(null)} onSaved={message => {setToast(message);setModal(null);reload().catch(e => setError('Tasks uploaded, but the list could not refresh. ' + e.message));}}/>}
  {modal && modal.type !== 'bulk-task' && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget)
-            setModal(null); }}><section className={'modal ' + (['audit', 'help'].includes(modal.type) || (modal.type === 'project' && form.id) ? 'wide' : '') + (modal.type === 'project' && form.id ? ' project-edit-modal' : '')} role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><span className="eyebrow">{String(mode) === 'demo' && !['login', 'setup'].includes(modal.type) ? 'DEMO WORKSPACE' : 'ACES INTELLIGENCE WORKHUB'}</span><h2 id="modal-title">{({ task: form.id ? 'Edit task entry' : 'Log a task', time: form.id ? 'Edit working time' : 'Add working time', timer: 'Start a focus session', project: form.id ? `Edit project${form.name ? ` · ${form.name}` : ''}` : 'Create a project', account: form.id ? 'Manage work account' : 'Add a work account', user: form.id ? 'Manage employee' : 'Add an employee', review: 'Return timesheet', 'fail-task': 'Fail task', filters: 'Refine your view', export: 'Export your report', login: 'Welcome back', setup: 'Create your workspace', password: 'Change password', audit: 'Audit history', help: 'A little guidance' } as Row)[modal.type]}</h2></div><button className="icon-button" aria-label="Close dialog" onClick={() => setModal(null)}><X size={21}/></button></div>
+            setModal(null); }}><section className={'modal ' + (['audit', 'help'].includes(modal.type) || (modal.type === 'project' && form.id) ? 'wide' : '') + (modal.type === 'project' && form.id ? ' project-edit-modal' : '')} role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><span className="eyebrow">{String(mode) === 'demo' && !['login', 'setup'].includes(modal.type) ? 'DEMO WORKSPACE' : 'ACES INTELLIGENCE WORKZONE'}</span><h2 id="modal-title">{({ task: form.id ? 'Edit task entry' : 'Log a task', time: form.id ? 'Edit working time' : 'Add working time', timer: 'Start a focus session', project: form.id ? `Edit project${form.name ? ` · ${form.name}` : ''}` : 'Create a project', account: form.id ? 'Manage work account' : 'Add a work account', user: form.id ? 'Manage employee' : 'Add an employee', review: 'Return timesheet', 'fail-task': 'Fail task', filters: 'Refine your view', export: 'Export your report', login: 'Welcome back', setup: 'Create your workspace', password: 'Change password', audit: 'Audit history', help: 'A little guidance' } as Row)[modal.type]}</h2></div><button className="icon-button" aria-label="Close dialog" onClick={() => setModal(null)}><X size={21}/></button></div>
  {modal.type === 'project' && form.id && <div className="direct-assign-tabs project-modal-tabs" role="tablist" aria-label="Project edit sections"><button type="button" role="tab" aria-selected={projectModalTab === 'settings'} className={projectModalTab === 'settings' ? 'is-active' : ''} onClick={() => setProjectModalTab('settings')}><Settings size={14}/>Project Settings</button><button type="button" role="tab" aria-selected={projectModalTab === 'team'} className={projectModalTab === 'team' ? 'is-active' : ''} onClick={() => setProjectModalTab('team')}><Users size={14}/>Team ({projectTeamCount ?? users.filter((u: Row) => !u.deleted_at && data.assignments.some((a: Row) => a.project_id === form.id && a.user_id === u.id)).length})</button></div>}
  <form onSubmit={submit}><div className="modal-body">
  {modal.type === 'task' && <><h3 className="workflow-step"><span>1</span>Project and work account</h3><div className="form-grid">{field('Date · Manila', 'date', 'date', { required: true })}{isAdmin && !form.id ? select('Annotator', 'user_id', [{id:'',name:'Select employee'}, ...users.filter((u: Row) => u.active)], { required: true }) : <label className="field">Annotator<input disabled value={form.user_id ? person(form.user_id) : user.name}/></label>}{select('Project', 'project_id', form.id ? projects : allowedProjects, { required: true, disabled: !!form.id })}{select('Work account', 'account_id', [{ id: '', name: 'Select account' }, ...accounts.filter((a: Row) => a.project_id === form.project_id && (a.active && !a.deleted_at) && (isAdmin || data.account_assignments.some((x: Row) => x.account_id === a.id && x.user_id === user.id)))], { required: true,disabled:!!form.claim_id })}</div><h3 className="workflow-step"><span>2</span>Task details</h3>{!form.id&&<div className="form-grid" key={form.project_id}>{fieldNames(projects.find((x:Row)=>x.id===form.project_id)?.task_fields).map((name,i)=><label className="field" key={name}>{name}<input name={'custom-'+i} maxLength={500}/></label>)}</div>}{field('Task ID', 'video_id', 'text', { required: true, disabled:!!form.claim_id, placeholder: 'e.g. 0005724', autoComplete: 'off' })}<small className="field-hint">Leading zeroes and exact characters are preserved.</small><div className="form-grid">{taskBasis === 'VIDEO_HOUR' && field('Video duration · h:mm:ss', 'duration', 'text', { required: true, pattern: '[0-9]{1,5}:[0-5][0-9]:[0-5][0-9]', placeholder: '0:04:32' })}{select('Task status', 'status', (isAdmin ? STATUSES : ['PENDING', 'SKIPPED (NO CHANGES)']).map(s => ({ id: s, name: s })), { required: true })}</div>{taskBasis !== 'TASK' && <div className="form-section"><h3 className="workflow-step"><span>3</span>Working time</h3><p>Enter total minutes for the selected date. No exact start time is needed.</p>{form.id ? <div className="linked-task-time">{isAdmin && modal.row?.status === 'PENDING' && form.status === 'PENDING' && !rawTimes.some((t:Row)=>t.task_id===form.id) ? <><p>Allocate credited minutes to this existing task. The assigned time is not an exact clock record and still requires hours approval.</p><div className="form-grid">{field('Allocate working minutes', 'minutes', 'number', { min: 0, max: 1440, step: 1 })}</div></> : <p>Edit or remove this task’s working-time inputs below.</p>}{rawTimes.filter((t:Row)=>t.task_id===form.id).map((t:Row)=><div className="heading-actions" key={t.id}><span>{t.end_ms?duration((t.end_ms-t.start_ms)/1000):'Running timer'}</span><button type="button" className="button" disabled={busy||!t.end_ms} onClick={()=>open('time',t)}>Edit time</button><button type="button" className="button" disabled={busy||!t.end_ms} onClick={()=>deleteLog('time',t)}>Delete time</button></div>)}</div> : <div className="form-grid">{field('Time spent · minutes', 'minutes', 'number', { min: 0, max: 1440, step: 1, required: taskBasis === 'WORKING_HOUR' })}</div>}</div>}{(taskBasis !== 'WORKING_HOUR' || form.id) && <label className="field">Notes <span className="muted">(optional)</span><textarea rows={3} value={form.notes} onChange={e => update('notes', e.target.value)} placeholder="Add context, return feedback, or a reason for skipping…"/></label>}{form.id && <button className="text-button" type="button" onClick={() => showAudit(form)}><History size={15}/>View change history</button>}</>}

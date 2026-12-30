@@ -207,7 +207,7 @@ export default function PayrollPanel({
       try {
         await onReload();
       } catch {
-        warnings.push('Reload Workhub to see the recorded payment.');
+        warnings.push('Reload Workzone to see the recorded payment.');
       }
       setError(warnings.join(' '));
     } catch {
@@ -240,7 +240,7 @@ export default function PayrollPanel({
 
   return (
     <div className="payroll-panel">
-      <div className="section-heading">
+      <div id="payroll-earnings" className="section-heading">
         <div>
           <h2>{isAdmin && !filters.employee ? 'Team earnings' : 'Earnings'}</h2>
           <p>Paid amounts plus unpaid approved earnings. Monthly totals use the work date.</p>
@@ -421,7 +421,7 @@ export default function PayrollPanel({
         )}
       </section>
 
-      <div className="section-heading">
+      <div id="payroll-invoices" className="section-heading">
         <div>
           <h2>Invoices &amp; payment history</h2>
           <p>Each invoice records the amount paid, proof of payment, and email delivery status.</p>
@@ -440,7 +440,7 @@ export default function PayrollPanel({
           </span>
         </label>
       )}
-      <section className="card">
+      <section id="payroll-history" className="card">
         <div className="table-scroll">
           <table>
             <thead>

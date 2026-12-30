@@ -132,8 +132,8 @@
 }
 .panel .error,
 .card .error {
-  color: #b42318;
-  background: #fff1ee;
+  color: var(--danger-text);
+  background: var(--danger-soft);
   border-radius: 9px;
   padding: 10px;
 }
