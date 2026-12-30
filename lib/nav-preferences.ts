@@ -740,3 +740,33 @@ export function isNoticeUnread(
   return Number(notice.created ?? 0) > Number(seen ?? 0);
 }
 
+const LIST_VIEW_PREFIX = 'aces-list-view:';
+
+export function getListViewState<T = Record<string, unknown>>(
+  key: string,
+): { filters?: T; scrollY?: number } | null {
+  if (!key || typeof sessionStorage === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(LIST_VIEW_PREFIX + key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as { filters?: T; scrollY?: number };
+  } catch {
+    return null;
+  }
+}
+
+export function setListViewState<T = Record<string, unknown>>(
+  key: string,
+  state: { filters?: T; scrollY?: number },
+): void {
+  if (!key || typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(LIST_VIEW_PREFIX + key, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors (private browsing / quota exceeded).
+  }
+}
+
+

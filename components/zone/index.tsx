@@ -54,6 +54,7 @@ import {
 } from '@/lib/nav-preferences';
 import { formatManilaDateTime } from '@/lib/status-labels';
 import NotificationsCenter from '../notifications-center';
+import WorkspaceSkeleton from '../workspace-skeleton';
 import {
   computeProjectProgress,
   formatDeadlinePht,
@@ -1457,11 +1458,7 @@ export default function Zone({
       </div>
     );
   if (!result)
-    return (
-      <div className="z-skeleton" role="status">
-        Loading workspace…
-      </div>
-    );
+    return <WorkspaceSkeleton variant="page" label="Loading workspace…" />;
 
   const d = result,
     c = d.config,

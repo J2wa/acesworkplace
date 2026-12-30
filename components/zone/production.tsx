@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Upload,
@@ -53,9 +53,21 @@ import {
   type ChartPoint,
 } from './shared';
 import { csv } from '@/lib/core.mjs';
+import { getListViewState, setListViewState } from '@/lib/nav-preferences';
 import { formatManilaDateTime } from '@/lib/status-labels';
 import StatusBadge from '../status-badge';
 import QaPerformancePanel from '../qa-performance-panel';
+
+type QueueFilterState = {
+  statusFilter: string;
+  search: string;
+  reviewerFilter: string;
+  categoryFilter: string;
+  sample: boolean;
+  board: boolean;
+  historyDecision: string;
+  historySearch: string;
+};
 
 export function Production({
   d,
@@ -78,6 +90,8 @@ export function Production({
   now?: number;
   onEditReturnedTask?: (task: Row) => void;
 }) {
+  const queueStateKey = `qa-queue:${p}:${quality ? 'qa' : 'tasks'}`;
+  const hydratedRef = useRef(false);
   const [board, setBoard] = useState(true),
     [selected, setSelected] = useState<string[]>([]),
     [item, setItem] = useState<Row | null>(null),
@@ -98,6 +112,77 @@ export function Production({
     [historyDecision, setHistoryDecision] = useState(''),
     [historySearch, setHistorySearch] = useState(''),
     [showAllocate, setShowAllocate] = useState(false);
+
+  useEffect(() => {
+    hydratedRef.current = false;
+    const raf = requestAnimationFrame(() => {
+      const saved = getListViewState<QueueFilterState>(queueStateKey);
+      const f = saved?.filters;
+      if (f) {
+        if (typeof f.statusFilter === 'string') setStatusFilter(f.statusFilter);
+        if (typeof f.search === 'string') setSearch(f.search);
+        if (typeof f.reviewerFilter === 'string') setReviewerFilter(f.reviewerFilter);
+        if (typeof f.categoryFilter === 'string') setCategoryFilter(f.categoryFilter);
+        if (typeof f.sample === 'boolean') setSample(f.sample);
+        if (typeof f.board === 'boolean') setBoard(f.board);
+        if (typeof f.historyDecision === 'string') setHistoryDecision(f.historyDecision);
+        if (typeof f.historySearch === 'string') setHistorySearch(f.historySearch);
+      }
+      if (typeof saved?.scrollY === 'number' && saved.scrollY > 0) {
+        window.scrollTo(0, saved.scrollY);
+      }
+      hydratedRef.current = true;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [queueStateKey]);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    const saved = getListViewState<QueueFilterState>(queueStateKey);
+    setListViewState<QueueFilterState>(queueStateKey, {
+      filters: {
+        statusFilter,
+        search,
+        reviewerFilter,
+        categoryFilter,
+        sample,
+        board,
+        historyDecision,
+        historySearch,
+      },
+      scrollY: saved?.scrollY ?? 0,
+    });
+  }, [
+    queueStateKey,
+    statusFilter,
+    search,
+    reviewerFilter,
+    categoryFilter,
+    sample,
+    board,
+    historyDecision,
+    historySearch,
+  ]);
+
+  useEffect(() => {
+    let timer = 0;
+    const onScroll = () => {
+      if (!hydratedRef.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const saved = getListViewState<QueueFilterState>(queueStateKey);
+        setListViewState<QueueFilterState>(queueStateKey, {
+          filters: saved?.filters,
+          scrollY: window.scrollY,
+        });
+      }, 150);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [queueStateKey]);
 
   const jobs: Row[] = d.jobs.slice(0, 100);
   const queue: Row[] = useMemo(() => d.queue || [], [d.queue]);
@@ -570,6 +655,21 @@ export function Production({
                 onClick={() => setCategoryFilter('')}
               >
                 Category: {categoryFilter} <X size={13} aria-hidden="true" />
+              </button>
+            )}
+            {(statusFilter || search || reviewerFilter || categoryFilter || sample) && (
+              <button
+                type="button"
+                className="z-btn-ghost"
+                onClick={() => {
+                  setStatusFilter('');
+                  setSearch('');
+                  setReviewerFilter('');
+                  setCategoryFilter('');
+                  setSample(false);
+                }}
+              >
+                Clear filters
               </button>
             )}
             <label className="z-search-field">

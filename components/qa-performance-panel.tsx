@@ -14,6 +14,7 @@ import { addDays, day } from '@/lib/core.mjs';
 import { formatDeadlinePht } from '@/lib/project-display';
 import { formatManilaDate, formatManilaDateTime, formatTaskQaStatus } from '@/lib/status-labels';
 import StatusBadge from './status-badge';
+import HelpTip from './help-tip';
 import type { Row } from '@/lib/workspace-row';
 
 type PeriodKey = '7d' | '30d' | 'all';
@@ -449,7 +450,13 @@ export default function QaPerformancePanel({
 
             <article className="qa-kpi-card">
               <div className="qa-kpi-top">
-                <span>Approval rate</span>
+                <span className="label-with-tip">
+                  Approval rate
+                  <HelpTip
+                    label="Approval rate"
+                    text="Percentage of your submitted tasks in the reporting period that are currently approved."
+                  />
+                </span>
                 <CheckCircle2 size={16} aria-hidden="true" />
               </div>
               <strong className="tabular">{fmtPct(myStats.approved, myStats.submitted)}</strong>
@@ -461,7 +468,13 @@ export default function QaPerformancePanel({
 
             <article className="qa-kpi-card">
               <div className="qa-kpi-top">
-                <span>First-pass acceptance</span>
+                <span className="label-with-tip">
+                  First-pass acceptance
+                  <HelpTip
+                    label="First-pass acceptance"
+                    text="Share of decided tasks approved without any prior revision request from QA."
+                  />
+                </span>
                 <TrendingUp size={16} aria-hidden="true" />
               </div>
               <strong className="tabular">{fmtPct(myStats.firstPassApproved, myStats.decidedCount)}</strong>
@@ -655,7 +668,13 @@ export default function QaPerformancePanel({
 
             <article className="qa-kpi-card">
               <div className="qa-kpi-top">
-                <span>Sampling progress</span>
+                <span className="label-with-tip">
+                  Sampling progress
+                  <HelpTip
+                    label="Sampling progress"
+                    text="Share of the project's required QA sample reviewed in this period. Leads set both sample % and approval quality threshold in Project Quality Thresholds below."
+                  />
+                </span>
                 <CheckCircle2 size={16} aria-hidden="true" />
               </div>
               <strong className="tabular">

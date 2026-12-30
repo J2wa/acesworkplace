@@ -9,6 +9,7 @@ import {
   toggleHideFinancialAmounts,
 } from '@/lib/nav-preferences';
 import { formatCurrencyMasked } from '@/lib/status-labels';
+import HelpTip from './help-tip';
 import type { Row } from '@/lib/workspace-row';
 
 export default function CompanyProfit({ data, filters }: { data: Row; filters: Row }) {
@@ -54,7 +55,15 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
       </div>
       <div className="stats-grid profit-stats">
         <article className="stat-card">
-          <div className="stat-label">Client revenue</div>
+          <div className="stat-label">
+            <span className="label-with-tip">
+              Client revenue
+              <HelpTip
+                label="Client revenue"
+                text="Value of approved and paid work calculated using the project's captured client rates (not payments received)."
+              />
+            </span>
+          </div>
           <div className="stat-value money-value tabular">{fmt(totals.revenue)}</div>
           <div className="stat-foot">Approved and paid work with a client rate</div>
         </article>
@@ -64,7 +73,15 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
           <div className="stat-foot">Cost of the same work</div>
         </article>
         <article className="stat-card">
-          <div className="stat-label">Company gross profit</div>
+          <div className="stat-label">
+            <span className="label-with-tip">
+              Company gross profit
+              <HelpTip
+                label="Gross profit"
+                text="Client revenue minus employee payroll for approved and paid priced work. Excludes overhead and other business expenses."
+              />
+            </span>
+          </div>
           <div className="stat-value money-value tabular">{fmt(totals.profit)}</div>
           <div className="stat-foot">Client revenue minus employee pay</div>
         </article>

@@ -29,6 +29,7 @@ import {
 import { classifyAccountStatus } from './admin-account-inventory';
 import AdminDirectoryPanel, { type PayoutStatusEntry, type PresenceEntry } from './admin-directory';
 import AdminActivityPanel from './admin-activity-panel';
+import HelpTip from './help-tip';
 import { path } from './zone/shared';
 import type { Row } from '@/lib/workspace-row';
 
@@ -529,6 +530,10 @@ export default function SuperAdminConsole({
           <div className="sa-kpi-group__head">
             <Users size={15} aria-hidden="true" />
             <span>Workforce</span>
+            <HelpTip
+              label="Workforce metrics"
+              text="Online members: active within the last 2 minutes. Unassigned members: active employees without an active project. Pending onboarding: accounts requiring password change or contract signature."
+            />
           </div>
           <div className="sa-kpi-list">
             <button type="button" className="sa-kpi-tile" onClick={() => { setMemberFilter('all'); scrollToSection('sa-directory-section'); }}>
