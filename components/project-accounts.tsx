@@ -1,7 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useId, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { KeyRound, RefreshCw, Play, X } from 'lucide-react';
+import { KeyRound, RefreshCw, Play, X, History, Search, ShieldAlert, UserMinus, UserPlus, Share2 } from 'lucide-react';
 import AccountCredentials from './account-credentials';
 import { getSelectedAccount, setSelectedAccount } from '@/lib/nav-preferences';
 import styles from './project-accounts.module.css';
@@ -144,6 +144,362 @@ function accountBlock(a: Account, additional = false, canShare = false, personId
   if (!a.configured && (!a.tracking_only || additional)) return 'Credentials required';
   return '';
 }
+
+type AdminBucket = 'available' | 'assigned' | 'shared' | 'reserved' | 'rotation' | 'setup' | 'disabled';
+function adminAccountBucket(a: Account): AdminBucket {
+  if (!a.active) return 'disabled';
+  if (Number(a.owners) > 1) return 'shared';
+  if (Number(a.owners) === 1) return 'assigned';
+  if (a.locked) return 'rotation';
+  if (a.reserved) return 'reserved';
+  if (!a.configured && !a.tracking_only) return 'setup';
+  return 'available';
+}
+
+function adminBucketLabel(bucket: AdminBucket, a: Account): string {
+  switch (bucket) {
+    case 'disabled': return 'Disabled';
+    case 'shared': return `Shared (${a.owners})`;
+    case 'assigned': return 'Assigned';
+    case 'rotation': return 'Rotation required';
+    case 'reserved': return 'Reserved';
+    case 'setup': return 'Setup required';
+    default: return !a.configured ? 'Tracking only · Available' : 'Available';
+  }
+}
+
+type ImpactState =
+  | { kind: 'share'; account: Account; person: Person; add: boolean }
+  | { kind: 'remove_member'; account: Account; member: { id: string; name: string } }
+  | { kind: 'revoke'; account: Account }
+  | { kind: 'reassign'; account: Account };
+
+function ImpactPreviewDialog({
+  impact,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  impact: ImpactState;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+
+  const a = impact.account;
+  const assignees = a.assignees?.length
+    ? a.assignees
+    : a.owner
+      ? a.owner.split(', ').filter(Boolean).map((n, i) => ({ id: `${a.id}-${i}`, name: n }))
+      : [];
+
+  const title =
+    impact.kind === 'share'
+      ? `Share ${a.name}`
+      : impact.kind === 'remove_member'
+        ? `Revoke ${impact.member.name} from ${a.name}`
+        : impact.kind === 'reassign'
+          ? `Reassign ${a.name}`
+          : `Revoke access to ${a.name}`;
+
+  const confirmLabel =
+    impact.kind === 'share'
+      ? impact.add
+        ? 'Add to project & confirm share'
+        : 'Confirm share'
+      : impact.kind === 'remove_member'
+        ? 'Confirm revoke'
+        : impact.kind === 'reassign'
+          ? 'Revoke & start rotation'
+          : 'Confirm revoke';
+
+  return (
+    <dialog
+      ref={ref}
+      role="alertdialog"
+      className={`${styles.panel} ${styles.dialog} ${styles.impactDialog}`}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onCancel();
+      }}
+      onMouseDown={(e) => {
+        if (e.target === ref.current && !busy) onCancel();
+      }}
+    >
+      <header className={styles.dialogHeader}>
+        <div>
+          <small>
+            {impact.kind === 'share'
+              ? 'SHARED ACCESS PREVIEW'
+              : impact.kind === 'reassign'
+                ? 'REASSIGNMENT PREVIEW'
+                : 'ACCESS REVOCATION PREVIEW'}
+          </small>
+          <h2 id={titleId}>{title}</h2>
+        </div>
+        <button type="button" className="button" aria-label="Close preview" disabled={busy} onClick={onCancel}>
+          <X size={18} />
+        </button>
+      </header>
+
+      <div className={styles.impactBody}>
+        <p className={styles.impactLead}>
+          {impact.kind === 'share' ? (
+            <>
+              <strong>{impact.person.name}</strong> ({impact.person.email}) will gain access to{' '}
+              <strong>{a.name}</strong>
+              {impact.add ? ' and join this project as a Contributor' : ''}.{' '}
+              {a.configured
+                ? 'All assigned members can reveal the same username and password. Only administrators can update the saved login.'
+                : 'All assigned members will share this tracking account.'}
+            </>
+          ) : impact.kind === 'remove_member' ? (
+            <>
+              <strong>{impact.member.name}</strong> will lose Workzone access to <strong>{a.name}</strong> immediately.
+              {!a.tracking_only &&
+                ' End external sessions and rotate the external password. Remaining members keep their assignments but cannot reveal the login until you save the new password.'}
+            </>
+          ) : impact.kind === 'reassign' ? (
+            <>
+              To transfer <strong>{a.name}</strong>, Workzone first revokes{' '}
+              <strong>{a.owner || 'the current owner'}</strong>&apos;s access immediately
+              {a.configured
+                ? ' and locks this account for password rotation. Rotate the external password before assigning it to another member.'
+                : '. This tracking-only account can then be assigned to another member.'}
+            </>
+          ) : (
+            <>
+              This immediately removes Workzone access to <strong>{a.name}</strong> for{' '}
+              <strong>{a.owner || 'the current owner'}</strong>.{' '}
+              {a.configured
+                ? 'Revoke external sessions and rotate the platform password before reuse.'
+                : 'Task history remains intact.'}
+            </>
+          )}
+        </p>
+
+        <div className={styles.affectedList} aria-label="Affected members">
+          <div className={styles.affectedTitle}>
+            <ShieldAlert size={14} aria-hidden="true" />
+            <span>Affected members</span>
+          </div>
+          {impact.kind === 'share' && (
+            <>
+              {assignees.map((m) => (
+                <div key={m.id} className={styles.affectedRow}>
+                  <span>{m.name}</span>
+                  <span className={`${styles.accountPill} ${styles.accountPillOk}`}>Retains access</span>
+                </div>
+              ))}
+              <div className={styles.affectedRow}>
+                <span>
+                  <strong>{impact.person.name}</strong>
+                  <small>{impact.person.email}</small>
+                </span>
+                <span className={`${styles.accountPill} ${styles.accountPillIndividual}`}>
+                  {impact.add ? 'Gains access · Joins project' : 'Gains access'}
+                </span>
+              </div>
+            </>
+          )}
+          {impact.kind === 'remove_member' && (
+            <>
+              <div className={styles.affectedRow}>
+                <span>
+                  <strong>{impact.member.name}</strong>
+                </span>
+                <span className={`${styles.accountPill} ${styles.accountPillWarn}`}>Access revoked immediately</span>
+              </div>
+              {assignees
+                .filter((m) => m.id !== impact.member.id)
+                .map((m) => (
+                  <div key={m.id} className={styles.affectedRow}>
+                    <span>{m.name}</span>
+                    <span
+                      className={`${styles.accountPill} ${
+                        a.tracking_only ? styles.accountPillOk : styles.accountPillShared
+                      }`}
+                    >
+                      {a.tracking_only ? 'Retains access' : 'Retains assignment · rotation required'}
+                    </span>
+                  </div>
+                ))}
+            </>
+          )}
+          {(impact.kind === 'revoke' || impact.kind === 'reassign') &&
+            assignees.map((m) => (
+              <div key={m.id} className={styles.affectedRow}>
+                <span>
+                  <strong>{m.name}</strong>
+                </span>
+                <span className={`${styles.accountPill} ${styles.accountPillWarn}`}>Access revoked immediately</span>
+              </div>
+            ))}
+        </div>
+      </div>
+
+      <div className={styles.impactFooter}>
+        <button type="button" className="button" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className={`button ${impact.kind === 'share' ? 'primary' : 'danger-button'}`}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy ? 'Saving…' : confirmLabel}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+function historyCategory(action: string): string {
+  const s = action.toLowerCase();
+  if (s.includes('assign') || s.includes('share') || s.includes('reassign')) return 'assign';
+  if (s.includes('release') || s.includes('remov') || s.includes('revok')) return 'revoke';
+  if (s.includes('claim')) return 'claim';
+  if (s.includes('password') || s.includes('rotat') || s.includes('credential')) return 'security';
+  return 'status';
+}
+
+function HistoryDrawer({
+  history,
+  items,
+  initialAccountId,
+  onClose,
+}: {
+  history: Activity[];
+  items: Account[];
+  initialAccountId: string;
+  onClose: () => void;
+}) {
+  const [accountFilter, setAccountFilter] = useState(initialAccountId);
+  const [catFilter, setCatFilter] = useState('all');
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const filtered = history.filter((h) => {
+    if (accountFilter && h.id !== accountFilter) return false;
+    if (catFilter !== 'all' && historyCategory(h.action) !== catFilter) return false;
+    return true;
+  });
+
+  const nameFor = (id: string) => items.find((a) => a.id === id)?.name || id;
+
+  return (
+    <div
+      className={styles.drawerBackdrop}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside className={styles.drawer} role="dialog" aria-modal="true" aria-label="Assignment history">
+        <header className={styles.drawerHeader}>
+          <div>
+            <small>WORK ACCOUNTS · MANILA TIME (PHT)</small>
+            <h2>Assignment history</h2>
+          </div>
+          <button
+            ref={closeRef}
+            type="button"
+            className="button"
+            aria-label="Close assignment history"
+            onClick={onClose}
+          >
+            <X size={18} />
+          </button>
+        </header>
+
+        <div className={styles.drawerFilters}>
+          <label>
+            Account
+            <select value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
+              <option value="">All accounts ({items.length})</option>
+              {items.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Action
+            <select value={catFilter} onChange={(e) => setCatFilter(e.target.value)}>
+              <option value="all">All actions</option>
+              <option value="assign">Assignments &amp; shares</option>
+              <option value="revoke">Revocations &amp; releases</option>
+              <option value="claim">Claims</option>
+              <option value="security">Passwords &amp; rotation</option>
+              <option value="status">Enable / disable / reserve</option>
+            </select>
+          </label>
+        </div>
+
+        <div className={styles.drawerBody}>
+          {filtered.length ? (
+            <ul className={styles.historyList}>
+              {filtered.map((h, idx) => {
+                const cat = historyCategory(h.action);
+                return (
+                  <li key={`${h.id}-${h.created_at}-${idx}`} className={styles.historyItem}>
+                    <div className={styles.historyItemTop}>
+                      <strong>{nameFor(h.id)}</strong>
+                      <span
+                        className={`${styles.accountPill} ${
+                          cat === 'revoke'
+                            ? styles.accountPillWarn
+                            : cat === 'assign' || cat === 'claim'
+                              ? styles.accountPillOk
+                              : cat === 'security'
+                                ? styles.accountPillShared
+                                : styles.accountPillIndividual
+                        }`}
+                      >
+                        {h.action}
+                      </span>
+                    </div>
+                    <p>
+                      {h.employee ? <>Member: <b>{h.employee}</b> · </> : null}
+                      {h.actor ? <>By {h.actor}</> : 'System'}
+                    </p>
+                    <small>{date(h.created_at)} PHT</small>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className={styles.drawerEmpty}>No recorded changes match these filters.</p>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 function AssignmentPicker({
   projectId,
   data,
@@ -151,6 +507,7 @@ function AssignmentPicker({
   accountId,
   onAccount,
   assign,
+  onRequestShare,
   onSaved,
 }: {
   projectId: string;
@@ -159,6 +516,7 @@ function AssignmentPicker({
   accountId: string;
   onAccount: (id: string) => void;
   assign: (a: Account, person: Person, add: boolean) => void;
+  onRequestShare: (a: Account, person: Person, add: boolean) => void;
   onSaved: () => void;
 }) {
   const [search, setSearch] = useState('');
@@ -349,22 +707,10 @@ function AssignmentPicker({
         disabled={busy || !person || !account || !!problem || !!reason}
         onClick={() => {
           if (!person || !account) return;
-          if (
-            sharing &&
-            !window.confirm(
-              (add ? 'Add ' + person.name + ' as a Contributor and share ' : 'Share ') +
-                account.name +
-                ' with ' +
-                person.name +
-                ' (' +
-                person.email +
-                ')? ' +
-                account.owner +
-                ' will keep access.' +
-                (account.configured ? ' All assigned members can reveal this password.' : ''),
-            )
-          )
+          if (sharing) {
+            onRequestShare(account, person, add);
             return;
+          }
           assign(account, person, add);
         }}
       >
@@ -393,7 +739,20 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
     [selectedMineId, setSelectedMineId] = useState(''),
     [version, setVersion] = useState(0);
   const [accountId, setAccountId] = useState('');
+  const [adminSearch, setAdminSearch] = useState('');
+  const [adminBucket, setAdminBucket] = useState<'all' | AdminBucket | 'needs_attention'>('all');
+  const [impact, setImpact] = useState<ImpactState | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyAccountId, setHistoryAccountId] = useState('');
   const picker = useRef<HTMLDivElement>(null);
+  const [pickerFocusReq, setPickerFocusReq] = useState<{ nonce: number; focusInput: boolean }>({ nonce: 0, focusInput: false });
+  useEffect(() => {
+    if (!pickerFocusReq.nonce) return;
+    picker.current?.scrollIntoView({ block: 'center' });
+    if (pickerFocusReq.focusInput) {
+      picker.current?.querySelector('input')?.focus({ preventScroll: true });
+    }
+  }, [pickerFocusReq]);
   useEffect(() => {
     const controller = new AbortController();
     request(projectId, 'list', {}, controller.signal)
@@ -418,7 +777,13 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
     setVersion((v) => v + 1);
     setSelected('');
   }
-  async function change(action: string, a?: Account, extra: object = {}, success?: string) {
+  async function change(
+    action: string,
+    a?: Account,
+    extra: object = {},
+    success?: string,
+    opts?: { skipConfirm?: boolean; keepAccountId?: boolean },
+  ) {
     if (
       action === 'claim' &&
       !window.confirm(
@@ -430,6 +795,7 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
       return;
     if (
       action === 'release' &&
+      !opts?.skipConfirm &&
       !window.confirm(
         'Release ' +
           a?.name +
@@ -449,6 +815,10 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
       });
       setNotice(success || (action === 'claim' ? 'Account claimed.' : 'Account settings saved.'));
       if (action === 'assign') setAccountId('');
+      if (opts?.keepAccountId && a) {
+        setAccountId(a.id);
+        setPickerFocusReq((prev) => ({ nonce: prev.nonce + 1, focusInput: false }));
+      }
       await reload().catch(() => setError('Saved. Refresh the page to update your workspace.'));
     } catch (e) {
       setError((e as Error).message);
@@ -457,9 +827,83 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
       setBusy(false);
     }
   }
+  async function confirmImpact() {
+    if (!impact) return;
+    const current = impact;
+    setImpact(null);
+    if (current.kind === 'share') {
+      await change(
+        'assign',
+        current.account,
+        {
+          user_id: current.person.id,
+          share: true,
+          ...(current.add ? { add_member: true } : {}),
+          ...(!current.account.configured ? { tracking_only: true } : {}),
+        },
+        `${current.account.name} shared with ${current.person.name}.`,
+        { skipConfirm: true },
+      );
+    } else if (current.kind === 'remove_member') {
+      await change(
+        'remove_member',
+        current.account,
+        { user_id: current.member.id },
+        `${current.member.name} removed from ${current.account.name}.`,
+        { skipConfirm: true },
+      );
+    } else if (current.kind === 'reassign') {
+      await change(
+        'release',
+        current.account,
+        {},
+        current.account.configured
+          ? `${current.account.name} revoked from ${current.account.owner || 'previous member'}. Save the rotated password below to reassign.`
+          : `${current.account.name} revoked from ${current.account.owner || 'previous member'}. Select a new member above to reassign.`,
+        { skipConfirm: true, keepAccountId: true },
+      );
+    } else {
+      await change(
+        'release',
+        current.account,
+        {},
+        `${current.account.name} revoked from ${current.account.owner || 'previous member'}.`,
+        { skipConfirm: true },
+      );
+    }
+  }
   const mine = data?.items.filter((a) => a.mine) ?? [];
   const activeMine = mine.find((a) => a.id === selectedMineId) ?? mine[0];
   const available = data?.items.some((a) => a.status === 'Available');
+  const bucketCounts: Record<'all' | AdminBucket | 'needs_attention', number> = {
+    all: data?.items.length ?? 0,
+    available: 0,
+    assigned: 0,
+    shared: 0,
+    reserved: 0,
+    rotation: 0,
+    setup: 0,
+    disabled: 0,
+    needs_attention: 0,
+  };
+  if (admin && data) {
+    for (const item of data.items) {
+      const b = adminAccountBucket(item);
+      bucketCounts[b] += 1;
+      if (b === 'rotation' || b === 'setup') bucketCounts.needs_attention += 1;
+    }
+  }
+  const searchTerm = adminSearch.trim().toLowerCase();
+  const filteredItems = admin && data
+    ? data.items.filter((item) => {
+        const b = adminAccountBucket(item);
+        if (adminBucket === 'needs_attention' && b !== 'rotation' && b !== 'setup') return false;
+        if (adminBucket !== 'all' && adminBucket !== 'needs_attention' && b !== adminBucket) return false;
+        if (!searchTerm) return true;
+        const names = (item.assignees ?? []).map((m) => m.name).join(' ');
+        return `${item.name} ${item.owner || ''} ${names}`.toLowerCase().includes(searchTerm);
+      })
+    : [];
   const statusPillClass = (s: string) =>
     s === 'Claimed' ? styles.accountPillOk : styles.accountPillWarn;
   return (
@@ -477,29 +921,45 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
               Self-service claiming
             </label>
           )}
-          {admin && editAccount && (
+          <div className={styles.barGroup}>
+            {admin && data && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  setHistoryAccountId('');
+                  setHistoryOpen(true);
+                }}
+              >
+                <History size={14} aria-hidden="true" />
+                Assignment history ({data.history?.length ?? 0})
+              </button>
+            )}
+            {admin && editAccount && (
+              <button
+                type="button"
+                className="button primary"
+                disabled={busy}
+                onClick={() => editAccount()}
+              >
+                Add account
+              </button>
+            )}
             <button
+              className="button"
               type="button"
-              className="button primary"
               disabled={busy}
-              onClick={() => editAccount()}
+              onClick={() => {
+                setError('');
+                setNotice('');
+                refresh();
+              }}
             >
-              Add account
+              <RefreshCw size={14} />
+              Refresh
             </button>
-          )}
-          <button
-            className="button"
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setError('');
-              setNotice('');
-              refresh();
-            }}
-          >
-            <RefreshCw size={14} />
-            Refresh
-          </button>
+          </div>
         </div>
       )}
       {error && <p role="alert">{error}</p>}
@@ -657,178 +1117,303 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
           </>
         ))}
       {admin && data && (
-        <>
-          <div ref={picker} className={styles.pickerAnchor}>
-            <AssignmentPicker
-              projectId={projectId}
-              data={data}
-              busy={busy}
-              accountId={accountId}
-              onAccount={setAccountId}
-              assign={(a, m, add) =>
-                void change(
-                  'assign',
-                  a,
-                  {
-                    user_id: m.id,
-                    ...(a.owners ? { share: true } : {}),
-                    ...(add ? { add_member: true } : {}),
-                    ...(!a.configured ? { tracking_only: true } : {}),
-                  },
-                  a.name + (a.owners ? ' shared with ' : ' assigned to ') + m.name + '.',
-                )
-              }
-              onSaved={() => {
-                setNotice('Credentials saved. Select the member and assign the account.');
-                refresh();
-                void reload();
-              }}
-            />
-          </div>
-          <p>
-            {data.canAssignAdditional
-              ? 'Select an assigned account to share it with another member.'
-              : 'Only the Super Admin can assign additional logins.'}{' '}
-            To transfer access, release the account and rotate its password.
-          </p>
-          {data.items.map((a) => {
-            const button = (action: string, label: string) => (
-              <button
-                type="button"
-                className="button"
-                disabled={busy}
-                onClick={() => void change(action, a)}
-              >
-                {label}
-              </button>
-            );
-            return (
-              <div className={styles.row} key={a.id}>
-                <div className={styles.bar}>
-                  <strong>{a.name}</strong>
-                  <span>
-                    {a.tracking_only && !a.configured && a.active
-                      ? Number(a.owners) > 1 ? 'Shared · Tracking only' : 'Tracking only'
-                      : Number(a.owners) > 1 && a.active
-                        ? 'Shared'
-                        : a.status}
-                  </span>
-                </div>
-                {a.owner && (
-                  <p>
-                    {a.owner} ·{' '}
-                    {a.assigned_at
-                      ? date(a.assigned_at) + ' PHT'
-                      : 'Existing assignment · date unavailable'}
-                  </p>
-                )}
-                {!!a.locked && <p role="alert">Password rotation required before reuse.</p>}
-                {!!a.owners &&
-                  a.owners > 1 &&
-                  (data.canAssignAdditional ? (
-                    <details>
-                      <summary>Manage access ({a.owners})</summary>
-                      {a.assignees?.map((m) => (
-                        <div key={m.id} className={styles.bar}>
-                          <span>{m.name}</span>
-                          <button
-                            type="button"
-                            className="button"
-                            disabled={busy}
-                            aria-label={'Remove ' + m.name + ' from ' + a.name}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  'Remove ' +
-                                    m.name +
-                                    ' from ' +
-                                    a.name +
-                                    '?' +
-                                    (a.tracking_only
-                                      ? ''
-                                      : ' End external sessions and change the external password. Remaining members keep their assignments but cannot reveal the login until you save the new password.'),
-                                )
-                              )
-                                void change(
-                                  'remove_member',
-                                  a,
-                                  { user_id: m.id },
-                                  m.name + ' removed from ' + a.name + '.',
-                                );
-                            }}
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      ))}
-                    </details>
-                  ) : (
-                    <p>Only the Super Admin can change shared access here.</p>
-                  ))}
-                <div className={styles.actions}>
-                  {editAccount && (
+          <>
+            <div ref={picker} className={styles.pickerAnchor}>
+              <AssignmentPicker
+                projectId={projectId}
+                data={data}
+                busy={busy}
+                accountId={accountId}
+                onAccount={setAccountId}
+                assign={(a, m, add) =>
+                  void change(
+                    'assign',
+                    a,
+                    {
+                      user_id: m.id,
+                      ...(add ? { add_member: true } : {}),
+                      ...(!a.configured ? { tracking_only: true } : {}),
+                    },
+                    a.name + ' assigned to ' + m.name + '.',
+                  )
+                }
+                onRequestShare={(a, person, add) => setImpact({ kind: 'share', account: a, person, add })}
+                onSaved={() => {
+                  setNotice('Credentials saved. Select the member and assign the account.');
+                  refresh();
+                  void reload();
+                }}
+              />
+            </div>
+
+            <div className={styles.adminToolbar}>
+              <label className={styles.adminSearch}>
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="Search project work accounts"
+                  placeholder="Search account or member…"
+                  value={adminSearch}
+                  onChange={(e) => setAdminSearch(e.target.value)}
+                />
+              </label>
+              <div className={styles.filterChips} role="group" aria-label="Filter project work accounts by status">
+                {(
+                  [
+                    ['all', 'All', bucketCounts.all],
+                    ['available', 'Available', bucketCounts.available],
+                    ['assigned', 'Assigned', bucketCounts.assigned],
+                    ['shared', 'Shared', bucketCounts.shared],
+                    ['reserved', 'Reserved', bucketCounts.reserved],
+                    ['needs_attention', 'Needs setup / rotation', bucketCounts.needs_attention],
+                    ['disabled', 'Disabled', bucketCounts.disabled],
+                  ] as const
+                ).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={adminBucket === key}
+                    className={`${styles.filterChip} ${adminBucket === key ? styles.filterChipActive : ''}`}
+                    onClick={() => setAdminBucket(key)}
+                  >
+                    <span>{label}</span>
+                    <b>{count}</b>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <p className={styles.adminHint}>
+              {data.canAssignAdditional
+                ? 'Super Admin can Share assigned accounts so multiple members retain access.'
+                : 'Only the Super Admin can assign additional logins or modify shared access.'}{' '}
+              Use <strong>Reassign</strong> to transfer a single-owner account (revokes the current owner and triggers password rotation).
+            </p>
+
+            {filteredItems.map((a) => {
+              const bucket = adminAccountBucket(a);
+              const badgeTone =
+                bucket === 'available'
+                  ? styles.accountPillOk
+                  : bucket === 'shared' || bucket === 'reserved'
+                    ? styles.accountPillShared
+                    : bucket === 'assigned'
+                      ? styles.accountPillIndividual
+                      : styles.accountPillWarn;
+              const isShared = Number(a.owners) > 1;
+              const assignees = a.assignees?.length
+                ? a.assignees
+                : a.owner
+                  ? a.owner.split(', ').filter(Boolean).map((n, i) => ({ id: `${a.id}-${i}`, name: n }))
+                  : [];
+              const toggleButton = (action: string, label: string) => (
+                <button
+                  type="button"
+                  className="button"
+                  disabled={busy}
+                  onClick={() => void change(action, a)}
+                >
+                  {label}
+                </button>
+              );
+              return (
+                <div className={styles.row} key={a.id}>
+                  <div className={styles.bar}>
+                    <div className={styles.accountHeadingRow} style={{ margin: 0 }}>
+                      <strong>{a.name}</strong>
+                      <span
+                        className={`${styles.accountPill} ${
+                          isShared
+                            ? styles.accountPillShared
+                            : a.tracking_only && !a.configured
+                              ? styles.accountPillIndividual
+                              : styles.accountPillNeutral
+                        }`}
+                      >
+                        {isShared
+                          ? a.tracking_only && !a.configured
+                            ? `Shared · Tracking only · ${a.owners} members`
+                            : `Shared · ${a.owners} members`
+                          : a.tracking_only && !a.configured
+                            ? 'Tracking only'
+                            : 'Individual'}
+                      </span>
+                      <span className={`${styles.accountPill} ${badgeTone}`}>
+                        {adminBucketLabel(bucket, a)}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       className="button"
-                      disabled={busy}
-                      onClick={() => editAccount(a.id)}
-                    >
-                      Edit account
-                    </button>
-                  )}
-                  {a.active ? button('disable', 'Disable') : button('enable', 'Enable')}
-                  {a.owners === 1 && button('release', 'Release')}
-                  {!a.owners &&
-                    !!a.active &&
-                    !a.locked &&
-                    (a.reserved ? button('unreserve', 'Make available') : button('reserve', 'Reserve'))}
-                  {!!a.active && (!a.owners || data.canAssignAdditional) && (
-                    <button
-                      type="button"
-                      className="button primary"
-                      disabled={busy}
                       onClick={() => {
-                        setAccountId(a.id);
-                        picker.current?.scrollIntoView({ block: 'center' });
-                        picker.current?.querySelector('input')?.focus({ preventScroll: true });
+                        setHistoryAccountId(a.id);
+                        setHistoryOpen(true);
                       }}
                     >
-                      {a.owners ? 'Share account' : accountBlock(a) ? 'Set up & assign' : 'Assign'}
+                      <History size={13} aria-hidden="true" />
+                      History
                     </button>
+                  </div>
+                  {assignees.length > 0 ? (
+                    <div className={styles.assigneeRow}>
+                      <div className={styles.assigneeChips}>
+                        {assignees.map((m) => (
+                          <span key={m.id} className={styles.assigneeChip}>{m.name}</span>
+                        ))}
+                      </div>
+                      <small style={{ marginTop: 0 }}>
+                        {a.assigned_at
+                          ? `${date(a.assigned_at)} PHT`
+                          : 'Existing assignment · date unavailable'}
+                      </small>
+                    </div>
+                  ) : (
+                    <p className={styles.availabilityLine}>
+                      {bucket === 'available'
+                        ? 'Unassigned · Ready to assign'
+                        : bucket === 'reserved'
+                          ? 'Unassigned · Reserved'
+                          : bucket === 'rotation'
+                            ? 'Unassigned · Rotate password before reuse'
+                            : bucket === 'setup'
+                              ? 'Unassigned · Add credentials before assigning'
+                              : 'Unassigned'}
+                    </p>
+                  )}
+                  {!!a.locked && <p role="alert">Password rotation required before reuse.</p>}
+                  {!!a.owners &&
+                    a.owners > 1 &&
+                    (data.canAssignAdditional ? (
+                      <details className={styles.sharedManage}>
+                        <summary>Manage access ({a.owners})</summary>
+                        {a.assignees?.map((m) => (
+                          <div key={m.id} className={styles.bar}>
+                            <span>{m.name}</span>
+                            <button
+                              type="button"
+                              className="button danger-button"
+                              disabled={busy}
+                              aria-label={'Remove ' + m.name + ' from ' + a.name}
+                              onClick={() => setImpact({ kind: 'remove_member', account: a, member: m })}
+                            >
+                              <UserMinus size={13} aria-hidden="true" />
+                              Revoke
+                            </button>
+                          </div>
+                        ))}
+                      </details>
+                    ) : (
+                      <p className={styles.adminHint}>Only the Super Admin can change shared access.</p>
+                    ))}
+                  <div className={styles.actions}>
+                    {!!a.active && !a.owners && (
+                      <button
+                        type="button"
+                        className="button primary"
+                        disabled={busy}
+                        onClick={() => {
+                          setAccountId(a.id);
+                          setPickerFocusReq((prev) => ({ nonce: prev.nonce + 1, focusInput: true }));
+                        }}
+                      >
+                        <UserPlus size={14} aria-hidden="true" />
+                        {a.locked ? 'Rotate & reassign' : accountBlock(a) ? 'Set up & assign' : 'Assign'}
+                      </button>
+                    )}
+                    {!!a.active && !!a.owners && data.canAssignAdditional && (
+                      <button
+                        type="button"
+                        className="button primary"
+                        disabled={busy}
+                        onClick={() => {
+                          setAccountId(a.id);
+                          setPickerFocusReq((prev) => ({ nonce: prev.nonce + 1, focusInput: true }));
+                        }}
+                      >
+                        <Share2 size={14} aria-hidden="true" />
+                        Share account
+                      </button>
+                    )}
+                    {a.owners === 1 && !!a.active && (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy}
+                        onClick={() => setImpact({ kind: 'reassign', account: a })}
+                      >
+                        Reassign
+                      </button>
+                    )}
+                    {a.owners === 1 && (
+                      <button
+                        type="button"
+                        className="button danger-button"
+                        disabled={busy}
+                        onClick={() => setImpact({ kind: 'revoke', account: a })}
+                      >
+                        <UserMinus size={14} aria-hidden="true" />
+                        Revoke
+                      </button>
+                    )}
+                    {!a.owners &&
+                      !!a.active &&
+                      !a.locked &&
+                      (a.reserved ? toggleButton('unreserve', 'Make available') : toggleButton('reserve', 'Reserve'))}
+                    {editAccount && (
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy}
+                        onClick={() => editAccount(a.id)}
+                      >
+                        Edit account
+                      </button>
+                    )}
+                    {a.active ? toggleButton('disable', 'Disable') : toggleButton('enable', 'Enable')}
+                  </div>
+                  {!!a.active && (
+                    <AccountCredentials
+                      isAdmin
+                      accountId={a.id}
+                      onSaved={() => {
+                        setNotice('Credentials saved.');
+                        refresh();
+                        void reload();
+                      }}
+                    />
                   )}
                 </div>
-                {!!a.active && (
-                  <AccountCredentials
-                    isAdmin
-                    accountId={a.id}
-                    onSaved={() => {
-                      setNotice('Credentials saved.');
-                      refresh();
-                      void reload();
-                    }}
-                  />
-                )}
-              </div>
-            );
-          })}
-          <details>
-            <summary>Assignment history · Manila time</summary>
-            <div className={styles.history}>
-              {data.history?.length ? (
-                data.history.map((h, i) => (
-                  <p key={i}>
-                    <strong>{data.items.find((a) => a.id === h.id)?.name || h.id}</strong> · {h.action}{' '}
-                    {h.employee} {h.actor && 'by ' + h.actor}
-                    <small>{date(h.created_at)}</small>
-                  </p>
-                ))
-              ) : (
-                <p>No recorded changes yet.</p>
+              );
+            })}
+            {!filteredItems.length && (
+              <p className={styles.drawerEmpty}>
+                {data.items.length
+                  ? 'No work accounts match your search or status filter.'
+                  : 'No work accounts created for this project yet.'}
+              </p>
+            )}
+            {impact &&
+              createPortal(
+                <ImpactPreviewDialog
+                  impact={impact}
+                  busy={busy}
+                  onCancel={() => setImpact(null)}
+                  onConfirm={() => void confirmImpact()}
+                />,
+                document.body,
               )}
-            </div>
-          </details>
-        </>
-      )}
+            {historyOpen &&
+              createPortal(
+                <HistoryDrawer
+                  history={data.history ?? []}
+                  items={data.items}
+                  initialAccountId={historyAccountId}
+                  onClose={() => setHistoryOpen(false)}
+                />,
+                document.body,
+              )}
+          </>
+        )}
     </>
   );
 }

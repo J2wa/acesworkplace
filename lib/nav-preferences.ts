@@ -241,3 +241,80 @@ export function setProjectViewMode(mode: ProjectViewMode): void {
   emitPrefsChange();
 }
 
+const SAVED_MGMT_FILTERS_KEY = 'aces-saved-mgmt-filters';
+const MAX_SAVED_MGMT_FILTERS = 20;
+
+export type SavedManagementFilter = {
+  id: string;
+  name: string;
+  period?: string;
+  from?: string;
+  to?: string;
+  project?: string;
+  employee?: string;
+  status?: string;
+  projectQuery?: string;
+  projectFilter?: string;
+  memberFilter?: string;
+  createdAt: number;
+};
+
+export function getSavedManagementFilters(): SavedManagementFilter[] {
+  try {
+    const raw = localStorage.getItem(SAVED_MGMT_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedManagementFilter =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof (item as SavedManagementFilter).id === 'string' &&
+          typeof (item as SavedManagementFilter).name === 'string' &&
+          typeof (item as SavedManagementFilter).createdAt === 'number',
+      )
+      .slice(0, MAX_SAVED_MGMT_FILTERS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveManagementFilter(
+  preset: Omit<SavedManagementFilter, 'id' | 'createdAt'>,
+): SavedManagementFilter[] {
+  const cleanName = preset.name.trim().slice(0, 60);
+  if (!cleanName) return getSavedManagementFilters();
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `mgmt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const entry: SavedManagementFilter = {
+    ...preset,
+    id,
+    name: cleanName,
+    createdAt: Date.now(),
+  };
+  const next = [entry, ...getSavedManagementFilters().filter((p) => p.name.toLowerCase() !== cleanName.toLowerCase())].slice(
+    0,
+    MAX_SAVED_MGMT_FILTERS,
+  );
+  try {
+    localStorage.setItem(SAVED_MGMT_FILTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return next;
+}
+
+export function deleteManagementFilter(id: string): SavedManagementFilter[] {
+  const next = getSavedManagementFilters().filter((p) => p.id !== id);
+  try {
+    localStorage.setItem(SAVED_MGMT_FILTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return next;
+}

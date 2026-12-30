@@ -181,17 +181,20 @@ const formatManila = (ts: number) =>
 export default function DirectAssignmentModal({
   projectId,
   projectName,
+  availableAccountCount,
   onClose,
   onChanged,
   onNotice,
 }: {
   projectId: string;
   projectName?: string;
+  availableAccountCount?: number;
   onClose: () => void;
   onChanged: () => Promise<void>;
   onNotice: (msg: string) => void;
 }) {
   const [tab, setTab] = useState<'assign' | 'team' | 'history'>('assign');
+  const [reviewStep, setReviewStep] = useState(false);
   const [payload, setPayload] = useState<WorkspacePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -330,6 +333,7 @@ export default function DirectAssignmentModal({
       if (!res.ok) throw new Error(data.error || 'Could not save direct assignments.');
       setLastResult(data as SaveResult);
       setSelectedIds([]);
+      setReviewStep(false);
       onNotice(data.message || 'Direct assignments saved.');
       await Promise.all([load(), onChanged()]);
     } catch (err) {
@@ -418,7 +422,10 @@ export default function DirectAssignmentModal({
             role="tab"
             aria-selected={tab === 'assign'}
             className={tab === 'assign' ? 'is-active' : ''}
-            onClick={() => setTab('assign')}
+            onClick={() => {
+              setTab('assign');
+              setReviewStep(false);
+            }}
           >
             <UserPlus size={14} /> Assign employees
           </button>
@@ -427,7 +434,10 @@ export default function DirectAssignmentModal({
             role="tab"
             aria-selected={tab === 'team'}
             className={tab === 'team' ? 'is-active' : ''}
-            onClick={() => setTab('team')}
+            onClick={() => {
+              setTab('team');
+              setReviewStep(false);
+            }}
           >
             <Users size={14} /> Current team ({payload?.currentTeam.length ?? 0})
           </button>
@@ -436,7 +446,10 @@ export default function DirectAssignmentModal({
             role="tab"
             aria-selected={tab === 'history'}
             className={tab === 'history' ? 'is-active' : ''}
-            onClick={() => setTab('history')}
+            onClick={() => {
+              setTab('history');
+              setReviewStep(false);
+            }}
           >
             <History size={14} /> Assignment history ({payload?.history.length ?? 0})
           </button>
@@ -493,7 +506,93 @@ export default function DirectAssignmentModal({
                 </div>
               )}
 
-              {tab === 'assign' && (
+              {tab === 'assign' && reviewStep && (
+                <section className="bulk-review-panel" role="region" aria-label="Bulk assignment review">
+                  <div className="bulk-review-panel__head">
+                    <div>
+                      <span className="eyebrow">STEP 2 OF 2 · REVIEW BEFORE SAVING</span>
+                      <h3>Confirm assignment to {titleName}</h3>
+                    </div>
+                    <span className="badge paid">
+                      <span />
+                      Role: {projectRole}
+                    </span>
+                  </div>
+                  <p className="muted">
+                    New members receive the <b>{projectRole}</b> role on this project. Existing projects, accounts, signed contracts, and work history are preserved.
+                    {availableAccountCount != null && (
+                      <>
+                        {' '}
+                        <strong>
+                          {availableAccountCount} work account{availableAccountCount === 1 ? '' : 's'} currently available
+                        </strong>{' '}
+                        on this project.
+                      </>
+                    )}
+                  </p>
+                  <div className="bulk-review-groups">
+                    <div className="bulk-review-group">
+                      <span className="direct-assign-pill is-eligible">
+                        Ready to assign ({selectionReview.eligible.length})
+                      </span>
+                      {selectionReview.eligible.length > 0 ? (
+                        <ul>
+                          {selectionReview.eligible.map((c) => (
+                            <li key={c.id}>
+                              <b>{c.name}</b> <small className="muted">({c.email})</small>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="muted">No eligible employees selected.</p>
+                      )}
+                    </div>
+                    {selectionReview.alreadyAssigned.length > 0 && (
+                      <div className="bulk-review-group">
+                        <span className="direct-assign-pill is-skip">
+                          Already assigned — will skip ({selectionReview.alreadyAssigned.length})
+                        </span>
+                        <ul>
+                          {selectionReview.alreadyAssigned.map((c) => (
+                            <li key={c.id}>
+                              <b>{c.name}</b> <small className="muted">({c.currentProjectRole || 'Member'})</small>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {selectionReview.needsRequirementCount > 0 && (
+                      <div className="bulk-review-group">
+                        <span className="direct-assign-pill is-blocked">
+                          Blocked — missing requirements ({selectionReview.needsRequirementCount})
+                        </span>
+                        <ul>
+                          {[...selectionReview.blockedContracts, ...selectionReview.blockedOther].map((c) => (
+                            <li key={c.id}>
+                              <b>{c.name}</b> — <small className="muted">{c.reason}</small>
+                            </li>
+                          ))}
+                        </ul>
+                        {selectionReview.blockedContracts.length > 0 && (
+                          <label className="confirmation-check direct-assign-contract-opt">
+                            <input
+                              type="checkbox"
+                              checked={requestMissingContracts}
+                              onChange={(e) => setRequestMissingContracts(e.target.checked)}
+                            />
+                            <span>
+                              Request only missing agreements ({selectionReview.missingToRequest} new request
+                              {selectionReview.missingToRequest === 1 ? '' : 's'})
+                            </span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {tab === 'assign' && !reviewStep && (
                 <>
                   {lastResult && (
                     <section className="direct-assign-results" role="status" aria-live="polite">
@@ -970,31 +1069,58 @@ export default function DirectAssignmentModal({
         </div>
 
         <div className="modal-footer">
-          <button
-            type="button"
-            className="button"
-            disabled={saving || Boolean(removingId)}
-            onClick={onClose}
-          >
-            {tab === 'assign' ? 'Cancel' : 'Close'}
-          </button>
-          {tab === 'assign' && (
-            <button
-              type="button"
-              className="button primary"
-              disabled={saving || loading || !project?.eligible || selectedIds.length === 0}
-              onClick={() => void saveAssignments()}
-            >
-              {saving ? (
-                <>
-                  <LoaderCircle size={15} className="loading-spinner" /> Saving…
-                </>
-              ) : (
-                <>
-                  <UserPlus size={15} /> Save ({selectedIds.length})
-                </>
+          {tab === 'assign' && reviewStep ? (
+            <>
+              <button
+                type="button"
+                className="button"
+                disabled={saving}
+                onClick={() => setReviewStep(false)}
+              >
+                Back to selection
+              </button>
+              <button
+                type="button"
+                className="button primary"
+                disabled={saving || loading || !project?.eligible || selectedIds.length === 0}
+                onClick={() => void saveAssignments()}
+              >
+                {saving ? (
+                  <>
+                    <LoaderCircle size={15} className="loading-spinner" /> Saving…
+                  </>
+                ) : selectionReview.eligible.length > 0 ? (
+                  <>
+                    <CheckCircle2 size={15} /> Confirm &amp; assign ({selectionReview.eligible.length})
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={15} /> Confirm &amp; process ({selectedIds.length})
+                  </>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="button"
+                disabled={saving || Boolean(removingId)}
+                onClick={onClose}
+              >
+                {tab === 'assign' ? 'Cancel' : 'Close'}
+              </button>
+              {tab === 'assign' && (
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={saving || loading || !project?.eligible || selectedIds.length === 0}
+                  onClick={() => setReviewStep(true)}
+                >
+                  <UserPlus size={15} /> Review assignment ({selectedIds.length})
+                </button>
               )}
-            </button>
+            </>
           )}
         </div>
       </section>

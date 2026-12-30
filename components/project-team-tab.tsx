@@ -200,6 +200,7 @@ export default function ProjectTeamTab({
   const [assignRole, setAssignRole] = useState<(typeof ROLE_OPTIONS)[number]>('Contributor');
   const [requestMissingContracts, setRequestMissingContracts] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [reviewing, setReviewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -291,6 +292,7 @@ export default function ProjectTeamTab({
       if (!res.ok) throw new Error(data.error || 'Could not add employees.');
       setLastResult(data as SaveResult);
       setSelectedIds([]);
+      setReviewing(false);
       onNotice(data.message || 'Employees assigned.');
       await Promise.all([load(), onChanged()]);
     } catch (err) {
@@ -575,28 +577,87 @@ export default function ProjectTeamTab({
                 </table>
               </div>
 
+              {reviewing && selectedIds.length > 0 && (() => {
+                const byId = new Map(candidates.map((c) => [c.id, c]));
+                const chosen = selectedIds.map((id) => byId.get(id)).filter((c): c is CandidateRow => Boolean(c));
+                const eligible = chosen.filter((c) => c.status === 'eligible');
+                const blocked = chosen.filter((c) => c.status !== 'eligible');
+                return (
+                  <section className="bulk-review-panel" role="region" aria-label="Review employee assignment">
+                    <div className="bulk-review-panel__head">
+                      <strong>Review assignment · Role: {assignRole}</strong>
+                      <span className="muted">{chosen.length} selected</span>
+                    </div>
+                    {eligible.length > 0 && (
+                      <div className="bulk-review-group">
+                        <span className="direct-assign-pill is-eligible">Ready to assign ({eligible.length})</span>
+                        <ul>
+                          {eligible.map((c) => (
+                            <li key={c.id}>{c.name} <small className="muted">({c.email})</small></li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {blocked.length > 0 && (
+                      <div className="bulk-review-group">
+                        <span className="direct-assign-pill is-blocked">Blocked / missing requirements ({blocked.length})</span>
+                        <ul>
+                          {blocked.map((c) => (
+                            <li key={c.id}>{c.name} — <small className="muted">{c.reason}</small></li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
+
               <div className="project-team-add-footer">
                 <small>
                   Direct assignment preserves existing accounts, agreements, other project access, tasks, timesheets, and payments.
                 </small>
-                <button
-                  type="button"
-                  className="button primary"
-                  disabled={saving || !selectedIds.length}
-                  onClick={() => void assignSelected()}
-                >
-                  {saving ? (
+                <div className="project-team-footer-btns">
+                  {reviewing ? (
                     <>
-                      <LoaderCircle size={14} className="loading-spinner" />
-                      Assigning…
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={saving}
+                        onClick={() => setReviewing(false)}
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        className="button primary"
+                        disabled={saving || !selectedIds.length}
+                        onClick={() => void assignSelected()}
+                      >
+                        {saving ? (
+                          <>
+                            <LoaderCircle size={14} className="loading-spinner" />
+                            Assigning…
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 size={14} />
+                            Confirm assignment ({selectedIds.length})
+                          </>
+                        )}
+                      </button>
                     </>
                   ) : (
-                    <>
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={saving || !selectedIds.length}
+                      onClick={() => setReviewing(true)}
+                    >
                       <UserPlus size={14} />
-                      Assign Selected ({selectedIds.length})
-                    </>
+                      Review &amp; assign ({selectedIds.length})
+                    </button>
                   )}
-                </button>
+                </div>
               </div>
             </section>
           )}
