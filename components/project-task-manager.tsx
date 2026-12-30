@@ -23,18 +23,27 @@ import {
 import { addDays, duration, midnight, STATUSES } from '@/lib/core.mjs';
 import { datePreset } from '@/lib/date-presets.mjs';
 import { taskMutationReason } from '@/lib/task-eligibility.mjs';
+import {
+  DEFAULT_TASK_TABLE_PREFS,
+  NAV_PREFS_EVENT,
+  deleteTaskFilter,
+  getSavedTaskFilters,
+  getTaskTablePrefs,
+  saveTaskFilter,
+  setTaskTablePrefs,
+  type SavedTaskFilter,
+  type TaskTablePrefs,
+} from '@/lib/nav-preferences';
+import { formatManilaDate, formatTaskPaymentStatus, formatTaskQaStatus } from '@/lib/status-labels';
 import type { Row } from '@/lib/workspace-row';
 import { ClaimBadge } from './task-claims';
 import LoadingStatus from './loading-status';
+import StatusBadge from './status-badge';
 import TaskBulkActionDialog from './task-bulk-action-dialog';
 import TaskDeleteDialog from './task-delete-dialog';
+import TaskTableControls from './task-table-controls';
 
-const shortDate = (d: string) =>
-  new Date(d + 'T00:00:00+08:00').toLocaleDateString('en-US', {
-    timeZone: 'Asia/Manila',
-    month: 'short',
-    day: 'numeric',
-  });
+const shortDate = (d: string) => formatManilaDate(d, false);
 
 const initials = (s: string) =>
   s
@@ -42,17 +51,6 @@ const initials = (s: string) =>
     .map((x) => x[0])
     .slice(0, 2)
     .join('');
-
-function Badge({ status }: { status: string }) {
-  return (
-    <span className={'badge ' + (status?.split(' ')[0].toLowerCase() ?? 'draft')}>
-      <span />
-      {status === 'SKIPPED (NO CHANGES)'
-        ? 'Skipped'
-        : status?.slice(0, 1) + status?.slice(1).toLowerCase()}
-    </span>
-  );
-}
 
 function Avatar({ name }: { name: string }) {
   const hues = [217, 199, 162, 232, 32, 345];
@@ -127,6 +125,62 @@ export default function ProjectTaskManager({
   const [bulkActionError, setBulkActionError] = useState('');
   const [deleteTargets, setDeleteTargets] = useState<Row[] | null>(null);
   const [deleteError, setDeleteError] = useState('');
+  const [savedFilters, setSavedFilters] = useState<SavedTaskFilter[]>([]);
+  const [tablePrefs, setTablePrefs] = useState<TaskTablePrefs>(DEFAULT_TASK_TABLE_PREFS);
+
+  useEffect(() => {
+    const syncPrefs = () => {
+      setSavedFilters(getSavedTaskFilters());
+      setTablePrefs(getTaskTablePrefs());
+    };
+    syncPrefs();
+    window.addEventListener(NAV_PREFS_EVENT, syncPrefs);
+    window.addEventListener('storage', syncPrefs);
+    return () => {
+      window.removeEventListener(NAV_PREFS_EVENT, syncPrefs);
+      window.removeEventListener('storage', syncPrefs);
+    };
+  }, []);
+
+  function handleSaveFilter(name: string) {
+    setSavedFilters(
+      saveTaskFilter({
+        name,
+        period,
+        from,
+        to,
+        project: projectId,
+        employee: employeeFilter,
+        account: accountFilter,
+        status: statusFilter,
+        search,
+        sort,
+        reverse,
+      }),
+    );
+  }
+
+  function handleApplyFilter(preset: SavedTaskFilter) {
+    if (preset.period) setPeriod(preset.period);
+    if (preset.from !== undefined) setFrom(preset.from);
+    if (preset.to !== undefined) setTo(preset.to);
+    if (preset.employee !== undefined) setEmployeeFilter(preset.employee);
+    if (preset.account !== undefined) setAccountFilter(preset.account);
+    if (preset.status !== undefined) setStatusFilter(preset.status);
+    if (preset.search !== undefined) setSearch(preset.search);
+    if (preset.sort) setSort(preset.sort);
+    if (typeof preset.reverse === 'boolean') setReverse(preset.reverse);
+    setTablePage(0);
+  }
+
+  function handleDeleteFilter(id: string) {
+    setSavedFilters(deleteTaskFilter(id));
+  }
+
+  function handleTablePrefsChange(next: TaskTablePrefs) {
+    setTablePrefs(next);
+    setTaskTablePrefs(next);
+  }
 
   const prevSearchRef = useRef(search);
   const queryUrl = useMemo(() => {
@@ -557,14 +611,20 @@ export default function ProjectTaskManager({
               setStatusFilter(s);
             }}
           >
-            {s === ''
-              ? 'All tasks'
-              : s === 'SKIPPED (NO CHANGES)'
-                ? 'Skipped'
-                : s[0] + s.slice(1).toLowerCase()}
+            {s === '' ? 'All tasks' : formatTaskQaStatus(s).label}
           </button>
         ))}
       </div>
+
+      <TaskTableControls
+        savedFilters={savedFilters}
+        onSaveFilter={handleSaveFilter}
+        onApplyFilter={handleApplyFilter}
+        onDeleteFilter={handleDeleteFilter}
+        tablePrefs={tablePrefs}
+        onChangeTablePrefs={handleTablePrefsChange}
+        fixedProjectId={projectId}
+      />
 
       <div className="bulk-approval task-bulk-actions" role="group" aria-label="Bulk task actions">
         <span>{selectedTasks.length} selected · Current page</span>
@@ -739,29 +799,27 @@ export default function ProjectTaskManager({
       </div>
 
       <div className="task-entry-list">
-        <table className="task-entry-table" role="table" aria-label="Project task entries">
-          <colgroup>
-            <col style={{ width: '4%' }} />
-            <col style={{ width: '24%' }} />
-            <col style={{ width: '16%' }} />
-            <col style={{ width: '12%' }} />
-            <col style={{ width: '12%' }} />
-            <col style={{ width: '13%' }} />
-            <col style={{ width: '19%' }} />
-          </colgroup>
+        <table
+          className={`task-entry-table${tablePrefs.density === 'compact' ? ' is-compact' : ''}`}
+          role="table"
+          aria-label="Project task entries"
+        >
           <thead role="rowgroup">
             <tr role="row">
               <th className="task-select" scope="col" aria-label="Selection" />
-              <th scope="col">Task / date</th>
-              <th scope="col">Annotator / account</th>
-              <th scope="col">Time</th>
-              <th scope="col">Task status</th>
-              <th scope="col">Hours approval</th>
-              <th scope="col">Actions</th>
+              <th scope="col">Task / date (PHT)</th>
+              {tablePrefs.columns.assignee && <th scope="col">Annotator / account</th>}
+              {tablePrefs.columns.time && <th scope="col">Time</th>}
+              {tablePrefs.columns.qaStatus && <th scope="col">QA status</th>}
+              {tablePrefs.columns.paymentStatus && <th scope="col">Payment status</th>}
+              {tablePrefs.columns.hoursApproval && <th scope="col">Hours approval</th>}
+              {tablePrefs.columns.actions && <th scope="col">Actions</th>}
             </tr>
           </thead>
           <tbody role="rowgroup">
-            {visibleTasks.map((t: Row) => (
+            {visibleTasks.map((t: Row) => {
+              const payInfo = formatTaskPaymentStatus(t);
+              return (
               <tr
                 role="row"
                 key={t.id}
@@ -790,7 +848,7 @@ export default function ProjectTaskManager({
                   <div className="task-entry-date">
                     <CalendarDays size={12} />
                     <time dateTime={t.date}>
-                      {shortDate(t.date)}, {t.date.slice(0, 4)}
+                      {shortDate(t.date)}, {t.date.slice(0, 4)} PHT
                     </time>
                   </div>
                   {t.paid_invoice_id ? (
@@ -815,146 +873,162 @@ export default function ProjectTaskManager({
                     />
                   )}
                 </td>
-                <td role="cell" className="task-assignee" data-label="Annotator / account">
-                  <div className="person-cell">
-                    <Avatar name={person(t.user_id)} />
-                    <span>{person(t.user_id)}</span>
-                  </div>
-                  <span className="account-tag">{accountName(t.account_id)}</span>
-                </td>
-                <td role="cell" className="task-time" data-label="Time">
-                  {t.pay_basis === 'TASK' ? (
-                    <span>Per task</span>
-                  ) : (
-                    <>
-                      <div>
-                        <span>Video</span>
-                        <strong className="tabular">
-                          {t.pay_basis === 'VIDEO_HOUR' ? duration(t.duration_seconds) : '—'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>Working</span>
-                        <strong className="tabular">{duration(t.spent_seconds)}</strong>
-                      </div>
-                    </>
-                  )}
-                </td>
-                <td role="cell" className="task-review" data-label="Task status">
-                  <Badge status={t.paid_invoice_id ? 'PAID' : t.status} />
-                  {canApproveTask(t) && (
-                    <div className="task-status-action">
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busy}
-                        aria-label={'Approve task ' + t.video_id}
-                        onClick={() => void approveTasks([t])}
-                      >
-                        <Check size={14} />
-                        Approve task
-                      </button>
+                {tablePrefs.columns.assignee && (
+                  <td role="cell" className="task-assignee" data-label="Annotator / account">
+                    <div className="person-cell">
+                      <Avatar name={person(t.user_id)} />
+                      <span>{person(t.user_id)}</span>
                     </div>
-                  )}
-                </td>
-                <td role="cell" className="task-hours" data-label="Hours approval">
-                  {t.paid_invoice_id ? (
-                    <span className="paid-lock">Locked</span>
-                  ) : (
-                    <Badge status={t.hours_status ?? 'PENDING'} />
-                  )}
-                  {isAdmin &&
-                    !t.paid_invoice_id &&
-                    t.spent_seconds > 0 &&
-                    t.hours_status !== 'RUNNING' && (
-                      <div className="task-review-actions">
-                        {t.hours_status !== 'APPROVED' && (
-                          <button
-                            type="button"
-                            className="button"
-                            disabled={busy}
-                            onClick={() => void toggleTaskHours(t, 'approve')}
-                          >
-                            <Check size={14} />
-                            Approve hours
-                          </button>
-                        )}
-                        {t.hours_status !== 'RETURNED' && (
-                          <button
-                            type="button"
-                            className="text-button"
-                            disabled={busy}
-                            onClick={() => void toggleTaskHours(t, 'return')}
-                          >
-                            Return hours
-                          </button>
-                        )}
+                    <span className="account-tag">{accountName(t.account_id)}</span>
+                  </td>
+                )}
+                {tablePrefs.columns.time && (
+                  <td role="cell" className="task-time" data-label="Time">
+                    {t.pay_basis === 'TASK' ? (
+                      <span>Per task</span>
+                    ) : (
+                      <>
+                        <div>
+                          <span>Video</span>
+                          <strong className="tabular">
+                            {t.pay_basis === 'VIDEO_HOUR' ? duration(t.duration_seconds) : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span>Working</span>
+                          <strong className="tabular">{duration(t.spent_seconds)}</strong>
+                        </div>
+                      </>
+                    )}
+                  </td>
+                )}
+                {tablePrefs.columns.qaStatus && (
+                  <td role="cell" className="task-review" data-label="QA status">
+                    <StatusBadge status={t.status} />
+                    {canApproveTask(t) && (
+                      <div className="task-status-action">
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy}
+                          aria-label={'Approve task ' + t.video_id}
+                          onClick={() => void approveTasks([t])}
+                        >
+                          <Check size={14} />
+                          Approve task
+                        </button>
                       </div>
                     )}
-                </td>
-                <td role="cell" className="task-row-actions" data-label="Actions">
-                  {t.paid_invoice_id ? (
-                    <span className="paid-lock">
-                      <ShieldCheck size={14} />
-                      Paid entry · Locked
-                    </span>
-                  ) : (
-                    <div className="task-entry-actions">
-                      {isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            className="button task-delete-action"
-                            title={mutationReason(t, false)}
-                            disabled={busy || !canFailTask(t)}
-                            onClick={() => {
-                              setBulkActionError('');
-                              setBulkAction({ kind: 'fail', tasks: [t] });
-                            }}
-                          >
-                            Fail
-                          </button>
-                          <button
-                            type="button"
-                            className="button"
-                            disabled={busy || !canReturnTask(t)}
-                            onClick={() => {
-                              setBulkActionError('');
-                              setBulkAction({ kind: 'return', tasks: [t] });
-                            }}
-                          >
-                            Return task &amp; hours
-                          </button>
-                        </>
+                  </td>
+                )}
+                {tablePrefs.columns.paymentStatus && (
+                  <td role="cell" className="task-payment" data-label="Payment status">
+                    <StatusBadge label={payInfo.label} tone={payInfo.tone} title={payInfo.detail} />
+                  </td>
+                )}
+                {tablePrefs.columns.hoursApproval && (
+                  <td role="cell" className="task-hours" data-label="Hours approval">
+                    {t.paid_invoice_id ? (
+                      <span className="paid-lock">Locked</span>
+                    ) : (
+                      <StatusBadge status={t.hours_status ?? 'PENDING'} />
+                    )}
+                    {isAdmin &&
+                      !t.paid_invoice_id &&
+                      t.spent_seconds > 0 &&
+                      t.hours_status !== 'RUNNING' && (
+                        <div className="task-review-actions">
+                          {t.hours_status !== 'APPROVED' && (
+                            <button
+                              type="button"
+                              className="button"
+                              disabled={busy}
+                              onClick={() => void toggleTaskHours(t, 'approve')}
+                            >
+                              <Check size={14} />
+                              Approve hours
+                            </button>
+                          )}
+                          {t.hours_status !== 'RETURNED' && (
+                            <button
+                              type="button"
+                              className="text-button"
+                              disabled={busy}
+                              onClick={() => void toggleTaskHours(t, 'return')}
+                            >
+                              Return hours
+                            </button>
+                          )}
+                        </div>
                       )}
-                      <button
-                        type="button"
-                        className="button"
-                        title={mutationReason(t, false)}
-                        disabled={busy || !!mutationReason(t, false)}
-                        onClick={() => onEditTask(t)}
-                      >
-                        Edit task
-                      </button>
-                      <button
-                        type="button"
-                        className="button task-delete-action"
-                        title={mutationReason(t)}
-                        disabled={busy || !!mutationReason(t)}
-                        aria-label={'Delete task ' + t.video_id}
-                        onClick={() => {
-                          setDeleteError('');
-                          setDeleteTargets([t]);
-                        }}
-                      >
-                        <Trash2 size={14} />
-                        Delete
-                      </button>
-                    </div>
-                  )}
-                </td>
+                  </td>
+                )}
+                {tablePrefs.columns.actions && (
+                  <td role="cell" className="task-row-actions" data-label="Actions">
+                    {t.paid_invoice_id ? (
+                      <span className="paid-lock">
+                        <ShieldCheck size={14} />
+                        Paid entry · Locked
+                      </span>
+                    ) : (
+                      <div className="task-entry-actions">
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              className="button task-delete-action"
+                              title={mutationReason(t, false)}
+                              disabled={busy || !canFailTask(t)}
+                              onClick={() => {
+                                setBulkActionError('');
+                                setBulkAction({ kind: 'fail', tasks: [t] });
+                              }}
+                            >
+                              Fail
+                            </button>
+                            <button
+                              type="button"
+                              className="button"
+                              disabled={busy || !canReturnTask(t)}
+                              onClick={() => {
+                                setBulkActionError('');
+                                setBulkAction({ kind: 'return', tasks: [t] });
+                              }}
+                            >
+                              Return task &amp; hours
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="button"
+                          title={mutationReason(t, false)}
+                          disabled={busy || !!mutationReason(t, false)}
+                          onClick={() => onEditTask(t)}
+                        >
+                          Edit task
+                        </button>
+                        <button
+                          type="button"
+                          className="button task-delete-action"
+                          title={mutationReason(t)}
+                          disabled={busy || !!mutationReason(t)}
+                          aria-label={'Delete task ' + t.video_id}
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeleteTargets([t]);
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          Delete
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                )}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

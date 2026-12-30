@@ -318,3 +318,261 @@ export function deleteManagementFilter(id: string): SavedManagementFilter[] {
   emitPrefsChange();
   return next;
 }
+
+const LAST_LOGGED_PROJECT_KEY = 'aces-last-logged-project';
+const SAVED_TASK_FILTERS_KEY = 'aces-saved-task-filters';
+const MAX_SAVED_TASK_FILTERS = 20;
+const TASK_TABLE_PREFS_KEY = 'aces-task-table-prefs';
+const TASK_DRAFT_PREFIX = 'aces-task-draft:';
+const TIMER_EXPANDED_KEY = 'aces-timer-expanded';
+
+export function getLastLoggedProject(): string {
+  try {
+    return localStorage.getItem(LAST_LOGGED_PROJECT_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLastLoggedProject(projectId: string): void {
+  if (!projectId) return;
+  try {
+    localStorage.setItem(LAST_LOGGED_PROJECT_KEY, projectId);
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export type SavedTaskFilter = {
+  id: string;
+  name: string;
+  period?: string;
+  from?: string;
+  to?: string;
+  project?: string;
+  employee?: string;
+  account?: string;
+  status?: string;
+  search?: string;
+  sort?: string;
+  reverse?: boolean;
+  createdAt: number;
+};
+
+export function getSavedTaskFilters(): SavedTaskFilter[] {
+  try {
+    const raw = localStorage.getItem(SAVED_TASK_FILTERS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedTaskFilter =>
+          !!item &&
+          typeof item === 'object' &&
+          typeof (item as SavedTaskFilter).id === 'string' &&
+          typeof (item as SavedTaskFilter).name === 'string' &&
+          typeof (item as SavedTaskFilter).createdAt === 'number',
+      )
+      .slice(0, MAX_SAVED_TASK_FILTERS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveTaskFilter(
+  preset: Omit<SavedTaskFilter, 'id' | 'createdAt'>,
+): SavedTaskFilter[] {
+  const cleanName = preset.name.trim().slice(0, 60);
+  if (!cleanName) return getSavedTaskFilters();
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `task-filter-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const entry: SavedTaskFilter = {
+    ...preset,
+    id,
+    name: cleanName,
+    createdAt: Date.now(),
+  };
+  const next = [
+    entry,
+    ...getSavedTaskFilters().filter((p) => p.name.toLowerCase() !== cleanName.toLowerCase()),
+  ].slice(0, MAX_SAVED_TASK_FILTERS);
+  try {
+    localStorage.setItem(SAVED_TASK_FILTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return next;
+}
+
+export function deleteTaskFilter(id: string): SavedTaskFilter[] {
+  const next = getSavedTaskFilters().filter((p) => p.id !== id);
+  try {
+    localStorage.setItem(SAVED_TASK_FILTERS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return next;
+}
+
+export type TaskTableColumnKey =
+  | 'assignee'
+  | 'time'
+  | 'qaStatus'
+  | 'paymentStatus'
+  | 'hoursApproval'
+  | 'actions';
+
+export type TaskTableDensity = 'comfortable' | 'compact';
+
+export type TaskTablePrefs = {
+  density: TaskTableDensity;
+  columns: Record<TaskTableColumnKey, boolean>;
+};
+
+export const DEFAULT_TASK_TABLE_PREFS: TaskTablePrefs = {
+  density: 'comfortable',
+  columns: {
+    assignee: true,
+    time: true,
+    qaStatus: true,
+    paymentStatus: true,
+    hoursApproval: true,
+    actions: true,
+  },
+};
+
+export function getTaskTablePrefs(): TaskTablePrefs {
+  try {
+    const raw = localStorage.getItem(TASK_TABLE_PREFS_KEY);
+    if (!raw) {
+      return {
+        density: DEFAULT_TASK_TABLE_PREFS.density,
+        columns: { ...DEFAULT_TASK_TABLE_PREFS.columns },
+      };
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        density: DEFAULT_TASK_TABLE_PREFS.density,
+        columns: { ...DEFAULT_TASK_TABLE_PREFS.columns },
+      };
+    }
+    const obj = parsed as { density?: unknown; columns?: Record<string, unknown> };
+    const density: TaskTableDensity = obj.density === 'compact' ? 'compact' : 'comfortable';
+    const rawCols = obj.columns && typeof obj.columns === 'object' ? obj.columns : {};
+    const columns: Record<TaskTableColumnKey, boolean> = {
+      assignee: typeof rawCols.assignee === 'boolean' ? rawCols.assignee : true,
+      time: typeof rawCols.time === 'boolean' ? rawCols.time : true,
+      qaStatus: typeof rawCols.qaStatus === 'boolean' ? rawCols.qaStatus : true,
+      paymentStatus: typeof rawCols.paymentStatus === 'boolean' ? rawCols.paymentStatus : true,
+      hoursApproval: typeof rawCols.hoursApproval === 'boolean' ? rawCols.hoursApproval : true,
+      actions: typeof rawCols.actions === 'boolean' ? rawCols.actions : true,
+    };
+    return { density, columns };
+  } catch {
+    return {
+      density: DEFAULT_TASK_TABLE_PREFS.density,
+      columns: { ...DEFAULT_TASK_TABLE_PREFS.columns },
+    };
+  }
+}
+
+export function setTaskTablePrefs(prefs: TaskTablePrefs): void {
+  try {
+    localStorage.setItem(TASK_TABLE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export type TaskDraft = {
+  project_id: string;
+  account_id: string;
+  user_id?: string;
+  date: string;
+  video_id: string;
+  duration: string;
+  status: string;
+  minutes: number;
+  notes: string;
+  customFields: Record<string, string>;
+  savedAt: number;
+};
+
+export function getTaskDraft(userId: string): TaskDraft | null {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(TASK_DRAFT_PREFIX + userId);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const d = parsed as Partial<TaskDraft>;
+    if (typeof d.project_id !== 'string' || typeof d.savedAt !== 'number') return null;
+    const customFields: Record<string, string> = {};
+    if (d.customFields && typeof d.customFields === 'object' && !Array.isArray(d.customFields)) {
+      for (const [k, v] of Object.entries(d.customFields)) {
+        if (typeof v === 'string') customFields[k] = v;
+      }
+    }
+    return {
+      project_id: d.project_id,
+      account_id: typeof d.account_id === 'string' ? d.account_id : '',
+      user_id: typeof d.user_id === 'string' ? d.user_id : undefined,
+      date: typeof d.date === 'string' ? d.date : '',
+      video_id: typeof d.video_id === 'string' ? d.video_id : '',
+      duration: typeof d.duration === 'string' ? d.duration : '0:00:00',
+      status: typeof d.status === 'string' ? d.status : 'PENDING',
+      minutes: Number.isFinite(d.minutes) ? Number(d.minutes) : 0,
+      notes: typeof d.notes === 'string' ? d.notes : '',
+      customFields,
+      savedAt: d.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setTaskDraft(userId: string, draft: TaskDraft): void {
+  if (!userId) return;
+  try {
+    localStorage.setItem(TASK_DRAFT_PREFIX + userId, JSON.stringify(draft));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export function clearTaskDraft(userId: string): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(TASK_DRAFT_PREFIX + userId);
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export function getTimerExpanded(): boolean {
+  try {
+    return localStorage.getItem(TIMER_EXPANDED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setTimerExpanded(expanded: boolean): void {
+  try {
+    localStorage.setItem(TIMER_EXPANDED_KEY, String(expanded));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+

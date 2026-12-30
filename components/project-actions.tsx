@@ -25,9 +25,12 @@ type Props = {
   isTracking?: boolean;
   otherTimerRunning?: boolean;
   activeTimerProjectName?: string;
+  activeTimerProjectId?: string;
+  activeTimerElapsed?: string;
   busy?: boolean;
   onStartTimer?: () => void;
   onStopTimer?: () => void;
+  onOpenActiveTimerProject?: (projectId: string) => void;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
   onOpenAccounts?: () => void;
@@ -44,9 +47,12 @@ export default function ProjectActions({
   isTracking = false,
   otherTimerRunning = false,
   activeTimerProjectName,
+  activeTimerProjectId,
+  activeTimerElapsed,
   busy = false,
   onStartTimer,
   onStopTimer,
+  onOpenActiveTimerProject,
   isFavorite = false,
   onToggleFavorite,
   onOpenAccounts,
@@ -230,9 +236,29 @@ export default function ProjectActions({
           {blockedHint}
         </p>
       )}
-      {!blockedHint && showTimer && otherTimerRunning && !isTracking && (
-        <p className="project-action-hint">
-          Timer running on {activeTimerProjectName || 'another project'} — stop it to switch.
+      {showTimer && otherTimerRunning && !isTracking && (
+        <p className="project-action-hint" role="note">
+          Timer running on{' '}
+          {activeTimerProjectId && onOpenActiveTimerProject ? (
+            <button
+              type="button"
+              className="text-button inline-link-btn"
+              onClick={() => onOpenActiveTimerProject(activeTimerProjectId)}
+            >
+              {activeTimerProjectName || 'another project'}
+            </button>
+          ) : (
+            activeTimerProjectName || 'another project'
+          )}
+          {activeTimerElapsed ? ` (${activeTimerElapsed})` : ''} — stop it to switch.
+          {!preview && !busy && onStopTimer && (
+            <>
+              {' '}
+              <button type="button" className="text-button inline-link-btn" onClick={onStopTimer}>
+                Stop timer
+              </button>
+            </>
+          )}
         </p>
       )}
     </div>
