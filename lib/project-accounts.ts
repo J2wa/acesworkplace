@@ -133,7 +133,8 @@ export async function projectAccounts(u: Actor, input: unknown) {
           : {
               ...label,
               mine: !!a.mine,
-              shared: !!a.mine && Number(a.owners) > 1,
+              shared: !!a.mine && !!a.configured && Number(a.owners) > 1,
+              ...(a.mine && !a.configured ? { tracking_only: true } : {}),
               status:
                 a.owners && !a.mine ? 'Claimed' : a.mine && a.locked ? 'Rotation required' : status,
             };

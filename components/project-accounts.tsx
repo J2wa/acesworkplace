@@ -509,8 +509,14 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                   ) : (
                     <p>Use this account for every batch in this project.</p>
                   )}
-                  {a.shared && <p>Shared login. Contact your administrator for password changes.</p>}
-                  <AccountCredentials accountId={a.id} isAdmin={false} expanded />
+                  {a.tracking_only ? (
+                    <p>Use this account to log work. No website login has been saved yet.</p>
+                  ) : (
+                    <>
+                      {a.shared && <p>Shared login. Contact your administrator for password changes.</p>}
+                      <AccountCredentials accountId={a.id} isAdmin={false} expanded />
+                    </>
+                  )}
                 </>
               ) : (
                 <p>
@@ -618,8 +624,8 @@ function Panel({ projectId, admin, reload, inDialog, editAccount }: Props & { in
                 <div className={styles.bar}>
                   <strong>{a.name}</strong>
                   <span>
-                    {a.tracking_only && !a.configured && !a.owners && a.active
-                      ? 'Tracking only'
+                    {a.tracking_only && !a.configured && a.active
+                      ? Number(a.owners) > 1 ? 'Shared · Tracking only' : 'Tracking only'
                       : Number(a.owners) > 1 && a.active
                         ? 'Shared'
                         : a.status}

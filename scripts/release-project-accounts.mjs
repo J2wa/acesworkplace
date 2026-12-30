@@ -129,7 +129,7 @@ async function activate(tx, config) {
 
 async function releaseAccountGrants(tx) {
   const expected = new Map();
-  for (const file of ['0031_additional_work_accounts.sql', '0032_shared_work_accounts.sql']) {
+  for (const file of ['0031_additional_work_accounts.sql', '0032_shared_work_accounts.sql', '0033_review_shared_credentials.sql']) {
     const sql = readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8');
     const hash = createHash('sha256').update(sql).digest('hex');
     const parts = sql
@@ -221,7 +221,7 @@ export async function releaseProjectAccounts(db, config) {
     check(state.rows.length === 1, 'Missing activation audit.');
     report += ' Committed self-service flag=' + state.rows[0].enabled;
   }
-  return 'Migrations 0030, 0031 and 0032 verified. ' + report;
+  return 'Migrations 0030, 0031, 0032 and 0033 verified. ' + report;
 }
 if (
   process.argv[1] &&

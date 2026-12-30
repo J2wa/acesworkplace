@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { KeyRound, Eye, EyeOff, ExternalLink } from 'lucide-react';
 import { platformUrl } from '@/lib/platform-url';
+import styles from './account-credentials.module.css';
 
 type Props = {
   accountId: string;
@@ -18,6 +19,8 @@ type Login = {
   can_update_password?: boolean;
   unsafe?: boolean;
   configured: boolean;
+  shared_setup?: boolean;
+  recipients?: { id: string; name: string; email: string; eligible: number }[];
 };
 
 async function request(account_id: string, action: string, fields = {}, signal?: AbortSignal) {
@@ -35,6 +38,7 @@ async function request(account_id: string, action: string, fields = {}, signal?:
 
 function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
   const [login, setLogin] = useState<Login>();
+  const [approved, setApproved] = useState(false);
   const [editing, setEditing] = useState(false);
   const [repeat, setRepeat] = useState('');
   const [updated, setUpdated] = useState(false);
@@ -103,6 +107,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
           login_url: login.login_url,
           revision: login.revision,
           rotated: confirmed,
+          ...(approved && login.recipients ? { reviewed_member_ids: login.recipients.map(m => m.id) } : {}),
         });
         setReplacement('');
         onSaved?.();
@@ -117,6 +122,9 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
     }
   }
   const url = platformUrl(login?.login_url) || platformUrl(workUrl);
+  if (isAdmin && login?.shared_setup && !login.recipients)
+    return <p role="status">Only the Super Admin can set up a shared login for these assignees.</p>;
+  const blocked = login?.recipients?.some(m => !m.eligible);
   return (
     <div className="credentials-body">
       {error && <p role="alert">{error}</p>}
@@ -129,7 +137,23 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               Rotation required. Change the external password and end previous sessions before saving.
             </p>
           )}
-          <label className="field">
+          {isAdmin && login.recipients && (
+            <section className={styles.review} aria-label="Review shared access">
+              <strong>Shared login · {login.recipients.length} assignees</strong>
+              <p>Everyone listed below will be able to view the username and password.</p>
+              <ul>
+                {login.recipients.map(m => (
+                  <li key={m.id}>
+                    <strong>{m.name}</strong>
+                    <span>{m.email}</span>
+                    {!m.eligible && <b>Check project membership</b>}
+                  </li>
+                ))}
+              </ul>
+              {blocked && <p role="alert">Every assignee must be an active project member before you can save.</p>}
+            </section>
+          )}
+          {(isAdmin || login.configured) && <label className="field">
             Website username / email
             <input
               autoComplete="off"
@@ -137,8 +161,8 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               value={login.username}
               onChange={(e) => setLogin({ ...login, username: e.target.value })}
             />
-          </label>
-          {!isAdmin && !url && <p>Use the platform link provided by your project manager to sign in.</p>}
+          </label>}
+          {!isAdmin && login.configured && !url && <p>Use the platform link provided by your project manager to sign in.</p>}
           {url.startsWith('http:') && (
             <p>HTTP connection. This site does not encrypt your login details.</p>
           )}
@@ -218,7 +242,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
             )
           )}
           {isAdmin ? (
-            <fieldset className="assignment">
+            <fieldset className={`assignment ${styles.editor}`}>
               <legend>{login.rotation_required ? 'Rotate credentials' : 'Update credentials'}</legend>
               <label className="field">
                 Login URL (optional)
@@ -249,19 +273,27 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
                   I changed the password on the external platform and revoked prior sessions.
                 </label>
               )}
+              {login.recipients && (
+                <label className={styles.confirm}>
+                  <input type="checkbox" checked={approved} disabled={busy || blocked}
+                    onChange={e=>setApproved(e.target.checked)} />
+                  Share this login with all {login.recipients.length} listed assignees.
+                </label>
+              )}
               <button
                 type="button"
                 className="button primary"
                 disabled={
-                  busy || !replacement || !login.username || (login.rotation_required && !confirmed)
+                  busy || !replacement || !login.username || (login.rotation_required && !confirmed) ||
+                  (login.shared_setup && (!approved || blocked))
                 }
                 onClick={() => void submit(true)}
               >
-                Save credentials
+                {login.shared_setup ? 'Save shared credentials' : 'Save credentials'}
               </button>
             </fieldset>
           ) : (
-            !login.configured && <p>No credentials added yet. Ask your administrator.</p>
+            !login.configured && <p>Use this account to log work. No website login has been saved yet.</p>
           )}
         </>
       )}
