@@ -600,3 +600,143 @@ export function toggleHideFinancialAmounts(): boolean {
   setHideFinancialAmounts(next);
   return next;
 }
+
+const ONBOARDING_DRAFT_PREFIX = 'aces-onboarding-draft:';
+
+export type OnboardingDraft = {
+  address: string;
+  method: 'typed' | 'drawn' | 'uploaded';
+  lastPhase: 'address' | 'review' | 'signature';
+  savedAt: number;
+};
+
+export function getOnboardingDraft(userId: string): OnboardingDraft | null {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(ONBOARDING_DRAFT_PREFIX + userId);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const d = parsed as Partial<OnboardingDraft>;
+    if (typeof d.address !== 'string') return null;
+    const method =
+      d.method === 'drawn' || d.method === 'uploaded' ? d.method : 'typed';
+    const lastPhase =
+      d.lastPhase === 'review' || d.lastPhase === 'signature' ? d.lastPhase : 'address';
+    return {
+      address: d.address.slice(0, 180),
+      method,
+      lastPhase,
+      savedAt: typeof d.savedAt === 'number' && Number.isFinite(d.savedAt) ? d.savedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setOnboardingDraft(userId: string, draft: OnboardingDraft): void {
+  if (!userId) return;
+  try {
+    const safe: OnboardingDraft = {
+      address: String(draft.address ?? '').slice(0, 180),
+      method: draft.method === 'drawn' || draft.method === 'uploaded' ? draft.method : 'typed',
+      lastPhase:
+        draft.lastPhase === 'review' || draft.lastPhase === 'signature' ? draft.lastPhase : 'address',
+      savedAt: Number.isFinite(draft.savedAt) ? draft.savedAt : 0,
+    };
+    localStorage.setItem(ONBOARDING_DRAFT_PREFIX + userId, JSON.stringify(safe));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function clearOnboardingDraft(userId: string): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(ONBOARDING_DRAFT_PREFIX + userId);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+const NOTIF_STATE_PREFIX = 'aces-notif-state:';
+const MAX_NOTIF_IDS = 500;
+
+export type NotificationReadState = {
+  readIds: string[];
+  unreadIds: string[];
+};
+
+export function getNotificationReadState(userId: string): NotificationReadState {
+  if (!userId) return { readIds: [], unreadIds: [] };
+  try {
+    const raw = localStorage.getItem(NOTIF_STATE_PREFIX + userId);
+    if (!raw) return { readIds: [], unreadIds: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { readIds: [], unreadIds: [] };
+    }
+    const obj = parsed as Partial<NotificationReadState>;
+    const readIds = Array.isArray(obj.readIds)
+      ? Array.from(new Set(obj.readIds.filter((id): id is string => typeof id === 'string' && id.length > 0))).slice(-MAX_NOTIF_IDS)
+      : [];
+    const unreadIds = Array.isArray(obj.unreadIds)
+      ? Array.from(new Set(obj.unreadIds.filter((id): id is string => typeof id === 'string' && id.length > 0))).slice(-MAX_NOTIF_IDS)
+      : [];
+    return { readIds, unreadIds };
+  } catch {
+    return { readIds: [], unreadIds: [] };
+  }
+}
+
+function saveNotificationReadState(userId: string, state: NotificationReadState): NotificationReadState {
+  const clean: NotificationReadState = {
+    readIds: Array.from(new Set(state.readIds.filter(Boolean))).slice(-MAX_NOTIF_IDS),
+    unreadIds: Array.from(new Set(state.unreadIds.filter(Boolean))).slice(-MAX_NOTIF_IDS),
+  };
+  try {
+    localStorage.setItem(NOTIF_STATE_PREFIX + userId, JSON.stringify(clean));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return clean;
+}
+
+export function markNotificationRead(userId: string, nid: string): NotificationReadState {
+  const current = getNotificationReadState(userId);
+  if (!nid) return current;
+  return saveNotificationReadState(userId, {
+    readIds: [...current.readIds, nid],
+    unreadIds: current.unreadIds.filter((id) => id !== nid),
+  });
+}
+
+export function markNotificationUnread(userId: string, nid: string): NotificationReadState {
+  const current = getNotificationReadState(userId);
+  if (!nid) return current;
+  return saveNotificationReadState(userId, {
+    readIds: current.readIds.filter((id) => id !== nid),
+    unreadIds: [...current.unreadIds, nid],
+  });
+}
+
+export function markAllNotificationsReadLocal(userId: string, nids: string[]): NotificationReadState {
+  const current = getNotificationReadState(userId);
+  return saveNotificationReadState(userId, {
+    readIds: [...current.readIds, ...nids.filter(Boolean)],
+    unreadIds: [],
+  });
+}
+
+export function isNoticeUnread(
+  notice: { nid?: unknown; created?: unknown },
+  seen: number,
+  state: NotificationReadState,
+): boolean {
+  const nid = typeof notice.nid === 'string' ? notice.nid : '';
+  if (nid && state.unreadIds.includes(nid)) return true;
+  if (nid && state.readIds.includes(nid)) return false;
+  return Number(notice.created ?? 0) > Number(seen ?? 0);
+}
+

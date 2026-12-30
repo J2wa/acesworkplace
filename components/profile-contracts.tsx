@@ -15,13 +15,21 @@ import {
   FolderKanban,
   LockKeyhole,
   LogOut,
+  Maximize2,
+  Minimize2,
   PenLine,
   Trash2,
   Upload,
   UserCheck,
 } from 'lucide-react';
 import { AuthOnboardingSteps, AuthShell, PasswordInput, PasswordStrength } from './auth-shell';
-import { PAY_BASES } from '@/lib/core.mjs';
+import { day, PAY_BASES } from '@/lib/core.mjs';
+import {
+  clearOnboardingDraft,
+  getOnboardingDraft,
+  setOnboardingDraft,
+} from '@/lib/nav-preferences';
+import { formatManilaDate } from '@/lib/status-labels';
 import type { OnboardingRequirements } from '@/lib/contracts';
 import type { ProfileCompletion } from '@/lib/profile';
 
@@ -134,12 +142,41 @@ const b64 = (file: Blob) =>
   });
 
 function ContractPdf({ src, title }: { src: string; title: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const canEmbed = typeof navigator === 'undefined' ? true : navigator.pdfViewerEnabled !== false;
   return (
-    <div className="contract-pdf">
-      <a className="text-button" href={src} target="_blank" rel="noopener noreferrer">
-        Open PDF in a new tab
-      </a>
-      <iframe className="contract-preview" title={title} src={src} />
+    <div className={`contract-pdf agreement-reader${expanded ? ' is-expanded' : ''}`}>
+      <div className="agreement-reader-head">
+        <div>
+          <strong>{title}</strong>
+          <small>23 pages incl. annexes</small>
+        </div>
+        <div className="setup-links">
+          <a className="button row-action" href={src} target="_blank" rel="noopener noreferrer">
+            <Eye size={15} aria-hidden="true" /> Open full PDF
+          </a>
+          <a className="button row-action" href={src} download>
+            <Download size={15} aria-hidden="true" /> Download PDF
+          </a>
+          {canEmbed && (
+            <button
+              type="button"
+              className="button row-action"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+              {expanded ? 'Standard height' : 'Expand reader'}
+            </button>
+          )}
+        </div>
+      </div>
+      {canEmbed ? (
+        <iframe className="contract-preview" title={title} src={src} />
+      ) : (
+        <p className="agreement-reader-fallback">
+          Your browser cannot display embedded PDFs. Open or download the full PDF above to read every page.
+        </p>
+      )}
     </div>
   );
 }
@@ -273,8 +310,27 @@ export function EmployeeOnboarding({
             <span key={n} className={n <= step ? 'filled' : ''} />
           ))}
         </div>
+        <ol className="onboarding-mini-steps" aria-label="Onboarding step summary">
+          {[
+            { num: 1, label: 'Secure account' },
+            { num: 2, label: 'Review agreement' },
+            { num: 3, label: 'Sign agreement' },
+          ].map((item) => {
+            const state = item.num < step ? 'is-done' : item.num === step ? 'is-active' : 'is-upcoming';
+            const badge = item.num < step ? 'Completed' : item.num === step ? 'Current' : 'Upcoming';
+            return (
+              <li key={item.num} className={state}>
+                <span className="onboarding-mini-num" aria-hidden="true">
+                  {item.num < step ? <CheckCircle2 size={14} /> : item.num}
+                </span>
+                <span className="onboarding-mini-label">{item.label}</span>
+                <small>{badge}</small>
+              </li>
+            );
+          })}
+        </ol>
         {complete && (
-          <section className="setup-flow">
+          <section className="setup-flow onboarding-welcome-card">
             <div className="auth-alert is-success" role="status">
               <CheckCircle2 size={18} aria-hidden="true" />
               <span>
@@ -284,6 +340,21 @@ export function EmployeeOnboarding({
                   : 'Your workspace is ready.'}
               </span>
             </div>
+            {!recruitmentPending && (
+              <div className="onboarding-welcome-body">
+                <h3>Completed steps</h3>
+                <ul className="onboarding-done-list">
+                  <li><CheckCircle2 size={14} aria-hidden="true" /> Account password secured</li>
+                  <li><CheckCircle2 size={14} aria-hidden="true" /> Agreement signed &amp; stored in Profile</li>
+                </ul>
+                <h3>Next steps in Workzone</h3>
+                <ol className="onboarding-next-list">
+                  <li>Open your assigned projects from My Projects.</li>
+                  <li>Check your assigned work accounts before starting tasks.</li>
+                  <li>Complete your payment details in Profile before payout.</li>
+                </ol>
+              </div>
+            )}
             {error && (
               <div className="auth-alert is-error" role="alert">
                 {error}
@@ -460,6 +531,10 @@ export default function ProfileContracts({
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState('');
   const [confirmPhotoRemove, setConfirmPhotoRemove] = useState(false);
   const [paymentFocusTrigger, setPaymentFocusTrigger] = useState(0);
+  const [focusFieldKey, setFocusFieldKey] = useState('');
+  const [expandedReader, setExpandedReader] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   const [records, setRecords] = useState<Contract[]>([]),
@@ -485,6 +560,43 @@ export default function ProfileContracts({
     drawing = useRef(false),
     ink = useRef(false);
   const isAdmin = user.role === 'ADMIN';
+
+  const persistOnboardingDraft = useCallback(
+    (nextAddress: string, nextMethod: string, nextPhase: AgreementPhase) => {
+      if (!onboarding || nextPhase === 'complete') return;
+      if (nextAddress.trim().length > 0) {
+        setOnboardingDraft(user.id, {
+          address: nextAddress,
+          method: nextMethod === 'drawn' || nextMethod === 'uploaded' ? nextMethod : 'typed',
+          lastPhase: nextPhase,
+          savedAt: Date.now(),
+        });
+        setDraftSaved(true);
+      } else {
+        clearOnboardingDraft(user.id);
+        setDraftSaved(false);
+      }
+    },
+    [onboarding, user.id],
+  );
+
+  useEffect(() => {
+    if (!onboarding) return;
+    const raf = requestAnimationFrame(() => {
+      const saved = getOnboardingDraft(user.id);
+      if (saved && saved.address.trim().length >= 8) {
+        setAddress(saved.address);
+        setMethod(saved.method);
+        setDraftRestored(true);
+        setDraftSaved(true);
+      } else if (saved && saved.address.trim().length > 0) {
+        setAddress(saved.address);
+        setMethod(saved.method);
+        setDraftSaved(true);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [onboarding, user.id]);
 
   const loadProfile = useCallback(async () => {
     if (onboarding) return;
@@ -559,18 +671,30 @@ export default function ProfileContracts({
     };
   }, [photoPreviewUrl]);
 
-  const scrollToPayment = useCallback(() => {
+  const scrollToPayment = useCallback((fieldKey?: string) => {
     const el = document.getElementById('payment-details-section');
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setFocusFieldKey(fieldKey ?? '');
     setPaymentFocusTrigger((v) => v + 1);
   }, []);
 
   useEffect(() => {
-    if (focusSection === 'payment' && !onboarding && !profileLoading) {
-      window.setTimeout(() => {
+    if (onboarding || profileLoading) return;
+    if (focusSection === 'payment') {
+      const timer = window.setTimeout(() => {
         scrollToPayment();
         onClearFocus?.();
       }, 60);
+      return () => window.clearTimeout(timer);
+    }
+    if (focusSection === 'contracts') {
+      const timer = window.setTimeout(() => {
+        const el = document.getElementById('contracts-section');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el?.querySelector<HTMLElement>('h2')?.focus?.();
+        onClearFocus?.();
+      }, 60);
+      return () => window.clearTimeout(timer);
     }
   }, [focusSection, onboarding, profileLoading, scrollToPayment, onClearFocus]);
 
@@ -695,6 +819,7 @@ export default function ProfileContracts({
     setBusy(true);
     setError('');
     try {
+      persistOnboardingDraft(address, method, 'review');
       const r = await request('contracts/preview', { assignment_id: selected.id, address });
       const pdf = await r.blob();
       if (pdf.type !== 'application/pdf' || (await pdf.slice(0, 5).text()) !== '%PDF-') {
@@ -740,6 +865,7 @@ export default function ProfileContracts({
       if (guide) {
         if (!(await response.json()).signed)
           throw new Error('Check your signing status before trying again.');
+        clearOnboardingDraft(user.id);
         guide.signed(records.length > 1);
         return;
       }
@@ -807,6 +933,41 @@ export default function ProfileContracts({
     }
   }
 
+  const methodLabel =
+    method === 'typed' ? 'Typed name' : method === 'drawn' ? 'Drawn signature' : 'Uploaded signature';
+  const effectiveDateLabel = formatManilaDate(day());
+
+  const signatureConfirmBox = selected && (
+    <div
+      className="signature-confirm-box"
+      role="region"
+      aria-label="Signature confirmation summary"
+    >
+      <strong>Signature confirmation summary</strong>
+      <dl>
+        <div>
+          <dt>Signer</dt>
+          <dd>{user.name}</dd>
+        </div>
+        <div>
+          <dt>Address</dt>
+          <dd>{address.trim() || '—'}</dd>
+        </div>
+        <div>
+          <dt>Method</dt>
+          <dd>{methodLabel}</dd>
+        </div>
+        <div>
+          <dt>Effective date (Manila)</dt>
+          <dd>{effectiveDateLabel}</dd>
+        </div>
+      </dl>
+      <small>
+        Your signed copy is permanently locked and cannot be edited after submission.
+      </small>
+    </div>
+  );
+
   const signatureFields = (
     <>
       <fieldset className="signature-methods" disabled={busy}>
@@ -826,6 +987,7 @@ export default function ProfileContracts({
                 setError('');
                 setSignature('');
                 ink.current = false;
+                persistOnboardingDraft(address, value, guide?.phase ?? 'signature');
               }}
             />
             {label}
@@ -944,7 +1106,20 @@ export default function ProfileContracts({
             void previewContract();
           }}
         >
-          <strong>{selected.title}</strong>
+          <div className="onboarding-form-head">
+            <strong>{selected.title}</strong>
+            {draftSaved && (
+              <span className="onboarding-autosave-badge" role="status">
+                <CheckCircle2 size={13} aria-hidden="true" /> Saved automatically
+              </span>
+            )}
+          </div>
+          {draftRestored && (
+            <div className="auth-alert is-info" role="status">
+              <CheckCircle2 size={15} aria-hidden="true" />
+              <span>Progress saved automatically — resumed from your last session.</span>
+            </div>
+          )}
           <label className="field auth-field">
             Full name
             <input readOnly value={user.name} />
@@ -959,8 +1134,10 @@ export default function ProfileContracts({
               disabled={busy}
               value={address}
               onChange={(e) => {
-                setAddress(e.target.value);
+                const next = e.target.value;
+                setAddress(next);
                 setError('');
+                persistOnboardingDraft(next, method, 'address');
               }}
               placeholder="House number, street, city, province and postal code"
               aria-describedby="address-help"
@@ -980,37 +1157,67 @@ export default function ProfileContracts({
       );
     }
     if (guide.phase === 'review') {
+      const canEmbed = typeof navigator === 'undefined' ? true : navigator.pdfViewerEnabled !== false;
       return (
         <section className="setup-flow">
-          <strong>{selected.title}</strong>
-          <div className="setup-links">
-            <a className="button" target="_blank" rel="noopener noreferrer" href={preview}>
-              <Eye size={16} /> Open full PDF
-            </a>
-            <a className="button" href={preview} download="My-agreement.pdf">
-              <Download size={16} /> Download PDF
-            </a>
+          <div className={`agreement-reader${expandedReader ? ' is-expanded' : ''}`}>
+            <div className="agreement-reader-head">
+              <div>
+                <strong>{selected.title}</strong>
+                <small>23 pages incl. annexes</small>
+              </div>
+              <div className="setup-links">
+                <a className="button" target="_blank" rel="noopener noreferrer" href={preview}>
+                  <Eye size={16} aria-hidden="true" /> Open full PDF
+                </a>
+                <a className="button" href={preview} download="My-agreement.pdf">
+                  <Download size={16} aria-hidden="true" /> Download PDF
+                </a>
+                {canEmbed && (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => setExpandedReader((v) => !v)}
+                  >
+                    {expandedReader ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+                    {expandedReader ? 'Standard height' : 'Expand reader'}
+                  </button>
+                )}
+              </div>
+            </div>
+            {canEmbed ? (
+              <>
+                <iframe className="contract-preview" title="Your personalized agreement" src={preview} />
+                <p className="agreement-reader-note">
+                  If the preview is incomplete on mobile, open the full PDF or download it to read every page.
+                </p>
+              </>
+            ) : (
+              <p className="agreement-reader-fallback">
+                Open or download the PDF above to read your agreement. Return here to confirm and sign.
+              </p>
+            )}
           </div>
-          {navigator.pdfViewerEnabled ? (
-            <>
-              <iframe className="contract-preview" title="Your personalized agreement" src={preview} />
-              <p>If the preview is incomplete, open the full PDF or download it to read every page.</p>
-            </>
-          ) : (
-            <p>Open or download the PDF above to read your agreement. Return here to confirm and sign.</p>
-          )}
           <label className="contract-consent">
             <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
             <span>{consentText}</span>
           </label>
           {!agreed && <p>Check the box after reviewing the agreement to continue.</p>}
-          <button className="button primary" disabled={!agreed} onClick={() => guide.go('signature')}>
+          <button
+            className="button primary"
+            disabled={!agreed}
+            onClick={() => {
+              persistOnboardingDraft(address, method, 'signature');
+              guide.go('signature');
+            }}
+          >
             Continue to signature <ArrowRight size={16} />
           </button>
           <button
             className="button"
             onClick={() => {
               resetReview();
+              persistOnboardingDraft(address, method, 'address');
               guide.go('address');
             }}
           >
@@ -1024,6 +1231,7 @@ export default function ProfileContracts({
       <form className="setup-flow" onSubmit={sign}>
         <strong>{selected.title}</strong>
         {signatureFields}
+        {signatureConfirmBox}
         <PasswordInput
           label="Confirm your Workzone password"
           name="contract_password"
@@ -1067,6 +1275,7 @@ export default function ProfileContracts({
             setMethod('typed');
             setError('');
             ink.current = false;
+            persistOnboardingDraft(address, 'typed', 'review');
             guide.go('review');
           }}
         >
@@ -1241,17 +1450,50 @@ export default function ProfileContracts({
                   </p>
                 </div>
                 {!completion.complete && (
-                  <button type="button" className="button primary" onClick={scrollToPayment}>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => {
+                      const firstMissing = completion.checklist.find((item) => !item.complete);
+                      scrollToPayment(firstMissing?.key);
+                    }}
+                  >
                     Complete Payment Details
                   </button>
                 )}
+              </div>
+              <div
+                className="profile-progress-bar"
+                role="progressbar"
+                aria-label="Payment profile completion"
+                aria-valuemin={0}
+                aria-valuemax={completion.requiredCount}
+                aria-valuenow={completion.completedCount}
+              >
+                <span
+                  style={{
+                    width: `${
+                      completion.requiredCount > 0
+                        ? Math.round((completion.completedCount / completion.requiredCount) * 100)
+                        : 100
+                    }%`,
+                  }}
+                />
               </div>
               <ul className="profile-checklist">
                 {completion.checklist.map((item) => (
                   <li key={item.key} className={item.complete ? 'is-done' : 'is-missing'}>
                     {item.complete ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                     <span>{item.label}</span>
-                    {!item.complete && <em className="required-tag">Required</em>}
+                    {!item.complete && (
+                      <button
+                        type="button"
+                        className="profile-checklist-link"
+                        onClick={() => scrollToPayment(item.key)}
+                      >
+                        Complete {item.label}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1266,6 +1508,46 @@ export default function ProfileContracts({
         </section>
       )}
 
+      {!onboarding && (
+        <nav className="profile-section-nav" aria-label="Profile sections">
+          <button
+            type="button"
+            onClick={() => document.getElementById('personal-info-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            Personal details
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToPayment()}
+          >
+            Payment details
+            {completion && (
+              <span className={`profile-nav-pill ${completion.complete ? 'is-done' : 'is-warn'}`}>
+                {completion.completedCount}/{completion.requiredCount} saved
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => document.getElementById('contracts-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            Contracts &amp; agreements
+            <span className={`profile-nav-pill ${contractSummary.pending > 0 ? 'is-warn' : 'is-done'}`}>
+              {contractSummary.pending > 0
+                ? `${contractSummary.pending} pending`
+                : `${contractSummary.signed} signed`}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => document.getElementById('assigned-projects-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            Assigned projects
+            <span className="profile-nav-pill">{assignedProjects.length}</span>
+          </button>
+        </nav>
+      )}
+
       {error && (
         <div className="error-inline" role="alert">
           <AlertCircle size={15} /> {error}
@@ -1278,7 +1560,7 @@ export default function ProfileContracts({
       )}
 
       {!onboarding && (
-        <section className="card contract-card" aria-labelledby="personal-info-heading">
+        <section id="personal-info-section" className="card contract-card" aria-labelledby="personal-info-heading">
           <div className="profile-section-head">
             <div className="contract-heading">
               <UserCheck />
@@ -1413,6 +1695,7 @@ export default function ProfileContracts({
           readOnly={readOnly}
           completion={completion}
           focusTrigger={paymentFocusTrigger}
+          focusFieldKey={focusFieldKey}
           onSaved={() => {
             void loadProfile();
             void onReload();
@@ -1420,12 +1703,12 @@ export default function ProfileContracts({
         />
       )}
 
-      <section className="card contract-card" aria-labelledby="contracts-heading">
+      <section id="contracts-section" className="card contract-card" aria-labelledby="contracts-heading">
         <div className="profile-section-head">
           <div className="contract-heading">
             <FileText />
             <div>
-              <h2 id="contracts-heading">
+              <h2 id="contracts-heading" tabIndex={-1}>
                 {isAdmin ? 'Contracts & Agreements (Team)' : 'Contracts & Agreements'}
               </h2>
               <p>
@@ -1569,6 +1852,7 @@ export default function ProfileContracts({
           )}
           <form onSubmit={sign}>
             {signatureFields}
+            {signatureConfirmBox}
             <label className="contract-consent">
               <input
                 type="checkbox"
@@ -1620,7 +1904,7 @@ export default function ProfileContracts({
       )}
 
       {!onboarding && (
-        <section className="card contract-card" aria-labelledby="assigned-projects-heading">
+        <section id="assigned-projects-section" className="card contract-card" aria-labelledby="assigned-projects-heading">
           <div className="contract-heading">
             <FolderKanban />
             <div>

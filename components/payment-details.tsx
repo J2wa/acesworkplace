@@ -113,12 +113,14 @@ export function PayoutProfile({
   readOnly = false,
   completion,
   focusTrigger,
+  focusFieldKey,
   onSaved,
 }: {
   userId?: string;
   readOnly?: boolean;
   completion?: ProfileCompletion | null;
   focusTrigger?: number;
+  focusFieldKey?: string;
   onSaved?: (payout: Payout) => void;
 }) {
   const path = '/api/profile/payout' + (userId ? '?user=' + encodeURIComponent(userId) : '');
@@ -140,9 +142,18 @@ export function PayoutProfile({
 
   useEffect(() => {
     if (!focusTrigger || userId || value === undefined) return;
-    const firstMissing = formRef.current?.querySelector<HTMLElement>('[data-missing="true"]');
-    firstMissing?.focus();
-  }, [focusTrigger, userId, value]);
+    let target: HTMLElement | null = null;
+    if (focusFieldKey === 'qr_image') {
+      target = document.getElementById('payout-qr-upload-btn');
+    } else if (focusFieldKey) {
+      target = formRef.current?.querySelector<HTMLElement>(`[name="${focusFieldKey}"]`) ?? null;
+    }
+    if (!target) {
+      target = formRef.current?.querySelector<HTMLElement>('[data-missing="true"]') ?? null;
+    }
+    target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target?.focus();
+  }, [focusTrigger, focusFieldKey, userId, value]);
 
   function selectQr(file?: File) {
     setError('');
@@ -345,6 +356,7 @@ export function PayoutProfile({
                 {!readOnly && (
                   <div className="heading-actions">
                     <button
+                      id="payout-qr-upload-btn"
                       type="button"
                       className="button row-action"
                       disabled={busy}

@@ -78,9 +78,21 @@ export async function readZone(c: Context, url: URL) {
     {
       key: 'inbox',
       s: stmt(
-        `SELECT * FROM wz_alerts WHERE recipient=? AND ${visible} UNION ALL SELECT NULL,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=id) ORDER BY created DESC LIMIT 150`,
+        `SELECT * FROM wz_alerts WHERE recipient=? AND ${visible} UNION ALL SELECT 'inv:' || id,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=id) ORDER BY created DESC LIMIT 150`,
         u.id,
         ...scope,
+        u.id,
+      ),
+    },
+    {
+      key: 'returned_tasks',
+      s: stmt(
+        `SELECT t.id,t.project_id,t.video_id,t.date,t.updated_at,t.notes,p.name AS project_name,
+          (SELECT feedback FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1) AS feedback
+         FROM task_entries t JOIN projects p ON p.id=t.project_id
+         WHERE t.user_id=? AND t.status='RETURNED'
+           AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=t.project_id)
+         ORDER BY t.updated_at DESC LIMIT 30`,
         u.id,
       ),
     },
@@ -266,54 +278,125 @@ export async function readZone(c: Context, url: URL) {
     string,
     typeof batchRows[number]['rows']
   >;
-  const { projects, space, posts, settings, inbox, jobs, recent } = map;
+  const { projects, space, posts, settings, inbox, returned_tasks = [], jobs, recent } = map;
   const config = JSON.parse(String(space[0]?.data || '{}'));
   if (!admin && !platformUrl(config.work)) delete config.work;
   if (!manage) {
     delete config.client;
     delete config.calibration;
   }
+  const projectNameById = new Map(projects.map((x) => [String(x.id), String(x.name)]));
   const muted: string[] = JSON.parse(String(settings[0]?.muted || '[]'));
-  const notices = [
-    ...inbox,
+  const todayStr = day();
+  const soonStr = addDays(todayStr, 3);
+  const notices: Array<Record<string, unknown>> = [
+    ...inbox.map((row): Record<string, unknown> => {
+      const rawId = row.id != null ? String(row.id) : '';
+      const nid = rawId
+        ? rawId.startsWith('inv:')
+          ? rawId
+          : `alert:${rawId}`
+        : `inbox:${String(row.kind ?? '')}:${String(row.title ?? '')}:${String(row.created ?? '')}`;
+      const title = String(row.title ?? '');
+      const kind = String(row.kind ?? '');
+      const isUrgent = /escalat|overdue|urgent/i.test(title);
+      const isActionable = /review assignment|return|action|required/i.test(title) || kind === 'QA';
+      const scope = String(row.scope ?? '');
+      return {
+        ...row,
+        nid,
+        urgency: isUrgent ? 'urgent' : isActionable ? 'actionable' : 'informational',
+        project_name: scope ? (projectNameById.get(scope) ?? '') : '',
+      };
+    }),
     ...projects
       .filter(
         (x) =>
-          x.due && String(x.due) >= day() && String(x.due) <= addDays(day(), 3) && x.status === 'active',
+          x.due && String(x.due) <= soonStr && x.status === 'active',
       )
-      .map((x) => ({
-        title: x.name + ' due ' + x.due,
-        scope: x.id,
-        kind: 'Deadlines',
-        destination: 'overview',
-        created: midnight(String(x.due)) - 3 * 86400000,
-      })),
-    ...posts.map((n) => ({
-      title: n.title,
-      created: n.publish,
-      scope: n.scope,
-      kind: n.kind === 'Announcement' ? 'Announcements' : 'Resources',
-      destination: isEvent(String(n.kind))
-        ? 'Calendar'
-        : n.kind === 'Announcement'
-          ? 'announcements'
-          : 'resources',
-    })),
+      .map((x) => {
+        const due = String(x.due);
+        const overdue = due < todayStr;
+        return {
+          nid: `proj-due:${String(x.id)}:${due}`,
+          title: x.name + (overdue ? ' overdue since ' : ' due ') + due,
+          scope: x.id,
+          project_name: String(x.name ?? ''),
+          kind: 'Deadlines',
+          destination: 'overview',
+          due,
+          urgency: overdue ? 'urgent' : 'actionable',
+          created: midnight(due) - 3 * 86400000,
+        };
+      }),
+    ...posts.map((n) => {
+      const needsAck = Boolean(n.required) && !n.ack;
+      const priority = String(n.priority ?? 'Normal');
+      const scope = String(n.scope ?? '');
+      return {
+        nid: `post:${String(n.id)}`,
+        post_id: String(n.id),
+        title: n.title,
+        created: n.publish,
+        scope,
+        project_name: scope ? (projectNameById.get(scope) ?? '') : '',
+        kind: n.kind === 'Announcement' ? 'Announcements' : 'Resources',
+        pinned: Boolean(n.pinned),
+        required: Boolean(n.required),
+        ack: Boolean(n.ack),
+        revision: Number(n.revision ?? 1),
+        change_note: String(n.change_note ?? ''),
+        urgency:
+          priority === 'Urgent'
+            ? 'urgent'
+            : needsAck || priority === 'High'
+              ? 'actionable'
+              : 'informational',
+        destination: isEvent(String(n.kind))
+          ? 'Calendar'
+          : n.kind === 'Announcement'
+            ? 'announcements'
+            : 'resources',
+      };
+    }),
     ...jobs
       .filter(
         (j) =>
           j.owner === u.id &&
           j.due &&
-          String(j.due) <= addDays(day(), 3) &&
+          String(j.due) <= soonStr &&
           !['Approved', 'Completed', 'Failed'].includes(String(j.current)),
       )
-      .map((j) => ({
-        title: j.label + ' due ' + j.due,
-        scope: j.project_id,
-        kind: 'Deadlines',
-        destination: 'tasks',
-        created: Math.max(Number(j.created), midnight(String(j.due)) - 3 * 86400000),
-      })),
+      .map((j) => {
+        const due = String(j.due);
+        const overdue = due < todayStr;
+        const scope = String(j.project_id ?? '');
+        return {
+          nid: `job-due:${String(j.id)}`,
+          title: j.label + (overdue ? ' overdue since ' : ' due ') + due,
+          scope,
+          project_name: scope ? (projectNameById.get(scope) ?? '') : '',
+          kind: 'Deadlines',
+          destination: 'tasks',
+          video_id: String(j.label ?? ''),
+          due,
+          urgency: overdue ? 'urgent' : 'actionable',
+          created: Math.max(Number(j.created), midnight(due) - 3 * 86400000),
+        };
+      }),
+    ...returned_tasks.map((t) => ({
+      nid: `returned:${String(t.id)}`,
+      task_id: String(t.id),
+      video_id: String(t.video_id ?? ''),
+      title: `Task ${String(t.video_id)} returned for edits`,
+      scope: String(t.project_id ?? ''),
+      project_name: String(t.project_name ?? projectNameById.get(String(t.project_id)) ?? ''),
+      kind: 'Tasks',
+      destination: 'quality',
+      change_note: String(t.feedback || t.notes || ''),
+      urgency: 'actionable',
+      created: Number(t.updated_at ?? now),
+    })),
   ]
     .filter((n) => !muted.includes(String(n.kind)))
     .sort((a, b) => Number(b.created) - Number(a.created));
@@ -325,6 +408,7 @@ export async function readZone(c: Context, url: URL) {
     posts,
     muted,
     notices,
+    returned_tasks,
     seen: settings[0]?.seen || 0,
     jobs,
     recent,
