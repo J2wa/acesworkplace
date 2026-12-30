@@ -1,6 +1,6 @@
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { z } from 'zod';
-import { transaction, guard } from './wz-access';
+import { transaction, guard, superAdmin, type Actor } from './wz-access';
 import { audit, stmt, fail } from './auth';
 import { platformUrl } from './platform-url';
 
@@ -24,6 +24,7 @@ const input = z
       .optional(),
     revision: z.number().int().nonnegative().optional(),
     rotated: z.boolean().optional(),
+    reviewed_member_ids: z.array(z.string().min(1).max(100)).optional(),
   })
   .strict()
   .or(passwordUpdate);
@@ -66,7 +67,7 @@ export function newAccountCredentialStatement(
     encrypt({ username: value.username, password: value.password, login_url: '' }, accountId),
   );
 }
-export async function accountCredentials(u: { id: string; role: string }, value: unknown) {
+export async function accountCredentials(u: Actor, value: unknown) {
   const b = input.parse(value);
   return transaction(b.action === 'save' || b.action === 'update_password', async (tx) => {
     const admin = u.role === 'ADMIN';
@@ -98,7 +99,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         AND EXISTS(SELECT 1 FROM project_assignments WHERE project_id=p.id AND user_id=u.id)
         AND EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM p5_exit e WHERE e.employee=u.id)
-        AND (NOT EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id<>u.id)
+        AND (c.ciphertext IS NULL OR NOT EXISTS(SELECT 1 FROM account_assignments WHERE account_id=a.id AND user_id<>u.id)
           OR EXISTS(SELECT 1 FROM approved_shared_accounts WHERE account_id=a.id))))`,
           u.id,
           u.role,
@@ -127,12 +128,39 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       }));
       return { saved: true, revision: next.rows[0].revision };
     }
+    // A tracking assignment can be older than the explicit sharing workflow.
+    // Snapshot the recipients again under the same write lock as the first save.
+    const recipients = admin && !row.ciphertext && b.action !== 'reveal'
+      ? (await tx.execute(stmt(
+          `SELECT m.user_id id,u.name,u.email,
+            (u.active=1 AND u.role='EMPLOYEE' AND p.user_id IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='users' AND entity_id=m.user_id)
+              AND NOT EXISTS(SELECT 1 FROM p5_exit WHERE employee=m.user_id)) eligible
+          FROM account_assignments m LEFT JOIN users u ON u.id=m.user_id
+          LEFT JOIN project_assignments p ON p.user_id=m.user_id AND p.project_id=?
+          WHERE m.account_id=? ORDER BY u.name,m.user_id`,
+          row.project_id,b.account_id,
+        ))).rows
+      : [];
+    const review = recipients.length > 1;
+    const canApprove = review && await superAdmin(u,tx);
     const old = row.ciphertext
       ? decrypt(String(row.ciphertext), b.account_id)
       : { username: '', password: '', login_url: '' };
     const link = platformUrl(old.login_url);
     if (b.action === 'save') {
       guard(b.username && b.password, 'Provide all credential fields.', 400);
+      if (review) {
+        guard(b.reviewed_member_ids, 'Shared accounts require a Super Admin to review the assignees first.', 409);
+        guard(canApprove, 'Only the Super Admin can approve a shared login.');
+        const reviewed = new Set(b.reviewed_member_ids);
+        guard(b.revision === row.revision && b.reviewed_member_ids.length === recipients.length &&
+          recipients.every(m => reviewed.has(String(m.id))),
+          'Review the current assignees before sharing this login. Reopen the editor if the list changed.',409);
+        guard(recipients.every(m=>m.eligible), 'Every recipient must be an active project member. Check the marked members.',409);
+      } else {
+        guard(!b.reviewed_member_ids, 'Assignments changed. Reopen the credential editor.', 409);
+      }
       guard(
         b.revision === row.revision ||
           (!row.ciphertext && !row.rotation_required && b.revision === undefined),
@@ -147,7 +175,18 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         );
       }
       const credential = { username: b.username, password: b.password, login_url: b.login_url ?? link };
-      // The insert guard still prevents converting shared trackers into shared logins.
+      if (review) {
+        // Preserve prior shares and their original grantor. Never replace assignment rows.
+        await tx.execute(stmt(
+          `INSERT INTO shared_work_accounts(account_id,user_id,granted_by)
+           SELECT m.account_id,m.user_id,? FROM account_assignments m
+           LEFT JOIN shared_work_accounts g USING(account_id,user_id)
+           WHERE m.account_id=? AND g.user_id IS NULL`,u.id,b.account_id,
+        ));
+        await tx.execute(audit(u,'work_account',b.account_id,'shared login approved',null,{
+          project_id:row.project_id, member_ids:recipients.map(m=>m.id),
+        }));
+      }
       if (row.shared && row.ciphertext) {
         await tx.execute(stmt('UPDATE work_account_credentials SET ciphertext=? WHERE account_id=?',
           encrypt(credential,b.account_id),b.account_id));
@@ -181,7 +220,10 @@ export async function accountCredentials(u: { id: string; role: string }, value:
       );
       return { saved: true };
     }
-    if (b.action === 'reveal') return { password: old.password };
+    if (b.action === 'reveal') {
+      guard(row.ciphertext,'No login has been saved for this account.',409);
+      return { password: old.password };
+    }
     return {
       username: old.username,
       configured: !!row.ciphertext,
@@ -191,6 +233,7 @@ export async function accountCredentials(u: { id: string; role: string }, value:
         ? {
             revision: row.revision,
             rotation_required: !!row.rotation_required,
+            ...(review ? { shared_setup: true, ...(canApprove ? { recipients } : {}) } : {}),
             unsafe: !!old.login_url && !link,
           }
         : {}),

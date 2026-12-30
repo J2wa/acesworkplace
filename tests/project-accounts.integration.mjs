@@ -151,7 +151,7 @@ try {
   assert.deepEqual(await snapshot(), before);
   await call('admin', settings(false));
   assert.match(await releaseProjectAccounts(db, config), /preserved.*flag=0/);
-  for (const f of files.filter((f) => f > '0032_shared_work_accounts.sql')) await migrate(f);
+  for (const f of files.filter((f) => f > '0033_review_shared_credentials.sql')) await migrate(f);
   const card = async (who, project = 'p') =>
     (await call(who, null, 200, 'workspace')).projects.find((p) => p.id === project);
   assert.equal((await card('admin')).work_action, undefined);
@@ -491,7 +491,7 @@ try {
   await call('owner', await shareSong('new', { add_member: true }));
   assert.deepEqual(await membersOfSong(), ['manual','new','outsider']);
   assert.deepEqual(await snapshot(), priorAccess);
-  assert.match(await releaseProjectAccounts(db,config), /0032 verified/);
+  assert.match(await releaseProjectAccounts(db,config), /0033 verified/);
   for (const who of ['manual','new','outsider']) {
     assert.equal((await credentials(who,'song','reveal')).password, initial);
     assert.equal((await credentials(who,'song')).can_update_password, undefined);
@@ -531,6 +531,79 @@ try {
   assert.equal((await credentials('outsider','other','reveal')).password, initial);
   const grants = await sql("SELECT actor_id FROM audit_log WHERE action='shared' AND entity_id='song'");
   assert.deepEqual(grants.map(g=>g.actor_id),['owner','owner']);
+  // Three older assignments and one recent share, with one recipient already
+  // assigned a different login in this project. Never recreate assignment rows.
+  await sql("INSERT INTO projects(id,name,status) VALUES('mixed','Mixed','active')");
+  const recipients = ['manual','u','v','new'];
+  for (const who of [...recipients,'outsider']) {
+    await sql("INSERT INTO project_assignments VALUES('mixed',?)",who);
+  }
+  await sql("INSERT INTO accounts(id,project_id,name) VALUES('legacy','mixed','Tracker'),('existing','mixed','Other')");
+  await db.execute(newAccountCredentialStatement('existing',{username:'private-existing',password:initial}));
+  await sql("INSERT INTO account_assignments VALUES('existing','manual'),('legacy','manual'),('legacy','u'),('legacy','v')");
+  const legacy = async who => (await call(who,{action:'list',project_id:'mixed'})).items.find(a => a.id==='legacy');
+  const firstReview = await credentials('owner','legacy');
+  assert.equal(firstReview.recipients.length,3);
+  await call('owner',{action:'assign',project_id:'mixed',account_id:'legacy',revision:firstReview.revision,
+    share:true,tracking_only:true,user_id:'new'});
+  const membership = () => sql('SELECT rowid,* FROM account_assignments ORDER BY rowid');
+  const peopleBefore = await membership();
+  const beforeConversion = await snapshot();
+  const tracker = await legacy('new');
+  assert(tracker.tracking_only && !tracker.shared);
+  assert.equal((await credentials('new','legacy')).configured,false);
+  await credentials('u','legacy','reveal',409);
+  await credentials('outsider','legacy','read',403);
+  const review = await credentials('owner','legacy');
+  assert.equal(review.shared_setup,true);
+  assert.deepEqual(review.recipients.map(m=>m.id).sort(),[...recipients].sort());
+  assert(!('recipients' in (await credentials('admin','legacy'))));
+  const saveShared = {username:'private-shared',password:replacement,revision:review.revision,reviewed_member_ids:recipients};
+  await credentials('admin','legacy','save',403,saveShared);
+  await credentials('manual','legacy','save',403,saveShared);
+  for (const fields of [{reviewed_member_ids:undefined},{revision:undefined},{revision:firstReview.revision},
+    {reviewed_member_ids:recipients.slice(0,3)},{reviewed_member_ids:['u','v','new','outsider']},
+    {reviewed_member_ids:['u','v','new','new']}]) {
+    await credentials('owner','legacy','save',409,{...saveShared,...fields});
+  }
+  await sql("UPDATE users SET active=0 WHERE id='v'");
+  await credentials('owner','legacy','save',409,saveShared);
+  await sql("UPDATE users SET active=1 WHERE id='v'");
+  await assert.rejects(db.execute(newAccountCredentialStatement('legacy',{username:'test',password:initial})),/dedicated_taken/);
+  await assert.rejects(sql("INSERT INTO shared_work_accounts VALUES('legacy','u','admin')"),/dedicated_unavailable/);
+  // Fail after grant creation and prove the transaction rolls back, including its audit.
+  await sql("CREATE TRIGGER fail_shared BEFORE INSERT ON work_account_credentials WHEN NEW.account_id='legacy' BEGIN SELECT RAISE(ABORT,'dedicated_taken'); END");
+  await credentials('owner','legacy','save',409,saveShared);
+  await sql("DROP TRIGGER fail_shared");
+  assert.deepEqual(await snapshot(),beforeConversion);
+  assert.equal((await sql("SELECT * FROM shared_work_accounts WHERE account_id='legacy'")).length,1);
+  await credentials('owner','legacy','save',200,saveShared);
+  await credentials('owner','legacy','save',409,saveShared);
+  assert.deepEqual(await membership(),peopleBefore);
+  assert.deepEqual((await snapshot()).filter(row=>row.account_id!=='legacy'),beforeConversion);
+  assert.equal((await sql("SELECT * FROM shared_work_accounts WHERE account_id='legacy'")).length,4);
+  assert.equal((await sql("SELECT * FROM audit_log WHERE entity_id='legacy' AND action='shared login approved'")).length,1);
+  for (const who of recipients) {
+    const item = await legacy(who);
+    assert(item.mine && item.shared && !item.tracking_only && !item.assignees);
+    const details = await credentials(who,'legacy');
+    assert(details.configured && !details.recipients && !details.can_update_password);
+    assert.equal(details.username,saveShared.username);
+    assert.equal((await credentials(who,'legacy','reveal')).password,replacement);
+    assert.equal((await card(who,'mixed')).work_action,'start');
+  }
+  await credentials('outsider','legacy','reveal',403);
+  assert.equal((await credentials('manual','existing','reveal')).password,initial);
+  assert.match(await releaseProjectAccounts(db,config),/0033 verified/);
+  await call('owner',{action:'remove_member',project_id:'mixed',account_id:'legacy',user_id:'v',revision:(await legacy('owner')).revision});
+  await credentials('v','legacy','reveal',403);
+  await credentials('new','legacy','reveal',403);
+  await credentials('owner','legacy','save',200,{username:'private-shared',password:initial,rotated:true,
+    revision:(await credentials('owner','legacy')).revision});
+  await credentials('v','legacy','reveal',403);
+  for (const who of ['manual','new','u']) assert.equal((await credentials(who,'legacy','reveal')).password,initial);
+  const events = JSON.stringify(await sql("SELECT * FROM audit_log WHERE entity_id='legacy'"));
+  for (const secret of [replacement,initial,'private-shared']) assert(!events.includes(secret));
   assert.deepEqual(await sql('PRAGMA foreign_key_check'), []);
   console.log(
     'PASS',
