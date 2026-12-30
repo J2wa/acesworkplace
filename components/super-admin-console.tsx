@@ -237,6 +237,12 @@ export default function SuperAdminConsole({
       const approvedQa = Number(detail?.approved ?? 0);
       const dueRaw = detail?.due ?? p.due;
       const dueInfo = formatDeadlinePht(dueRaw);
+      const hoursLogged =
+        detail?.hours != null
+          ? Number(detail.hours)
+          : rawTimes
+              .filter((t) => String(t.project_id) === pid && t.end_ms)
+              .reduce((sum, t) => sum + (Number(t.end_ms) - Number(t.start_ms)) / 3600000, 0);
       const prog = computeProjectProgress({
         pay_basis: p.pay_basis,
         hourly_target: p.hourly_target,
@@ -244,7 +250,7 @@ export default function SuperAdminConsole({
         approved: approvedQa,
         pending: pendingQa,
         returned: returnedQa,
-        hours: Number(detail?.hours ?? 0),
+        hours: hoursLogged,
         submitted_total: Number(detail?.submitted_total ?? approvedQa + pendingQa + returnedQa),
       });
       return {
@@ -263,7 +269,7 @@ export default function SuperAdminConsole({
         isLeadsLinked: Boolean(p.is_leads_linked),
       };
     });
-  }, [activeProjects, detailsById, assignments, users, accounts, accountAssignments]);
+  }, [activeProjects, detailsById, assignments, users, accounts, accountAssignments, rawTimes]);
 
   const totalAvailableAccounts = useMemo(
     () => projectRows.reduce((sum, r) => sum + r.availableAccounts, 0),
@@ -730,7 +736,7 @@ export default function SuperAdminConsole({
                 <div className="sa-proj-cell-progress">
                   <div className="project-progress-labels tabular">
                     <span>{row.prog.label}</span>
-                    <b>{row.prog.shortPct}</b>
+                    <b className={row.prog.percent === null ? 'is-muted' : undefined}>{row.prog.shortPct}</b>
                   </div>
                   {row.prog.percent !== null && (
                     <div
@@ -745,6 +751,11 @@ export default function SuperAdminConsole({
                     </div>
                   )}
                   <div className="sa-qa-badges">
+                    {row.approvedQa > 0 && (
+                      <span className="muted tabular" style={{ fontSize: 12 }}>
+                        {row.approvedQa} approved
+                      </span>
+                    )}
                     {row.pendingQa > 0 && <span className="qa-pending">{row.pendingQa} pending QA</span>}
                     {row.returnedQa > 0 && <span className="attention-pill is-danger">{row.returnedQa} returned</span>}
                     {row.pendingQa === 0 && row.returnedQa === 0 && (

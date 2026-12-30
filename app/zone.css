@@ -1633,6 +1633,7 @@ a.z-compact-row:hover {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+  align-items: stretch;
 }
 
 .z-cards .z-project {
@@ -1775,6 +1776,11 @@ a.z-compact-row:hover {
   font-size: 14px;
   color: var(--accent-strong);
 }
+.z-cards .z-progress-label b.is-muted {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
 .z-cards progress {
   height: 7px;
   background: var(--line);
@@ -1909,7 +1915,7 @@ a.z-compact-row:hover {
   padding-bottom: 16px;
 }
 .z-cards .z-project:not(:has(.z-project-action)) {
-  align-self: start;
+  align-self: stretch;
   width: 100%;
 }
 .z-cards .z-project .project-shortcuts > .button {

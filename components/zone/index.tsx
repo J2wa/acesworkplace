@@ -1037,7 +1037,7 @@ function Projects({
                   <div className="work-stats">
                     <div className="z-progress-label">
                       <span>{prog.label}</span>
-                      <b>{prog.shortPct}</b>
+                      <b className={prog.percent === null ? 'is-muted' : undefined}>{prog.shortPct}</b>
                     </div>
                     {prog.percent !== null && (
                       <div

@@ -40,9 +40,9 @@ export async function readZone(c: Context, url: URL) {
       key: 'projects',
       s: stmt(
         `SELECT p.id,p.name,p.description,p.status,p.color,p.pay_basis,p.hourly_target,t.target,
- COALESCE((SELECT r.role FROM wz_roles r WHERE r.project_id=p.id AND r.user_id=?),'Contributor') my_role,
+ COALESCE((SELECT r.role FROM wz_roles r WHERE r.project_id=p.id AND r.user_id=?), ?) my_role,
  json_extract(s.data,'$.category') category,json_extract(s.data,'$.status') phase,json_extract(s.data,'$.cover') cover,json_extract(s.data,'$.icon') icon,json_extract(s.data,'$.start') start,json_extract(s.data,'$.due') due,
- (SELECT count(*) FROM project_assignments a WHERE a.project_id=p.id) size,
+ (SELECT count(*) FROM project_assignments a JOIN users u ON u.id=a.user_id WHERE a.project_id=p.id AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='users' AND d.entity_id=u.id)) size,
  (SELECT group_concat(u.name,', ') FROM wz_roles r JOIN users u ON u.id=r.user_id WHERE r.project_id=p.id AND r.role='Manager' AND u.active=1) managers,
  (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status='APPROVED') approved,
  (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status='PENDING') pending,
@@ -54,6 +54,7 @@ export async function readZone(c: Context, url: URL) {
  WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=p.id)
  AND (? OR p.id IN (SELECT project_id FROM project_assignments WHERE user_id=?)) ORDER BY p.name`,
         u.id,
+        admin ? 'Admin' : 'Contributor',
         now,
         now,
         now,

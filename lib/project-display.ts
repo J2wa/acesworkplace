@@ -71,7 +71,7 @@ export function computeProjectProgress(p: ProjectProgressInput): ProjectProgress
   const hours = Math.max(0, Number(p.hours ?? 0) || 0);
   const submitted = Math.max(0, Number(p.submitted_total ?? approved + pending + returned) || 0);
 
-  if (basis === 'HOURLY' && hourlyTarget > 0) {
+  if (basis !== 'TASK' && hourlyTarget > 0) {
     const pct = Math.min(100, Math.round((hours / hourlyTarget) * 100));
     const label = `${formatCount(Number(hours.toFixed(1)))} / ${formatCount(hourlyTarget)} hrs`;
     return {
@@ -97,20 +97,7 @@ export function computeProjectProgress(p: ProjectProgressInput): ProjectProgress
     };
   }
 
-  if (submitted > 0 || approved > 0 || pending > 0 || returned > 0) {
-    const label = `${approved} approved`;
-    const shortPct = pending > 0 ? `${pending} pending` : 'No target set';
-    return {
-      label,
-      shortPct,
-      percent: null,
-      barValue: approved,
-      barMax: Math.max(1, approved + pending + returned),
-      ariaLabel: `${approved} approved, ${pending} pending, ${returned} returned (no target set)`,
-    };
-  }
-
-  if (hours > 0) {
+  if (basis !== 'TASK' && hours > 0) {
     const label = `${formatCount(Number(hours.toFixed(1)))} hrs logged`;
     return {
       label,
@@ -119,6 +106,18 @@ export function computeProjectProgress(p: ProjectProgressInput): ProjectProgress
       barValue: 0,
       barMax: 1,
       ariaLabel: `${label} (no target set)`,
+    };
+  }
+
+  if (submitted > 0 || approved > 0 || pending > 0 || returned > 0) {
+    const label = submitted > 0 ? `${submitted} ${submitted === 1 ? 'task' : 'tasks'} logged` : `${approved} approved`;
+    return {
+      label,
+      shortPct: 'No target set',
+      percent: null,
+      barValue: approved,
+      barMax: Math.max(1, approved + pending + returned),
+      ariaLabel: `${approved} approved, ${pending} pending, ${returned} returned (no target set)`,
     };
   }
 

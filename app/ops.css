@@ -313,15 +313,72 @@ td {
   color: var(--text);
 }
 
+.invoices-table th,
+.invoices-table td {
+  padding: 11px 10px;
+}
+
+.invoices-table th:first-child,
+.invoices-table td:first-child {
+  padding-left: 16px;
+}
+
+.invoices-table th:last-child,
+.invoices-table td:last-child {
+  padding-right: 16px;
+}
+
+.invoices-table th {
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+}
+
+.invoices-table td {
+  font-size: 12.5px;
+}
+
+.invoices-table .invoice-emp-cell,
+.invoices-table .invoice-date-cell {
+  white-space: normal;
+  line-height: 1.35;
+}
+
 .invoice-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: max-content;
+}
+
+.invoice-actions .button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .invoice-pdf-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   margin-left: 0;
+}
+
+@media (max-width: 760px) {
+  .invoice-actions {
+    flex-wrap: wrap;
+    min-width: 140px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .invoice-actions .button {
+    min-height: 36px;
+  }
 }
 
 .invoice-summary {
@@ -984,6 +1041,82 @@ dialog.onboarding-dialog::backdrop,
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 2px;
+}
+
+.pm-project-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.pm-project-shell > .project-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  transform: none;
+}
+
+.pm-project-shell > .project-card:hover {
+  background: var(--surface-2);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.pm-project-shell .project-bottom {
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.pm-project-shell .project-detail-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 20px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.pm-project-shell .project-detail-foot > span:first-child {
+  flex-basis: auto;
+}
+
+.pm-project-shell > .project-actions-wrap {
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.pm-project-shell > section {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--surface);
+  padding: 14px 20px;
+}
+
+@media (max-width: 480px) {
+  .pm-project-shell > .project-card,
+  .pm-project-shell .project-detail-foot,
+  .pm-project-shell > .project-actions-wrap,
+  .pm-project-shell > section {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
 }
 
 /* Direct Employee Assignment Modal */
@@ -2885,9 +3018,9 @@ dialog.onboarding-dialog::backdrop,
 
 .sa-proj-cols {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr);
-  gap: 12px;
-  padding: 6px 16px 0;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 14px;
+  padding: 6px 17px 0;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -2903,6 +3036,24 @@ dialog.onboarding-dialog::backdrop,
   min-width: 0;
 }
 
+.sa-proj-cell-progress .project-progress-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+.sa-proj-cell-progress .project-progress-labels > * {
+  white-space: nowrap;
+}
+
+.sa-proj-cell-progress .project-progress-labels b.is-muted {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+
 .sa-proj-title-row {
   display: flex;
   align-items: center;
@@ -2910,6 +3061,12 @@ dialog.onboarding-dialog::backdrop,
   flex-wrap: wrap;
   gap: 6px 10px;
   min-width: 0;
+}
+
+.sa-proj-title-row .management-name {
+  display: inline-flex;
+  justify-content: flex-start;
+  gap: 6px;
 }
 
 .sa-qa-badges {
@@ -2921,9 +3078,22 @@ dialog.onboarding-dialog::backdrop,
 
 @media (min-width: 1100px) {
   .sa-console .management-row {
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.6fr);
     align-items: center;
     gap: 14px;
+  }
+
+  .sa-console .management-tools {
+    margin-top: 0;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .sa-console .management-tools .button {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    gap: 5px;
   }
 }
 

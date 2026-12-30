@@ -35,20 +35,33 @@
   text-decoration: none;
   transform: none;
 }
-.app-shell :is(.overview-project-card, .project-card, .management-row) {
+.app-shell :is(.overview-project-card, .project-card, .pm-project-shell, .management-row) {
   border-radius: 16px;
   transition:
     box-shadow 0.16s,
     border-color 0.16s;
 }
 .app-shell
-  :is(.overview-project-card, .project-card, .management-row):is(
+  :is(.overview-project-card, .project-card, .pm-project-shell, .management-row):is(
     :hover,
     :focus-within
   ) {
   transform: none;
   border-color: color-mix(in srgb, var(--accent) 54%, var(--line));
   box-shadow: 0 5px 16px #1d54cf12;
+}
+.app-shell .pm-project-shell > .project-card {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.app-shell .pm-project-shell > .project-card:is(:hover, :focus-within) {
+  border-color: transparent;
+  box-shadow: none;
+}
+.app-shell .pm-project-shell > .project-card:focus-visible {
+  outline-offset: -4px;
+  border-radius: 14px 14px 0 0;
 }
 .app-shell .overview-project-card__select:focus-visible {
   outline-offset: -4px;
@@ -291,6 +304,15 @@
   flex-wrap: wrap;
   gap: 8px 14px;
   color: var(--muted);
+}
+.management-stats > span,
+.management-stats > time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.management-stats svg {
+  flex-shrink: 0;
 }
 .management-stats .qa-pending {
   border-radius: 6px;
