@@ -18,7 +18,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
   }
   const optTablesRes = await client.execute(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing','work_account_controls')",
+    "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing','work_account_controls','work_account_credentials','project_account_claiming','approved_shared_accounts','dedicated_accounts','wz_spaces','wz_roles')",
   );
   const optNames = new Set(optTablesRes.rows.map(r => String(r.name)));
   const hasUserProfiles = optNames.has('user_profiles');
@@ -28,6 +28,12 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const hasPaymentProofs = optNames.has('payment_proofs');
   const hasInvoiceMeta = optNames.has('payment_invoice_metadata');
   const hasInvoiceEmails = optNames.has('payment_invoice_emails');
+  const hasWorkAccountCredentials = optNames.has('work_account_credentials');
+  const hasAccountClaiming = optNames.has('project_account_claiming');
+  const hasSharedAccountsView = optNames.has('approved_shared_accounts');
+  const hasDedicatedAccountsView = optNames.has('dedicated_accounts');
+  const hasWzSpaces = optNames.has('wz_spaces');
+  const hasWzRoles = optNames.has('wz_roles');
 
   const range = workspaceRange(q), lightTasks = q?.get('view') === 'tasks';
   const where = u.role === 'ADMIN' ? '' : ' WHERE t.user_id=?', args = u.role === 'ADMIN' ? [] : [u.id];
@@ -56,9 +62,35 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   const invoiceEmailJoin = hasInvoiceEmails ? ' LEFT JOIN payment_invoice_emails em ON em.invoice_id=t.id' : '';
 
   const hasDedicatedAccounts = optNames.has('work_account_controls');
-  const accountSetting = !isAdmin && hasDedicatedAccounts
+  const accountSetting = !isAdmin && hasDedicatedAccounts && hasAccountClaiming
     ? '(SELECT c.enabled FROM project_account_claiming c WHERE c.project_id=p.id) AS account_claiming,'
     : '';
+  const projectRoleSelect = !isAdmin && hasWzRoles
+    ? "COALESCE((SELECT r.role FROM wz_roles r WHERE r.project_id=p.id AND r.user_id=?),'Contributor') AS project_role,"
+    : '';
+  const projectRoleArgs = !isAdmin && hasWzRoles ? [u.id] : [];
+  const availableAccountSelect = !isAdmin && hasDedicatedAccounts && hasWorkAccountCredentials && hasDedicatedAccountsView && hasAccountClaiming
+    ? "(SELECT COUNT(*) FROM accounts a LEFT JOIN work_account_controls wc ON wc.account_id=a.id WHERE a.project_id=p.id AND a.active=1 AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts dw WHERE dw.account_id=a.id) AND NOT EXISTS(SELECT 1 FROM account_assignments aa WHERE aa.account_id=a.id) AND COALESCE(wc.reserved,0)=0 AND COALESCE(wc.rotation_required,0)=0 AND EXISTS(SELECT 1 FROM work_account_credentials wcr WHERE wcr.account_id=a.id)) AS available_account_count,"
+    : '0 AS available_account_count,';
+  const spaceCols = hasWzSpaces
+    ? "json_extract(ws_p.data,'$.fields') AS task_fields,json_extract(ws_p.data,'$.category') AS category,json_extract(ws_p.data,'$.status') AS phase,json_extract(ws_p.data,'$.due') AS due,json_extract(ws_p.data,'$.icon') AS icon,"
+    : 'NULL AS task_fields,NULL AS category,NULL AS phase,NULL AS due,NULL AS icon,';
+  const spaceJoin = hasWzSpaces ? ' LEFT JOIN wz_spaces ws_p ON ws_p.scope=p.id' : '';
+  const accountMetaCols = [
+    hasDedicatedAccounts && hasDedicatedAccountsView
+      ? 'EXISTS(SELECT 1 FROM dedicated_accounts da WHERE da.id=accounts.id) AS dedicated,'
+      : '',
+    hasDedicatedAccounts
+      ? 'COALESCE((SELECT s.reserved FROM work_account_controls s WHERE s.account_id=accounts.id),0) AS reserved,COALESCE((SELECT s.rotation_required FROM work_account_controls s WHERE s.account_id=accounts.id),0) AS rotation_required,'
+      : '0 AS reserved,0 AS rotation_required,',
+    hasWorkAccountCredentials
+      ? 'EXISTS(SELECT 1 FROM work_account_credentials wc WHERE wc.account_id=accounts.id) AS configured,'
+      : '0 AS configured,',
+    hasSharedAccountsView
+      ? 'EXISTS(SELECT 1 FROM approved_shared_accounts sa WHERE sa.account_id=accounts.id) AS shared,'
+      : '0 AS shared,',
+    '(SELECT COUNT(*) FROM account_assignments aa WHERE aa.account_id=accounts.id) AS owners_count,',
+  ].join('');
   const buildBatch = () => {
     const entries: { key: string; s: ReturnType<typeof stmt> }[] = [
       { key: 'due', s: stmt("SELECT 1 FROM task_pool WHERE status='CLAIMED' AND overdue=0 AND deadline_at<=? LIMIT 1", Date.now()) },
@@ -67,8 +99,8 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
         s: stmt(`SELECT p.*,d.english_subtitles,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_hours END AS extension_hours,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_reason END AS extension_reason,CASE WHEN d.requested_by=p.claimed_by THEN d.extension_status END AS extension_status,(SELECT notes FROM task_entries t WHERE t.id=p.task_entry_id) AS task_notes,(SELECT status FROM task_entries t WHERE t.id=p.task_entry_id) AS task_status FROM task_pool p LEFT JOIN task_pool_details d ON d.pool_id=p.id WHERE ${isAdmin?'1=1':`p.claimed_by=? OR (p.status='AVAILABLE' AND EXISTS(SELECT 1 FROM project_task_claiming c WHERE c.project_id=p.project_id AND c.enabled=1) AND EXISTS(SELECT 1 FROM projects x WHERE x.id=p.project_id AND x.status='active') AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=p.account_id AND a.active=1) AND NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=p.project_id) AND NOT EXISTS(SELECT 1 FROM deleted_work_accounts WHERE account_id=p.account_id) AND EXISTS(SELECT 1 FROM project_assignments WHERE project_id=p.project_id AND user_id=?) AND EXISTS(SELECT 1 FROM account_assignments WHERE account_id=p.account_id AND user_id=?))`} ORDER BY p.created_at,p.id`, ...(isAdmin?[]:[u.id,u.id,u.id])),
       },
       { key: 'users', s: stmt(`SELECT users.id,users.name,users.email,users.role,users.active,(SELECT deleted_at FROM deleted_records WHERE entity='users' AND entity_id=users.id) AS deleted_at,${userPhotoSelect} FROM users${userPhotoJoins}` + (isAdmin ? '' : ' WHERE users.id=?'), ...args) },
-      { key: 'projects', s: stmt('SELECT p.*,' + accountSetting + '(SELECT json_extract(data,\'$.fields\') FROM wz_spaces WHERE scope=p.id) AS task_fields,(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id' + (isAdmin ? '' : ' WHERE p.id IN (SELECT project_id FROM project_assignments WHERE user_id=?)'), ...args) },
-      { key: 'accounts', s: stmt('SELECT accounts.*,'+(hasDedicatedAccounts ? 'EXISTS(SELECT 1 FROM dedicated_accounts da WHERE da.id=accounts.id) AS dedicated,' : '')+'(SELECT deleted_at FROM deleted_work_accounts WHERE account_id=accounts.id) AS deleted_at FROM accounts' + (isAdmin ? '' : ' WHERE id IN (SELECT a.account_id FROM account_assignments a JOIN project_assignments m ON m.user_id=a.user_id AND m.project_id=accounts.project_id WHERE a.user_id=?)'), ...args) },
+      { key: 'projects', s: stmt('SELECT p.*,' + accountSetting + projectRoleSelect + availableAccountSelect + spaceCols + '(SELECT deleted_at FROM deleted_records WHERE entity=\'projects\' AND entity_id=p.id) AS deleted_at,COALESCE(ea.enabled,0) AS employee_approval_enabled,COALESCE(s.enabled,0) AS time_tracking_enabled,COALESCE(l.work_enabled,0) AS work_enabled,COALESCE(l.work_url,\'\') AS work_url,COALESCE(l.assistant_enabled,0) AS assistant_enabled,COALESCE(l.assistant_url,\'\') AS assistant_url FROM projects p' + spaceJoin + ' LEFT JOIN project_employee_approval ea ON ea.project_id=p.id LEFT JOIN project_time_tracking s ON s.project_id=p.id LEFT JOIN project_links l ON l.project_id=p.id' + (isAdmin ? '' : ' WHERE p.id IN (SELECT project_id FROM project_assignments WHERE user_id=?)'), ...projectRoleArgs, ...args) },
+      { key: 'accounts', s: stmt('SELECT accounts.*,' + accountMetaCols + '(SELECT deleted_at FROM deleted_work_accounts WHERE account_id=accounts.id) AS deleted_at FROM accounts' + (isAdmin ? '' : ' WHERE id IN (SELECT a.account_id FROM account_assignments a JOIN project_assignments m ON m.user_id=a.user_id AND m.project_id=accounts.project_id WHERE a.user_id=?)'), ...args) },
       { key: 'assignments', s: stmt('SELECT * FROM project_assignments' + (isAdmin ? '' : ' WHERE user_id=?'), ...args) },
       { key: 'account_assignments', s: stmt('SELECT * FROM account_assignments' + (isAdmin ? '' : ' WHERE user_id=? AND EXISTS(SELECT 1 FROM accounts a JOIN project_assignments m ON m.project_id=a.project_id WHERE a.id=account_assignments.account_id AND m.user_id=account_assignments.user_id)'), ...args) },
       { key: 'tasks', s: stmt('SELECT t.*,'+employeeRateField('task')+',EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t' + taskWhere + ' ORDER BY date DESC,created_at DESC,t.id DESC', ...args,...taskArgs) },
@@ -150,21 +182,57 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   });
   const claimSettingsMap = new Map(rows.claimSettings.map(c => [c.project_id, c]));
   const taskTargetsMap = new Map(rows.taskTargets.map(row => [row.project_id, row.target]));
-  // Employee accounts are already scoped to this member and their projects in this snapshot.
+  const accountsByProject = new Map<string, Row[]>();
   const owned = new Map<string, 'start' | 'support'>();
   for (const a of rows.accounts) {
-    if (isAdmin || !a.dedicated || owned.get(a.project_id) === 'start') continue;
-    owned.set(a.project_id, a.active && !a.deleted_at ? 'start' : 'support');
+    const pid = String(a.project_id);
+    const list = accountsByProject.get(pid);
+    if (list) list.push(a);
+    else accountsByProject.set(pid, [a]);
+    if (isAdmin || !a.dedicated || owned.get(pid) === 'start') continue;
+    owned.set(pid, a.active && !a.deleted_at ? 'start' : 'support');
   }
   let projects: Row[] = rows.projects.map(p => {
     const c = claimSettingsMap.get(p.id);
+    const pid = String(p.id);
+    let work_action_reason: string | undefined;
+    const availableCount = Number(p.available_account_count ?? 0);
     if (!isAdmin && p.status === 'active' && !p.deleted_at) {
-      const account = owned.get(p.id);
+      const account = owned.get(pid);
       if (account) p.work_action = account;
       else if (p.account_claiming != null) p.work_action = p.account_claiming ? 'claim' : 'support';
+      const activeDedicated = (accountsByProject.get(pid) ?? []).filter(
+        a => a.dedicated && a.active && !a.deleted_at,
+      );
+      if (p.work_action === 'start') {
+        if (hasDedicatedAccounts && activeDedicated.length > 0 && activeDedicated.every(a => Number(a.rotation_required) === 1)) {
+          work_action_reason = 'rotation_required';
+        } else if (!hasDedicatedAccounts && !platformUrl(p.work_url)) {
+          work_action_reason = 'no_work_url';
+        } else {
+          work_action_reason = 'ready';
+        }
+      } else if (p.work_action === 'claim') {
+        work_action_reason = availableCount > 0 ? 'claim_available' : 'all_assigned';
+      } else if (p.work_action === 'support') {
+        if (account === 'support') work_action_reason = 'account_disabled';
+        else if (p.account_claiming != null && !p.account_claiming) work_action_reason = 'claiming_disabled';
+        else work_action_reason = 'no_work_url';
+      } else {
+        work_action_reason = platformUrl(p.work_url) && p.work_enabled ? 'ready' : 'no_work_url';
+      }
     }
     if (!isAdmin && !platformUrl(p.work_url)) p={...p,work_enabled:0,work_url:''};
-    return { ...p, task_target: taskTargetsMap.get(p.id) ?? null, claiming_enabled: c?.enabled ?? 0, claim_deadline_hours: c?.deadline_hours ?? 24, claim_max_active: c?.max_active ?? 1 };
+    return {
+      ...p,
+      project_role: isAdmin ? 'Admin' : String(p.project_role || 'Contributor'),
+      available_account_count: availableCount,
+      ...(work_action_reason ? { work_action_reason } : {}),
+      task_target: taskTargetsMap.get(p.id) ?? null,
+      claiming_enabled: c?.enabled ?? 0,
+      claim_deadline_hours: c?.deadline_hours ?? 24,
+      claim_max_active: c?.max_active ?? 1,
+    };
   });
   const claimMap = new Map(task_pool.map(c => [c.task_entry_id, c]));
   const baseTasks = rows.tasks.map(t => {

@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { KeyRound, Eye, EyeOff, ExternalLink } from 'lucide-react';
+import { KeyRound, Eye, EyeOff, ExternalLink, Copy, Check } from 'lucide-react';
 import { platformUrl } from '@/lib/platform-url';
 import styles from './account-credentials.module.css';
 
@@ -17,6 +17,8 @@ type Login = {
   revision?: number;
   rotation_required?: boolean;
   can_update_password?: boolean;
+  shared?: boolean;
+  password_update_reason?: 'self_claimed' | 'shared' | 'admin_assigned' | 'not_configured';
   unsafe?: boolean;
   configured: boolean;
   shared_setup?: boolean;
@@ -42,8 +44,10 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
   const [editing, setEditing] = useState(false);
   const [repeat, setRepeat] = useState('');
   const [updated, setUpdated] = useState(false);
-  const [secret, setSecret] = useState(''),
-    [replacement, setReplacement] = useState(''),
+  const [copied, setCopied] = useState(false);
+  const [secret, setSecret] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState(30);
+  const [replacement, setReplacement] = useState(''),
     [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -59,15 +63,52 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
   useEffect(() => {
     if (!secret) return;
     const hide = () => setSecret('');
+    const deadline = Date.now() + 30000;
+    const tick = setInterval(() => {
+      const remaining = Math.ceil((deadline - Date.now()) / 1000);
+      if (remaining <= 0) {
+        setSecret('');
+      } else {
+        setSecondsLeft(remaining);
+      }
+    }, 1000);
     const timer = setTimeout(hide, 30000);
     document.addEventListener('visibilitychange', hide);
     window.addEventListener('pagehide', hide);
     return () => {
+      clearInterval(tick);
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', hide);
       window.removeEventListener('pagehide', hide);
     };
   }, [secret]);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  async function copyUsername() {
+    const value = login?.username || '';
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+    } catch {
+      try {
+        const el = document.createElement('textarea');
+        el.value = value;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopied(true);
+      } catch {
+        setError('Could not copy username automatically. Select and copy it manually.');
+      }
+    }
+  }
   function toggleEditor(next: boolean) {
     setSecret('');
     setReplacement('');
@@ -113,7 +154,10 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
         onSaved?.();
       } else {
         const result = await request(accountId, 'reveal');
-        if (!document.hidden) setSecret(result.password);
+        if (!document.hidden) {
+          setSecondsLeft(30);
+          setSecret(result.password);
+        }
       }
     } catch (e) {
       setError((e as Error).message);
@@ -153,15 +197,31 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               {blocked && <p role="alert">Every assignee must be an active project member before you can save.</p>}
             </section>
           )}
-          {(isAdmin || login.configured) && <label className="field">
-            Website username / email
-            <input
-              autoComplete="off"
-              readOnly={!isAdmin}
-              value={login.username}
-              onChange={(e) => setLogin({ ...login, username: e.target.value })}
-            />
-          </label>}
+          {(isAdmin || login.configured) && (
+            <div className="field">
+              <label htmlFor={`cred-user-${accountId}`}>Website username / email</label>
+              <div className="credential-copy-row">
+                <input
+                  id={`cred-user-${accountId}`}
+                  autoComplete="off"
+                  readOnly={!isAdmin}
+                  value={login.username}
+                  onChange={(e) => setLogin({ ...login, username: e.target.value })}
+                />
+                {login.username && (
+                  <button
+                    type="button"
+                    className="button credential-copy-btn"
+                    aria-label="Copy username"
+                    onClick={() => void copyUsername()}
+                  >
+                    {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    <span>{copied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {!isAdmin && login.configured && !url && <p>Use the platform link provided by your project manager to sign in.</p>}
           {url.startsWith('http:') && (
             <p>HTTP connection. This site does not encrypt your login details.</p>
@@ -176,7 +236,7 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
             <>
               {secret && (
                 <label className="field">
-                  Password · hides after 30 seconds
+                  {`Password · hides in ${secondsLeft}s`}
                   <input readOnly autoComplete="off" value={secret} />
                 </label>
               )}
@@ -190,6 +250,16 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
                 {secret ? 'Hide password' : 'Reveal password'}
               </button>
             </>
+          )}
+          {!isAdmin && !login.can_update_password && login.password_update_reason === 'shared' && (
+            <p className="credential-note">
+              Shared login managed by your administrator. You cannot change this password directly.
+            </p>
+          )}
+          {!isAdmin && !login.can_update_password && login.password_update_reason === 'admin_assigned' && (
+            <p className="credential-note">
+              This password is managed by your administrator. Request a reset if you cannot sign in.
+            </p>
           )}
           {!isAdmin && login.can_update_password && (
             editing ? (
@@ -234,6 +304,9 @@ function LoginFields({ accountId, isAdmin, workUrl, onSaved }: Props) {
               </fieldset>
             ) : (
               <>
+                <p className="credential-note">
+                  Updating here saves a copy in Workzone only — change the password on the working site first.
+                </p>
                 <button type="button" className="button" disabled={busy} onClick={() => toggleEditor(true)}>
                   <KeyRound size={14} aria-hidden="true" /> Update Password
                 </button>

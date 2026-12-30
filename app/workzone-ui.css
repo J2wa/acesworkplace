@@ -203,9 +203,9 @@
 }
 .work-summary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin: 0 0 16px;
+  margin: 0;
 }
 .work-summary > * {
   display: flex;
@@ -307,8 +307,8 @@
     max-width: 100%;
     flex-basis: 100%;
   }
-  .zone .z-tabs {
-    top: var(--header-height);
+  .zone .z-tabs-wrap {
+    top: calc(var(--header-height) + var(--project-bar-height, 0px));
   }
   .app-shell
     :is(
@@ -338,9 +338,6 @@
   }
   .work-summary span {
     font-size: 12px;
-  }
-  .work-summary > :last-child {
-    grid-column: 1/-1;
   }
   .management-panel,
   .management-row {

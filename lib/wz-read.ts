@@ -40,16 +40,20 @@ export async function readZone(c: Context, url: URL) {
       key: 'projects',
       s: stmt(
         `SELECT p.id,p.name,p.description,p.status,p.color,p.pay_basis,p.hourly_target,t.target,
+ COALESCE((SELECT r.role FROM wz_roles r WHERE r.project_id=p.id AND r.user_id=?),'Contributor') my_role,
  json_extract(s.data,'$.category') category,json_extract(s.data,'$.status') phase,json_extract(s.data,'$.cover') cover,json_extract(s.data,'$.icon') icon,json_extract(s.data,'$.start') start,json_extract(s.data,'$.due') due,
  (SELECT count(*) FROM project_assignments a WHERE a.project_id=p.id) size,
  (SELECT group_concat(u.name,', ') FROM wz_roles r JOIN users u ON u.id=r.user_id WHERE r.project_id=p.id AND r.role='Manager' AND u.active=1) managers,
  (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status='APPROVED') approved,
  (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status='PENDING') pending,
+ (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status='RETURNED') returned,
+ (SELECT count(*) FROM task_entries x WHERE x.project_id=p.id AND x.status!='FAILED') submitted_total,
  (SELECT coalesce(sum(end_ms-start_ms),0)/3600000.0 FROM time_entries x WHERE x.project_id=p.id AND x.end_ms IS NOT NULL) hours,
  (SELECT title FROM wz_posts n WHERE n.scope=p.id AND kind='Announcement' AND ${active} ORDER BY publish DESC LIMIT 1) latest
  FROM projects p LEFT JOIN wz_spaces s ON s.scope=p.id LEFT JOIN project_task_targets t ON t.project_id=p.id
  WHERE NOT EXISTS(SELECT 1 FROM deleted_records WHERE entity='projects' AND entity_id=p.id)
  AND (? OR p.id IN (SELECT project_id FROM project_assignments WHERE user_id=?)) ORDER BY p.name`,
+        u.id,
         now,
         now,
         now,
@@ -113,7 +117,7 @@ export async function readZone(c: Context, url: URL) {
       ),
     });
   }
-  if (manage && ['resources', 'announcements', 'Resources', 'Calendar', 'Home'].includes(view)) {
+  if (manage && ['resources', 'guidelines', 'announcements', 'Resources', 'Calendar', 'Home'].includes(view)) {
     queries.push(
       {
         key: 'history',
@@ -146,7 +150,7 @@ export async function readZone(c: Context, url: URL) {
       {
         key: 'team',
         s: stmt(
-          `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}${hasUserProfiles ? "CASE WHEN up.photo_updated_at IS NOT NULL THEN '/api/profile/photo/' || u.id || '?v=' || up.photo_updated_at ELSE s.photo END" : 's.photo'} AS photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=u.id' : ''} WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
+          `SELECT u.id,u.name,coalesce(r.role,'Contributor') role,r.lead,CASE WHEN r.role IN ('Manager','Lead') OR u.role='ADMIN' THEN u.email ELSE NULL END AS contact_email,${lead || review ? "r.training,r.target,r.can_approve,s.availability,(SELECT count(*) FROM wz_jobs WHERE owner=u.id AND project_id=a.project_id AND stage<>'Completed') workload," : ''}${hasUserProfiles ? "CASE WHEN up.photo_updated_at IS NOT NULL THEN '/api/profile/photo/' || u.id || '?v=' || up.photo_updated_at ELSE s.photo END" : 's.photo'} AS photo FROM project_assignments a JOIN users u ON a.user_id=u.id LEFT JOIN wz_roles r ON r.user_id=u.id AND r.project_id=a.project_id LEFT JOIN wz_staff s ON s.user_id=u.id${hasUserProfiles ? ' LEFT JOIN user_profiles up ON up.user_id=u.id' : ''} WHERE a.project_id=? AND u.active=1 ORDER BY u.name`,
           p,
         ),
       },

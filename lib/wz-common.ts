@@ -4,6 +4,7 @@ export const statuses = [
   'Onboarding',
   'Training',
   'Active',
+  'Paused',
   'On Hold',
   'Under Review',
   'Completed',

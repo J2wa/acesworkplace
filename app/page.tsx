@@ -14,9 +14,13 @@ import {
     toggleFavoriteProject,
     getRecentProjects,
     recordRecentProject,
+    getSelectedAccount,
+    setSelectedAccount,
 } from '@/lib/nav-preferences';
+import { getBlockedActionMessage } from '@/lib/project-display';
 import ProfileContracts, { EmployeeOnboarding } from '@/components/profile-contracts';
 import ProjectAccounts from '@/components/project-accounts';
+import MyWorkAccounts from '@/components/my-work-accounts';
 import ProjectActions from '@/components/project-actions';
 import AccountCredentials from '@/components/account-credentials';
 import TaskClaims, {ClaimBadge} from '@/components/task-claims';
@@ -82,6 +86,7 @@ function Avatar({ name, photo, small = false }: {
 }
 export default function Workhub() {
     const [zoneProjects, setZoneProjects] = useState<Row[]>([]);
+    const [zonePosts, setZonePosts] = useState<Row[]>([]);
     const [route,setRoute]=useState({p:'',tab:'overview'}),[unread,setUnread]=useState(0);
     const [financeSection, setFinanceSection] = useState<'earnings' | 'invoices' | 'history'>('earnings');
     const [managementSection, setManagementSection] = useState<'projects' | 'accounts'>('projects');
@@ -412,8 +417,24 @@ export default function Workhub() {
     const [projectModalTab, setProjectModalTab] = useState<'settings' | 'team'>('settings');
     const [projectTeamCount, setProjectTeamCount] = useState<number | null>(null);
     const [profileFocus, setProfileFocus] = useState<string>('');
-    function open(type: string, row?: Row, initialTab: 'settings' | 'team' = 'settings') { if (type === 'task' && row?.paid_invoice_id) { setError('This task has been paid and is locked.'); return; } setError(''); setModal({ type, row }); if (type === 'task')
-        setForm(row ? { ...row, status: isAdmin ? row.status : (row.status === 'SKIPPED (NO CHANGES)' ? row.status : 'PENDING'), duration: duration(row.duration_seconds), minutes: 0 } : { user_id: user.id, date: day(), project_id: allowedProjects[0]?.id ?? '', account_id: '', video_id: '', duration: '0:00:00', status: 'PENDING', minutes: 0, notes: '' });
+    function preferredAccountId(projectId: string, overrideId?: string): string {
+        if (!projectId) return '';
+        const eligible = accounts.filter(
+            (a: Row) =>
+                a.project_id === projectId &&
+                a.active &&
+                !a.deleted_at &&
+                (isAdmin || (data?.account_assignments ?? []).some((x: Row) => x.account_id === a.id && x.user_id === user.id)),
+        );
+        if (overrideId && eligible.some((a: Row) => a.id === overrideId)) return overrideId;
+        const saved = getSelectedAccount(projectId);
+        if (saved && eligible.some((a: Row) => a.id === saved)) return saved;
+        return eligible.length === 1 ? String(eligible[0].id) : '';
+    }
+    function open(type: string, row?: Row, initialTab: 'settings' | 'team' = 'settings') { if (type === 'task' && row?.paid_invoice_id) { setError('This task has been paid and is locked.'); return; } setError(''); setModal({ type, row }); if (type === 'task') {
+        const defaultProjectId = allowedProjects[0]?.id ?? '';
+        setForm(row ? { ...row, status: isAdmin ? row.status : (row.status === 'SKIPPED (NO CHANGES)' ? row.status : 'PENDING'), duration: duration(row.duration_seconds), minutes: 0 } : { user_id: user.id, date: day(), project_id: defaultProjectId, account_id: preferredAccountId(defaultProjectId), video_id: '', duration: '0:00:00', status: 'PENDING', minutes: 0, notes: '' });
+    }
     else if (type === 'time')
         setForm(row ? { ...row, start: localInput(row.start_ms), end: localInput(row.end_ms) } : { project_id: allowedProjects[0]?.id ?? '', task_id: '', start: localInput(now - 3600000), end: localInput(now), notes: '' });
     else if (type === 'timer')
@@ -573,10 +594,40 @@ export default function Workhub() {
     function renderProjectActions(projectId: string) {
         const assigned = assignedProjects.get(projectId);
         if (!assigned) return null;
-        return <ProjectActions project={assigned} reload={reload} preview={inPreview} onLogTask={() => {
-            open('task');
-            setForm(previous => ({ ...previous, project_id: projectId, account_id: '' }));
-        }}/>;
+        const basis = assigned.pay_basis ?? 'WORKING_HOUR';
+        const canTimer = basis !== 'TASK' && timerProjects.some((tp: Row) => tp.id === projectId);
+        const isTracking = active?.project_id === projectId;
+        const otherTimerRunning = !!active && !isTracking;
+        const activeTimerProjectName = active ? String(project(active.project_id)?.name ?? '').split(' – ')[0] : '';
+        const isFavorite = favoriteIds.includes(projectId);
+        return (
+            <ProjectActions
+                project={assigned}
+                reload={reload}
+                preview={inPreview}
+                canTimer={canTimer}
+                isTracking={isTracking}
+                otherTimerRunning={otherTimerRunning}
+                activeTimerProjectName={activeTimerProjectName}
+                busy={busy}
+                isFavorite={isFavorite}
+                blockedHint={getBlockedActionMessage(assigned.work_action_reason)}
+                onToggleFavorite={() => setFavoriteIds(toggleFavoriteProject(projectId))}
+                onStartTimer={() => {
+                    open('timer');
+                    setForm(prev => ({ ...prev, project_id: projectId }));
+                }}
+                onStopTimer={() => {
+                    void act('timer', { action: 'stop' }, false);
+                }}
+                onOpenAccounts={() => go('Projects', projectId, 'accounts')}
+                onOpenGuidelines={() => go('Projects', projectId, 'guidelines')}
+                onLogTask={() => {
+                    open('task');
+                    setForm(previous => ({ ...previous, project_id: projectId, account_id: preferredAccountId(projectId) }));
+                }}
+            />
+        );
     }
     async function openEmployeePreviewModal() {
         setHeaderMenu(null);
@@ -721,7 +772,19 @@ export default function Workhub() {
             setBusy(false);
         }
     } }
-    function update(k: string, v: unknown) { setForm(f => ({ ...f, [k]: v, ...(k === 'project_id' && ['timer', 'time'].includes(modal?.type ?? '') ? { task_id: '' } : {}), ...(k === 'project_id' && modal?.type === 'task' ? { account_id: '', duration: '0:00:00', minutes: 0 } : {}) })); }
+    function update(k: string, v: unknown) {
+        if (k === 'account_id' && modal?.type === 'task' && !modal.row && form.project_id) {
+            setSelectedAccount(String(form.project_id), String(v || ''));
+        }
+        setForm(f => ({
+            ...f,
+            [k]: v,
+            ...(k === 'project_id' && ['timer', 'time'].includes(modal?.type ?? '') ? { task_id: '' } : {}),
+            ...(k === 'project_id' && modal?.type === 'task'
+                ? { account_id: preferredAccountId(String(v || '')), duration: '0:00:00', minutes: 0 }
+                : {}),
+        }));
+    }
     async function deleteLog(kind: 'tasks' | 'time', row: Row) {
         if (kind === 'tasks') { confirmTaskDeletion([row]); return; }
         const message = 'Delete this working-time log? This cannot be undone.';
@@ -919,18 +982,18 @@ export default function Workhub() {
    <p className="muted">You do not have permission to view this page with your current role.</p>
    <button type="button" className="button primary" onClick={() => go('Overview')}>Back to Overview</button>
   </section>
- ) : zonePages.includes(page)?<Zone renderProjectActions={renderProjectActions} key={[user.id,page,route.p,route.tab].join('/')} page={page} data={data} p={route.p} tab={route.tab} go={go} reload={reload} onUnread={setUnread} onFinance={setFinanceRange} finance={financeRange} now={now} onEditTask={(task:Row)=>open('task',task)} onExportProject={(projectId:string)=>{setFilters(f=>({...f,project:projectId}));open('export');}} open={(type,label)=>{
-    if (type === 'account' && route.p && isAdmin && !inPreview) {
-        const row = label && accounts.find((a: Row) => a.id === label && a.project_id === route.p && !a.deleted_at);
-        if (label && !row) { setToast('Account unavailable. Refresh this project.'); return; }
-        open('account', row || undefined);
-        setForm(v => ({ ...v, project_id: route.p, dedicated: true }));
-        return;
-    }
-    open(type);if((type==='task'||type==='bulk-task')&&route.p)setForm(v=>({...v,project_id:route.p,...(type==='task'?{video_id:label||''}:{})}))}}/>:(page === 'Overview' || page === 'Super Admin') ? (
+  ) : zonePages.includes(page)?<Zone renderProjectActions={renderProjectActions} mutate={mutate} onDelegate={delegateTask} key={[user.id,page,route.p,route.tab].join('/')} page={page} data={data} p={route.p} tab={route.tab} go={go} reload={reload} onUnread={setUnread} onFinance={setFinanceRange} finance={financeRange} now={now} onEditTask={(task:Row)=>open('task',task)} onExportProject={(projectId:string)=>{setFilters(f=>({...f,project:projectId}));open('export');}} open={(type,label)=>{
+     if (type === 'account' && route.p && isAdmin && !inPreview) {
+         const row = label && accounts.find((a: Row) => a.id === label && a.project_id === route.p && !a.deleted_at);
+         if (label && !row) { setToast('Account unavailable. Refresh this project.'); return; }
+         open('account', row || undefined);
+         setForm(v => ({ ...v, project_id: route.p, dedicated: true }));
+         return;
+     }
+     open(type);if((type==='task'||type==='bulk-task')&&route.p)setForm(v=>({...v,project_id:route.p,...(type==='task'?{account_id:preferredAccountId(route.p),video_id:label||''}:{})}))}}/>:(page === 'Overview' || page === 'Super Admin') ? (
   <>
-  <CompanyNotice key={user.id} go={go} onUnread={setUnread} onProjects={setZoneProjects}/>
-  <OverviewBento key={user.id} zoneProjects={zoneProjects} canManageWorkspace={canManageWorkspace} management={canManageWorkspace && page === 'Super Admin'}
+  <CompanyNotice key={user.id} go={go} onUnread={setUnread} onProjects={setZoneProjects} onPosts={setZonePosts}/>
+  <OverviewBento key={user.id} zoneProjects={zoneProjects} zonePosts={zonePosts} canManageWorkspace={canManageWorkspace} management={canManageWorkspace && page === 'Super Admin'}
    renderProjectActions={renderProjectActions}
    data={data} user={user} isAdmin={isAdmin} now={now} busy={busy}
    filters={filters} period={period} applyPeriod={applyPeriod} setFilters={setFilters}
@@ -984,7 +1047,7 @@ export default function Workhub() {
      {renderProjectActions(p.id)}
      {(isAdmin || !p.work_action) && <ProjectAccounts projectId={p.id} admin={isAdmin} reload={reload}/>}
    </>
- )}</div>)}</div> : <div className="empty"><FolderKanban size={26}/><h3>{archiveView ? 'No archived projects.' : isAdmin ? 'No active projects yet.' : 'No assigned projects yet.'}</h3><p>{archiveView ? 'Archived projects will appear here and can be restored anytime.' : isAdmin ? 'Create your first project to assign active employees and track work.' : 'Ask an administrator to assign you to an active project.'}</p>{isAdmin && !archiveView && <button type="button" className="button primary" onClick={() => open('project')}><Plus size={16}/>New project</button>}</div>}<div id="work-accounts-section" className="section-heading"><div><h2>Work accounts</h2>{isAdmin&&<label className="timer-preference"><input type="checkbox" checked={showDeletedAccounts} onChange={e=>setShowDeletedAccounts(e.target.checked)}/>Show deleted work accounts</label>}<p>Keep project work accounts and employee assignments organized.</p></div>{isAdmin && <button className="button" onClick={() => open('account')}><Plus size={15}/>Add account</button>}</div><section className="card"><div className="table-scroll"><table><thead><tr><th>Account</th><th>Project</th><th>Assigned employees</th><th>Status</th><th /></tr></thead><tbody>{accounts.filter((a: Row) => (!a.deleted_at || (isAdmin && showDeletedAccounts)) && !project(a.project_id)?.deleted_at && (isAdmin || data.account_assignments.some((x: Row) => x.account_id === a.id && x.user_id === user.id))).map((a: Row) => <tr key={a.id}><td><b>{a.name}</b></td><td>{project(a.project_id)?.name.split(' – ')[0]}</td><td>{data.account_assignments.filter((x: Row) => x.account_id === a.id).map((x: Row) => person(x.user_id)).join(', ') || 'Unassigned'}</td><td><Badge status={a.deleted_at ? 'DELETED' : a.active ? 'ACTIVE' : 'ARCHIVED'}/></td><td>{isAdmin && <div className="record-actions">{!a.deleted_at&&<button className="button row-action" onClick={() => open('account', a)}>Edit</button>}<RecordDeletion entity="accounts" id={a.id} label={a.name} deleted={!!a.deleted_at} onReload={reload} onNotice={setToast}/></div>}</td></tr>)}</tbody></table></div>{!accounts.length && <div className="empty"><p>Add a work account before your team starts logging tasks.</p></div>}</section></>;
+ )}</div>)}</div> : <div className="empty"><FolderKanban size={26}/><h3>{archiveView ? 'No archived projects.' : isAdmin ? 'No active projects yet.' : 'No assigned projects yet.'}</h3><p>{archiveView ? 'Archived projects will appear here and can be restored anytime.' : isAdmin ? 'Create your first project to assign active employees and track work.' : 'Ask an administrator to assign you to an active project.'}</p>{isAdmin && !archiveView && <button type="button" className="button primary" onClick={() => open('project')}><Plus size={16}/>New project</button>}</div>}{isAdmin ? <><div id="work-accounts-section" className="section-heading"><div><h2>Work accounts</h2><label className="timer-preference"><input type="checkbox" checked={showDeletedAccounts} onChange={e=>setShowDeletedAccounts(e.target.checked)}/>Show deleted work accounts</label><p>Keep project work accounts and employee assignments organized.</p></div><button className="button" onClick={() => open('account')}><Plus size={15}/>Add account</button></div><section className="card"><div className="table-scroll"><table><thead><tr><th>Account</th><th>Project</th><th>Assigned employees</th><th>Status</th><th /></tr></thead><tbody>{accounts.filter((a: Row) => (!a.deleted_at || showDeletedAccounts) && !project(a.project_id)?.deleted_at).map((a: Row) => <tr key={a.id}><td><b>{a.name}</b></td><td>{project(a.project_id)?.name.split(' – ')[0]}</td><td>{data.account_assignments.filter((x: Row) => x.account_id === a.id).map((x: Row) => person(x.user_id)).join(', ') || 'Unassigned'}</td><td><Badge status={a.deleted_at ? 'DELETED' : a.active ? 'ACTIVE' : 'ARCHIVED'}/></td><td><div className="record-actions">{!a.deleted_at&&<button className="button row-action" onClick={() => open('account', a)}>Edit</button>}<RecordDeletion entity="accounts" id={a.id} label={a.name} deleted={!!a.deleted_at} onReload={reload} onNotice={setToast}/></div></td></tr>)}</tbody></table></div>{!accounts.length && <div className="empty"><p>Add a work account before your team starts logging tasks.</p></div>}</section></> : <MyWorkAccounts projects={pmProjects} accounts={accounts.filter((a: Row) => !a.deleted_at && data.account_assignments.some((x: Row) => x.account_id === a.id && x.user_id === user.id))} reload={reload} preview={inPreview} onOpenProject={(pid) => go('Projects', pid)} onLogTask={(pid, aid) => { open('task'); setForm(previous => ({ ...previous, project_id: pid, account_id: preferredAccountId(pid, aid) })); }}/>}</>;
  })()}
  {page === 'Team' && isAdmin && <>{mode==='live'&&<UserPresence/>}<div className="team-summary"><Users size={22}/><b>{users.filter((u: Row) => u.active).length} active members</b><span>Great work starts with a great team.</span></div><section className="card"><div className="table-scroll"><table><thead><tr><th>Team member</th><th>Role</th><th>Assigned projects</th><th>Tasks logged</th><th>Working hours</th><th>Status</th><th /></tr></thead><tbody>{users.filter((u: Row) => !u.deleted_at || showDeleted).map((u: Row) => <tr key={u.id}><td><div className="person-cell"><Avatar name={u.name} photo={u.photo}/><span><b>{u.name}</b><small className="cell-sub">{u.email}</small></span></div></td><td>{u.role === 'ADMIN' ? 'Administrator' : 'Annotator'}</td><td>{data.assignments.filter((a: Row) => a.user_id === u.id).map((a: Row) => project(a.project_id)?.name.split(' – ')[0]).join(', ') || '—'}</td><td>{rawTasks.filter((t: Row) => t.user_id === u.id).length}</td><td>{hours(rawTimes.filter((t: Row) => t.user_id === u.id && t.end_ms).reduce((s: number, t: Row) => s + (t.end_ms - t.start_ms) / 1000, 0))}h</td><td><Badge status={u.deleted_at ? 'DELETED' : u.active ? 'ACTIVE' : 'INACTIVE'}/></td><td><div className="record-actions">{!u.deleted_at && <><button className="button row-action" onClick={() => {go('Task log');setFilters({from:'',to:'',project:'',account:'',status:'',employee:u.id});setTablePage(0);}}>View tasks</button><button className="button row-action" onClick={() => open('user', u)}>Manage</button></>}{u.role === 'EMPLOYEE' && mode === 'live' && <RecordDeletion entity="users" id={u.id} label={u.name} deleted={!!u.deleted_at} onReload={reload} onNotice={setToast}/>}</div></td></tr>)}</tbody></table></div></section><div className="notice quiet"><ShieldCheck size={19}/><span>Employees see only their own entries. Coordinators can review all entries and manage assignments.</span></div></>}
  {page === 'Available projects' && Boolean(data.capabilities?.projectMarketplace) && <AvailableProjectsView readOnlyPreview={inPreview} onGoProjects={() => go('Projects')} onNotice={setToast}/>}

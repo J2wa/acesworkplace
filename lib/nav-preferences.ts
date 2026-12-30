@@ -108,3 +108,136 @@ export function recordRecentProject(id: string): string[] {
   emitPrefsChange();
   return next;
 }
+
+const SELECTED_ACCOUNTS_KEY = 'aces-selected-accounts';
+const DASHBOARD_WIDGETS_KEY = 'aces-dashboard-widgets';
+const PROJECT_VIEW_KEY = 'aces-project-view';
+
+function readSelectedAccountMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SELECTED_ACCOUNTS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.length > 0) clean[k] = v;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function getSelectedAccount(projectId: string): string {
+  if (!projectId) return '';
+  return readSelectedAccountMap()[projectId] ?? '';
+}
+
+export function setSelectedAccount(projectId: string, accountId: string): void {
+  if (!projectId) return;
+  const map = readSelectedAccountMap();
+  if (accountId) map[projectId] = accountId;
+  else delete map[projectId];
+  try {
+    localStorage.setItem(SELECTED_ACCOUNTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export const DASHBOARD_WIDGET_IDS = [
+  'current-work',
+  'assigned-projects',
+  'work-queue',
+  'weekly-summary',
+  'recent-activity',
+] as const;
+
+export type DashboardWidgetId = (typeof DASHBOARD_WIDGET_IDS)[number];
+
+export type DashboardWidgetsPrefs = {
+  order: DashboardWidgetId[];
+  hidden: DashboardWidgetId[];
+};
+
+const DEFAULT_WIDGET_PREFS: DashboardWidgetsPrefs = {
+  order: [...DASHBOARD_WIDGET_IDS],
+  hidden: [],
+};
+
+function isDashboardWidgetId(value: unknown): value is DashboardWidgetId {
+  return typeof value === 'string' && (DASHBOARD_WIDGET_IDS as readonly string[]).includes(value);
+}
+
+export function getDashboardWidgets(): DashboardWidgetsPrefs {
+  try {
+    const raw = localStorage.getItem(DASHBOARD_WIDGETS_KEY);
+    if (!raw) return { order: [...DEFAULT_WIDGET_PREFS.order], hidden: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { order: [...DEFAULT_WIDGET_PREFS.order], hidden: [] };
+    }
+    const obj = parsed as { order?: unknown; hidden?: unknown };
+    const rawOrder = Array.isArray(obj.order) ? obj.order.filter(isDashboardWidgetId) : [];
+    const seen = new Set<DashboardWidgetId>();
+    const order: DashboardWidgetId[] = [];
+    for (const id of rawOrder) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        order.push(id);
+      }
+    }
+    for (const id of DASHBOARD_WIDGET_IDS) {
+      if (!seen.has(id)) order.push(id);
+    }
+    const hidden = Array.isArray(obj.hidden)
+      ? Array.from(new Set(obj.hidden.filter(isDashboardWidgetId)))
+      : [];
+    return { order, hidden };
+  } catch {
+    return { order: [...DEFAULT_WIDGET_PREFS.order], hidden: [] };
+  }
+}
+
+export function setDashboardWidgets(prefs: DashboardWidgetsPrefs): void {
+  try {
+    localStorage.setItem(DASHBOARD_WIDGETS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export function resetDashboardWidgets(): DashboardWidgetsPrefs {
+  const next: DashboardWidgetsPrefs = { order: [...DEFAULT_WIDGET_PREFS.order], hidden: [] };
+  try {
+    localStorage.removeItem(DASHBOARD_WIDGETS_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+  return next;
+}
+
+export type ProjectViewMode = 'grid' | 'list';
+
+export function getProjectViewMode(): ProjectViewMode {
+  try {
+    const saved = localStorage.getItem(PROJECT_VIEW_KEY);
+    return saved === 'list' ? 'list' : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
+
+export function setProjectViewMode(mode: ProjectViewMode): void {
+  try {
+    localStorage.setItem(PROJECT_VIEW_KEY, mode);
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+

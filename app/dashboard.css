@@ -1295,3 +1295,790 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
   }
 }
 
+/* =========================================================
+   Phase 2: Unified Actions, Credentials, My Work Accounts
+   & Contributor Dashboard
+   ========================================================= */
+
+.project-actions-wrap {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.project-shortcuts > .project-more-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.project-more-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: var(--surface);
+}
+
+.project-actions-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 210px;
+  max-width: min(260px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg, 0 16px 36px rgb(15 23 42 / 18%));
+}
+
+.project-actions-menu :is(button, a) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.project-actions-menu :is(button, a):hover,
+.project-actions-menu :is(button, a):focus-visible {
+  background: var(--hover);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.project-action-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--amber-text);
+  background: var(--amber-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.project-timer-btn {
+  flex: 1 1 112px;
+  min-height: 44px;
+}
+
+.credential-copy-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.credential-copy-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.credential-copy-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.credential-note {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--info-soft, var(--accent-soft));
+  color: var(--info-text, var(--accent));
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* My Work Accounts (contributor) */
+.my-work-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.mwa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mwa-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mwa-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mwa-tab.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mwa-tab-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.mwa-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--input, var(--surface));
+  color: var(--muted);
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+
+.mwa-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.mwa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 16px;
+}
+
+.mwa-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card, var(--surface));
+  min-width: 0;
+}
+
+.mwa-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.mwa-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mwa-card-head h3 {
+  margin: 2px 0 0;
+  font-size: 16px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.mwa-project-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.mwa-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.mwa-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mwa-pill.individual {
+  background: var(--info-soft, var(--accent-soft));
+  color: var(--info-text, var(--accent));
+}
+
+.mwa-pill.shared {
+  background: var(--amber-soft);
+  color: var(--amber-text);
+}
+
+.mwa-pill.tone-ok {
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+
+.mwa-pill.tone-warn {
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+.mwa-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.mwa-warning {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.mwa-warning svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.mwa-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mwa-card-actions .button {
+  min-height: 44px;
+  flex: 1 1 120px;
+  justify-content: center;
+}
+
+.mwa-card-actions .button.active-chip {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mwa-unassigned {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mwa-unassigned h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+
+/* Contributor Summary Bar & Customize Layout */
+.employee-summary-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.customize-layout-wrap {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.customize-layout-btn {
+  min-height: 36px;
+}
+
+.customize-layout-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: min(300px, calc(100vw - 24px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg, 0 16px 36px rgb(15 23 42 / 18%));
+}
+
+.customize-layout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.customize-layout-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.customize-layout-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 8px;
+}
+
+.customize-layout-list li:hover {
+  background: var(--hover);
+}
+
+.customize-layout-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.customize-layout-toggle input {
+  width: auto;
+  accent-color: var(--primary-bg);
+}
+
+.customize-layout-moves {
+  display: inline-flex;
+  gap: 2px;
+}
+
+/* Current Work & Upcoming Deadlines */
+.current-work-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.current-work-card,
+.upcoming-deadlines-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.current-work-title {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.current-work-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.current-work-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.current-work-actions .button {
+  min-height: 44px;
+}
+
+.current-work-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.upcoming-deadlines-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upcoming-deadlines-list a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.upcoming-deadlines-list a:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.upcoming-deadlines-list__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.upcoming-deadlines-list__main strong {
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.upcoming-deadlines-list__main span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.upcoming-deadlines-list__due {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  text-align: right;
+  font-size: 12px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.upcoming-deadlines-list__due b {
+  color: var(--text);
+}
+
+.upcoming-deadlines-list__due.is-soon b {
+  color: var(--amber-text);
+}
+
+.upcoming-deadlines-list__due.is-overdue b {
+  color: var(--red-text);
+}
+
+/* Assigned Projects Toolbar, List Mode & Favorites */
+.overview-projects-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.overview-proj-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.overview-proj-search input {
+  width: 150px;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.overview-projects-toolbar select {
+  min-height: 38px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.overview-projects-grid.is-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.overview-project-card {
+  position: relative;
+}
+
+.overview-project-card__fav {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+}
+
+.overview-project-card__top {
+  padding-right: 36px;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.overview-project-card__icon {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.overview-project-card__heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.project-progress-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+
+.project-progress-labels b {
+  color: var(--text);
+}
+
+.dashboard-deadline.is-soon {
+  color: var(--amber-text);
+}
+
+.dashboard-deadline.is-overdue {
+  color: var(--red-text);
+}
+
+/* Period Earnings Breakdown & Queue Badges */
+.bento-earnings__breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+}
+
+.earnings-project-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.earnings-project-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.earnings-project-list__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.earnings-project-list__vals {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.earnings-project-list__vals small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.queue-head-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.queue-pool-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--info-soft, var(--accent-soft));
+  color: var(--info-text, var(--accent));
+  white-space: nowrap;
+}
+
+.employee-widget-full,
+.employee-widget-weekly {
+  margin-bottom: 18px;
+}
+
+/* Announcements Tab in Recent Activity */
+.overview-announcements-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.overview-announcements-list a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.overview-announcements-list a:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+  text-decoration: none;
+}
+
+.overview-announcements-list__main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.overview-announcements-list__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.overview-announcements-list__meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 960px) {
+  .current-work-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .overview-projects-toolbar {
+    width: 100%;
+  }
+  .overview-proj-search {
+    flex: 1 1 100%;
+  }
+  .overview-proj-search input {
+    width: 100%;
+  }
+  .customize-layout-btn {
+    min-height: 44px;
+  }
+  .overview-projects-toolbar select {
+    flex: 1 1 140px;
+    min-height: 44px;
+  }
+  .mwa-tab,
+  .mwa-search {
+    min-height: 44px;
+  }
+  .project-actions-menu {
+    right: 0;
+    left: auto;
+  }
+}
+
+
