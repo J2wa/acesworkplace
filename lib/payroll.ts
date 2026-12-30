@@ -1,3 +1,4 @@
+import { employeeRateField, withEmployeeRate } from './employee-rates';
 import type { Invoice } from './invoice-pdf';
 import type { Client, InStatement } from '@libsql/client';
 import { getClient } from './database';
@@ -104,13 +105,13 @@ export async function payrollData(user: Row, reader: Reader = getClient()) {
     args = user.role === 'ADMIN' ? [] : [user.id];
   const tasks = await rows(
     reader,
-    'SELECT t.*,p.invoice_id AS paid_invoice_id FROM task_entries t LEFT JOIN payment_tasks p ON p.task_id=t.id' +
+    'SELECT t.*,'+employeeRateField('task')+',p.invoice_id AS paid_invoice_id FROM task_entries t LEFT JOIN payment_tasks p ON p.task_id=t.id' +
       suffix,
     args,
   );
   const times = await rows(
     reader,
-    'SELECT t.*,p.invoice_id AS paid_invoice_id FROM time_entries t LEFT JOIN payment_times p ON p.time_entry_id=t.id' +
+    'SELECT t.*,'+employeeRateField('time')+',p.invoice_id AS paid_invoice_id FROM time_entries t LEFT JOIN payment_times p ON p.time_entry_id=t.id' +
       suffix,
     args,
   );
@@ -128,8 +129,8 @@ export async function payrollData(user: Row, reader: Reader = getClient()) {
         reviews.find((review) => review.task_id === task.id),
         sheets,
       ),
-    ),
-    times,
+    ).map(withEmployeeRate),
+    times:times.map(withEmployeeRate),
     sheets,
     users: await rows(
       reader,

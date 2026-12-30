@@ -67,7 +67,13 @@ Integration checks use a fresh temporary libSQL database and exercise the actual
 
 Google Sheets sync requires a service account with access to the tracker, a spreadsheet ID in Settings, and tab names for each work account. Columns A:E are DATE, VIDEO ID, DURATION, STATUS, ANNOTATOR; F:J must be PROJECT, ACCOUNT, TIME SPENT, NOTES, WORKHUB ID. Back up your existing tracker before connecting it. Saves queue sync work; Settings can retry failed jobs.
 
-Time entries snapshot project hourly rates. Payroll summaries total recorded time at those rates; they do not calculate taxes, statutory deductions or send payments.
+## Correcting unpaid work
+
+In Project management, edit a project and choose a scope for each rate under Rate changes. Client and employee rates default to future entries only. For existing work, a Super Admin can select all unpaid entries or choose an inclusive start date in Manila. Each time entry uses its start date, including overnight shifts. New hours linked to an existing task inherit its rates.
+
+Preview the effect on approved pay, pending pay, revenue and gross profit before saving. The change covers the project across dashboard filters and only applies to matching pay units. Finalized invoice items and their linked tasks and time entries stay locked. If the work or pricing changes before saving, refresh the preview. View pricing history shows the latest 20 changes.
+
+Migration 0034 stores employee corrections separately from logged rates. Workzone verifies hour approvals against the original logs before applying the adjusted rates to payroll and reports. The API installs the same schema on existing deployments. No existing work is repriced at installation. Payroll summaries exclude statutory deductions and taxes. Saving rates does not send payments.
 
 ## Phase 1 reliability release
 

@@ -92,6 +92,76 @@ try {
   assert.equal(history[1].scope.from,'2025-02-02');
   assert.equal(history[2].scope.mode,'future');
   assert.equal((await sql("SELECT rate_cents FROM project_client_rates WHERE project_id='q'"))[0].rate_cents,90000);
+  // Employee corrections are independent of client pricing. Existing rate and
+  // approval snapshots remain identical, even for approved and locked weeks.
+  const {EMPLOYEE_RATE_SCHEMA}=await import('../lib/employee-rates.ts');
+  assert.deepEqual(EMPLOYEE_RATE_SCHEMA,readFileSync('drizzle/0034_employee_rates.sql','utf8').split('--> statement-breakpoint').map(s=>s.trim()));
+  const adjust=async()=>Object.fromEntries((await sql('SELECT * FROM work_employee_rates')).map(r=>[r.work_id,r.rate_cents]));
+  const employee={...preview,rate:0,scope:{mode:'future'},employeeScope:dated.scope,employeeRate:22000};
+  const currentRates=await rates();
+  const filters={project:'p',from:'2025-02-02',to:'2025-02-02'};
+  const review=()=>call({filters},200,'owner','payroll/preview');
+  const oldPayroll=await review();
+  const pay=(signature,status)=>call({filters,signature,request_id:randomUUID()},status,'owner','payroll/pay');
+  const confirm=(input,result)=>({scope:input.scope,employeeScope:input.employeeScope,revision:result.revision});
+  await call({...project,client_rate_cents:0,rate_cents:22000},200,'owner','projects');
+  assert.deepEqual(await adjust(),{});
+  await call(employee,403,'admin');
+  await call(employee,403,'worker');
+  await call({...employee,employeeScope:{mode:'from',from:'2999-01-01'}},400);
+  await call({...employee,employeeRate:-1},400);
+  const trial=await call(employee);
+  assert.equal(trial.summary.locked,6);
+  assert.equal(trial.summary.before.pay_cents,45000);
+  assert.equal(trial.summary.after.pay_cents,66000);
+  assert.equal(trial.summary.after.profit_cents,-66000);
+  assert.equal(trial.summary.clientCount,0);
+  await call({...employee,action:'apply',revision:trial.revision},200);
+  assert.deepEqual(await adjust(),{current:22000,tcurrent:22000});
+  await call({...employee,action:'apply',revision:trial.revision},409);
+  assert.deepEqual(await rates(),currentRates);
+  assert.deepEqual(await snapshot(),frozen);
+  const {snapshot:workspace,taskPage}=await import('../lib/workspace.ts');
+  const actor={id:'owner',role:'ADMIN',email:'owner@example.test'};
+  for (const data of [await workspace(actor),await taskPage(actor,new URLSearchParams())]) {
+    const t=data.tasks.find(t=>t.id==='current');
+    assert.equal(t.hours_status,'APPROVED');
+    assert.equal(t.rate_cents,22000);
+    assert.equal(data.times.find(t=>t.id==='tcurrent').rate_cents,22000);
+    assert.equal(data.times.find(t=>t.id==='tinvoiceOnly').rate_cents,15000);
+  }
+  const currentWork=await workspace(actor);
+  assert.equal(currentWork.profit_rows.find(l=>l.task_id==='current').profit_cents,-66000);
+  await pay(oldPayroll.signature,409);
+  const fresh=await review();
+  assert.equal(fresh.items.find(i=>i.task_id==='current').lines[0].cents,66000);
+  const together={...preview,rate:60000,employeeScope:dated.scope,employeeRate:25000};
+  const combined=await call(together);
+  assert.equal(combined.summary.employeeCount,2);
+  assert.equal(combined.summary.clientCount,4);
+  assert.equal(combined.summary.after.pay_cents,105000);
+  assert.equal(combined.summary.after.profit_cents,195000);
+  const combinedProject={...project,client_rate_cents:60000,rate_cents:25000,pricing:confirm(together,combined)};
+  await call(combinedProject,403,'admin','projects');
+  await call({...combinedProject,rate_cents:25001},409,'owner','projects');
+  await call(combinedProject,200,'owner','projects');
+  assert.deepEqual(await adjust(),{current:25000,tcurrent:25000});
+  assert.deepEqual(await snapshot(),frozen);
+  assert.equal((await call({action:'history',id:'p'})).history[0].employeeCount,2);
+  // Invoice creation between preview and confirmation must invalidate the plan.
+  const race={...employee,rate:60000,employeeRate:30000,employeeScope:preview.scope};
+  const pendingChange=await call(race);
+  const raceFilters={project:'p',from:'2025-02-01',to:'2025-02-01'};
+  const priorInvoice=await call({filters:raceFilters},200,'owner','payroll/preview');
+  await call({filters:raceFilters,signature:priorInvoice.signature,request_id:randomUUID()},200,'owner','payroll/pay');
+  const afterInvoice=await snapshot();
+  await call({...project,client_rate_cents:60000,rate_cents:30000,pricing:confirm(race,pendingChange)},409,'owner','projects');
+  const afterRace=await call(race);
+  assert.equal(afterRace.summary.locked,8);
+  await call({...project,client_rate_cents:60000,rate_cents:30000,pricing:confirm(race,afterRace)},200,'owner','projects');
+  assert.deepEqual(await snapshot(),afterInvoice);
+  assert.deepEqual(await adjust(),{current:30000,tcurrent:30000});
+  assert.equal((await call(race)).summary.employeeCount,0);
   // A legacy task with no captured price and a pending video must never mix units.
   await sql("INSERT INTO accounts(id,project_id,name) VALUES('qa','q','Second')");
   for (const basis of ['TASK','VIDEO_HOUR']) {
@@ -106,16 +176,46 @@ try {
   assert.equal(legacy.summary.after.profit_cents,75000);
   await call({...task,action:'apply',revision:legacy.revision});
   assert.equal((await rates()).TASK,90000);
+  // Finalize an adjusted task and check the stored rate and amount in its invoice.
+  const perTask={...task,scope:{mode:'future'},employeeRate:21000,employeeScope:preview.scope};
+  const taskPlan=await call(perTask);
+  await call({...project,id:'q',pay_basis:'TASK',client_rate_cents:90000,rate_cents:21000,
+    pricing:confirm(perTask,taskPlan)},200,'owner','projects');
+  const qFilters={project:'q',pay_basis:'TASK'};
+  const qPreview=await call({filters:qFilters},200,'owner','payroll/preview');
+  assert.equal(qPreview.total_cents,21000);
+  await call({filters:qFilters,signature:qPreview.signature,request_id:randomUUID()},200,'owner','payroll/pay');
+  const invoiceLine=(await sql("SELECT * FROM payment_invoice_items WHERE task_id='TASK'"))[0];
+  assert.equal(invoiceLine.rate_cents,21000);
+  assert.equal(invoiceLine.amount_cents,21000);
+  const protectedPlan=await call({...perTask,employeeRate:26000});
+  assert.equal(protectedPlan.summary.employeeCount,0);
+  assert.equal(protectedPlan.summary.locked,1);
   await sql("UPDATE projects SET pay_basis='VIDEO_HOUR' WHERE id='q'");
-  const video=await call({...task,basis:'VIDEO_HOUR',rate:45000});
+  const videoInput={...task,basis:'VIDEO_HOUR',rate:45000,employeeScope:preview.scope,employeeRate:24000};
+  const video=await call(videoInput);
+  assert.equal(video.summary.before.pending_cents,7500);
+  assert.equal(video.summary.after.pending_cents,12000);
   assert.equal(video.summary.pending,1);
   assert.equal(video.summary.taskCount,1);
   assert.equal(video.summary.after.profit_cents,0);
   // A failure after repricing rolls back both the captured rate and its audit.
   await sql("CREATE TRIGGER fail_update BEFORE UPDATE ON projects BEGIN SELECT RAISE(ABORT,'simulated_failure'); END");
   await call({...project,id:'q',pay_basis:'VIDEO_HOUR',client_rate_cents:45000,
-    pricing:{scope:preview.scope,revision:video.revision}},500,'owner','projects');
+    rate_cents:24000,pricing:confirm(videoInput,video)},500,'owner','projects');
   assert.equal((await rates()).VIDEO_HOUR,90000);
-  assert.equal((await call({action:'history',id:'q'})).history.length,1);
+  assert.equal((await adjust()).VIDEO_HOUR,undefined);
+  assert.equal((await call({action:'history',id:'q'})).history.length,2);
+  assert.deepEqual((await sql("SELECT * FROM payment_invoice_items WHERE task_id='TASK'"))[0],invoiceLine);
+  // New hours inherit corrected task pay. Relinking and deletion discard the override.
+  await sql(`INSERT INTO time_entries(id,project_id,user_id,task_id,start_ms,end_ms,rate_cents,source,created_at)
+    VALUES('extra','p','worker','current',1000,2000,15000,'manual',1)`);
+  assert.equal((await adjust()).extra,30000);
+  await sql("UPDATE time_entries SET task_id=NULL WHERE id='extra'");
+  assert.equal((await adjust()).extra,undefined);
+  await sql("UPDATE time_entries SET task_id='current' WHERE id='extra'");
+  assert.equal((await adjust()).extra,30000);
+  await sql("DELETE FROM time_entries WHERE id='extra'");
+  assert.equal((await adjust()).extra,undefined);
   console.log('Project pricing integration passed');
 } finally { db.close();rmSync(dir,{recursive:true,force:true}); }

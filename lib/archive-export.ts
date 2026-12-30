@@ -37,6 +37,9 @@ export async function archiveSnapshot(tx:Transaction, ids:string[]) {
             timesheets:await rows(`SELECT DISTINCT s.* FROM timesheets s WHERE EXISTS(SELECT 1 FROM task_entries t WHERE t.project_id=?1 AND t.user_id=s.user_id AND t.date>=s.week_start AND t.date<date(s.week_start,'+7 days')) OR EXISTS(SELECT 1 FROM time_entries t WHERE t.project_id=?1 AND t.user_id=s.user_id AND t.start_ms<s.end_ms AND t.end_ms>s.start_ms) ORDER BY s.id`),
             invoice_items:await rows('SELECT * FROM payment_invoice_items WHERE project_id=? ORDER BY id'),
             invoices:await rows('SELECT * FROM payment_invoices WHERE id IN (SELECT invoice_id FROM payment_invoice_items WHERE project_id=?) ORDER BY id'),
+            employee_rates:await rows(`SELECT * FROM work_employee_rates WHERE
+                (kind='task' AND work_id IN (SELECT id FROM task_entries WHERE project_id=?1)) OR
+                (kind='time' AND work_id IN (SELECT id FROM time_entries WHERE project_id=?1)) ORDER BY kind,work_id`),
             hour_reviews:await rows('SELECT * FROM task_hour_reviews WHERE task_id IN (SELECT id FROM task_entries WHERE project_id=?) ORDER BY task_id'),
         });
     }

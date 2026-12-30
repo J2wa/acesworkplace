@@ -1,3 +1,4 @@
+import { employeeRateField, withEmployeeRate } from './employee-rates';
 import {platformUrl} from './platform-url';
 import {stmt,fail} from './auth';
 import {getClient} from './database';
@@ -70,8 +71,8 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       { key: 'accounts', s: stmt('SELECT accounts.*,'+(hasDedicatedAccounts ? 'EXISTS(SELECT 1 FROM dedicated_accounts da WHERE da.id=accounts.id) AS dedicated,' : '')+'(SELECT deleted_at FROM deleted_work_accounts WHERE account_id=accounts.id) AS deleted_at FROM accounts' + (isAdmin ? '' : ' WHERE id IN (SELECT a.account_id FROM account_assignments a JOIN project_assignments m ON m.user_id=a.user_id AND m.project_id=accounts.project_id WHERE a.user_id=?)'), ...args) },
       { key: 'assignments', s: stmt('SELECT * FROM project_assignments' + (isAdmin ? '' : ' WHERE user_id=?'), ...args) },
       { key: 'account_assignments', s: stmt('SELECT * FROM account_assignments' + (isAdmin ? '' : ' WHERE user_id=? AND EXISTS(SELECT 1 FROM accounts a JOIN project_assignments m ON m.project_id=a.project_id WHERE a.id=account_assignments.account_id AND m.user_id=account_assignments.user_id)'), ...args) },
-      { key: 'tasks', s: stmt('SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t' + taskWhere + ' ORDER BY date DESC,created_at DESC,t.id DESC', ...args,...taskArgs) },
-      { key: 'times', s: stmt('SELECT t.*,(SELECT invoice_id FROM payment_times WHERE time_entry_id=t.id) AS paid_invoice_id FROM time_entries t' + timesWhere + ' ORDER BY start_ms DESC', ...args,...timeArgs,...args,...taskArgs) },
+      { key: 'tasks', s: stmt('SELECT t.*,'+employeeRateField('task')+',EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t' + taskWhere + ' ORDER BY date DESC,created_at DESC,t.id DESC', ...args,...taskArgs) },
+      { key: 'times', s: stmt('SELECT t.*,'+employeeRateField('time')+',(SELECT invoice_id FROM payment_times WHERE time_entry_id=t.id) AS paid_invoice_id FROM time_entries t' + timesWhere + ' ORDER BY start_ms DESC', ...args,...timeArgs,...args,...taskArgs) },
       { key: 'sheets', s: stmt('SELECT t.* FROM timesheets t' + where + ' ORDER BY week_start DESC', ...args) },
       { key: 'claimSettings', s: stmt('SELECT * FROM project_task_claiming') },
       { key: 'taskTargets', s: stmt('SELECT project_id,target FROM project_task_targets') },
@@ -181,8 +182,8 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     accounts: rows.accounts,
     assignments: rows.assignments,
     account_assignments: rows.account_assignments,
-    tasks,
-    times: rows.times,
+    tasks: tasks.map(withEmployeeRate),
+    times: rows.times.map(withEmployeeRate),
     sheets: rows.sheets,
     invoices: lightTasks ? [] : rows.invoices,
     invoice_items: lightTasks ? [] : rows.invoice_items,
@@ -236,7 +237,7 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
   return result;
 }
 
-const TASK_SELECT = 'SELECT t.*,EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t';
+const TASK_SELECT = 'SELECT t.*,'+employeeRateField('task')+',EXISTS(SELECT 1 FROM payment_invoice_items i WHERE i.task_id=t.id OR i.time_entry_id IN (SELECT id FROM time_entries WHERE task_id=t.id)) AS invoice_locked,EXISTS(SELECT 1 FROM task_hour_reviews r WHERE r.task_id=t.id AND r.status=\'APPROVED\') AS review_approved,(SELECT invoice_id FROM payment_tasks WHERE task_id=t.id) AS paid_invoice_id,(SELECT COALESCE(SUM((end_ms-start_ms)/1000),0) FROM time_entries WHERE task_id=t.id AND end_ms IS NOT NULL) AS spent_seconds FROM task_entries t';
 
 export async function employeeTaskArchive(u: {id:string;role:string}, page: number) {
  if (u.role !== 'EMPLOYEE') fail('Employee access required.',403);
@@ -273,13 +274,13 @@ export async function taskPage(u: {id:string;role:string}, params: URLSearchPara
   if(!tasks.length) return {tasks:[],times:[],summaries,total,page:query.page,limit:query.limit};
   const marks = tasks.map(()=>'?').join(','), ids = tasks.map(t=>t.id);
   const [times,reviews,sheets,claims] = (await tx.batch([
-    stmt('SELECT t.*,(SELECT invoice_id FROM payment_times WHERE time_entry_id=t.id) AS paid_invoice_id FROM time_entries t WHERE task_id IN ('+marks+')',...ids),
+    stmt('SELECT t.*,'+employeeRateField('time')+',(SELECT invoice_id FROM payment_times WHERE time_entry_id=t.id) AS paid_invoice_id FROM time_entries t WHERE task_id IN ('+marks+')',...ids),
     stmt('SELECT * FROM task_hour_reviews WHERE task_id IN ('+marks+')',...ids),
     stmt('SELECT * FROM timesheets WHERE user_id IN (SELECT user_id FROM task_entries WHERE id IN ('+marks+'))',...ids),
     stmt('SELECT * FROM task_pool WHERE task_entry_id IN ('+marks+')',...ids)
   ])).map(result => result.rows as SnapshotRows);
   const claimMap = new Map(claims.map(c=>[c.task_entry_id,c]));
   const enriched = enrichTaskHours(tasks,times,reviews,sheets).map(t=>{const c=claimMap.get(t.id);return {...t,claim_id:c?.id??null,claim_status:c?.status??null,claim_deadline_at:c?.deadline_at??null,claim_overdue:c?.overdue??0};});
-  return {tasks:enriched,times,summaries,total,page:query.page,limit:query.limit};
+  return {tasks:enriched.map(withEmployeeRate),times:times.map(withEmployeeRate),summaries,total,page:query.page,limit:query.limit};
  });
 }
