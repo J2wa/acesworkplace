@@ -1,3 +1,4 @@
+import { ensureEmployeeRates } from './employee-rates';
 import { pricingAction, savePricing } from './project-pricing';
 import { manageInvites, guestInvite, acceptInvite } from './project-invites';
 import {fieldNames} from './wz-common';
@@ -122,6 +123,7 @@ function ensureAllSchemas() {
             ensureEmployeeApproval(),
             ensureDeletionSchema(),
             ensureProfitSchema(client),
+            ensureEmployeeRates(client),
             ensureProjectLinks(),
             ensureWorkAccountDeletion(),
             ensureClaimsSchema(client),
@@ -948,12 +950,12 @@ export async function handle(req: Request) {
                     ? stmt('DELETE FROM project_task_targets WHERE project_id=?',eid)
                     : stmt('INSERT INTO project_task_targets(project_id,target) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET target=excluded.target',eid,b.task_target));
             }
-            if (input.pricing !== undefined && (!old || b.client_rate_cents == null))
-                fail('Choose an existing project and a client rate to reprice work.');
-            if (old && b.client_rate_cents !== undefined) {
+            if (input.pricing !== undefined && !old)
+                fail('Choose an existing project to reprice work.');
+            if (old) {
                 const rate = b.client_rate_cents;
                 const result = await accountTransaction(true, async tx => {
-                    const pricing = await savePricing(tx,u,eid,b.pay_basis,rate,input.pricing);
+                    const pricing = await savePricing(tx,u,eid,b.pay_basis,rate,b.rate_cents,input.pricing);
                     await tx.batch(ss);
                     return pricing;
                 });
