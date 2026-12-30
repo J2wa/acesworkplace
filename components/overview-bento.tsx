@@ -15,6 +15,7 @@ import {
   NAV_PREFS_EVENT,
   getDashboardWidgets,
   getFavoriteProjects,
+  getHideFinancialAmounts,
   getProjectViewMode,
   getRecentProjects,
   getSelectedAccount,
@@ -33,6 +34,7 @@ import {
   normalizeProjectStatus,
   projectStatusTone,
 } from '@/lib/project-display';
+import { formatCurrencyMasked } from '@/lib/status-labels';
 import { ClaimBadge } from './task-claims';
 import SuperAdminConsole from './super-admin-console';
 
@@ -203,6 +205,21 @@ export default function OverviewBento(props: OverviewBentoProps) {
   const [claimingId, setClaimingId] = useState<string | null>(null);
   const [employeeProjectFilter, setEmployeeProjectFilter] = useState<'all' | 'favorites' | 'tracking' | 'task' | 'hourly'>('all');
   const [adminProjectFilter, setAdminProjectFilter] = useState<'all' | 'needs_review' | 'direct' | 'leads'>('all');
+  const [hideAmounts, setHideAmounts] = useState(false);
+
+  useEffect(() => {
+    const syncPrivacy = () => setHideAmounts(getHideFinancialAmounts());
+    const raf = requestAnimationFrame(syncPrivacy);
+    window.addEventListener(NAV_PREFS_EVENT, syncPrivacy);
+    window.addEventListener('storage', syncPrivacy);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener(NAV_PREFS_EVENT, syncPrivacy);
+      window.removeEventListener('storage', syncPrivacy);
+    };
+  }, []);
+
+  const fmtMoney = (n: number) => (hideAmounts ? formatCurrencyMasked(0, true) : money(n));
 
   useEffect(() => {
     const sync = () => {
@@ -842,7 +859,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
 
       {isAdmin ? (
         <div className="bento-earnings__center">
-          <div className="bento-earnings__amount tabular">{money(selectedPay.total_cents / 100)}</div>
+          <div className="bento-earnings__amount tabular">{fmtMoney(selectedPay.total_cents / 100)}</div>
           <div className="bento-earnings__period">{periodCaption}</div>
           <p className="bento-earnings__caption">
             {`${selectedPay.task_count} approved tasks · ${selectedPay.people.length} ${selectedPay.people.length === 1 ? 'employee' : 'employees'} ready`}
@@ -857,9 +874,9 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 <li key={row.projectId}>
                   <span className="earnings-project-list__name">{row.name.split(' – ')[0]}</span>
                   <span className="earnings-project-list__vals tabular">
-                    <strong>{money(row.approvedCents / 100)}</strong>
+                    <strong>{fmtMoney(row.approvedCents / 100)}</strong>
                     {row.estimatedCents > row.approvedCents && (
-                      <small>{money(row.estimatedCents / 100)} est.</small>
+                      <small>{fmtMoney(row.estimatedCents / 100)} est.</small>
                     )}
                   </span>
                 </li>
@@ -870,9 +887,9 @@ export default function OverviewBento(props: OverviewBentoProps) {
           )}
           <p className="bento-earnings__caption">
             {employeeUnpaidApprovedCents > 0
-              ? `${money(employeeUnpaidApprovedCents / 100)} unpaid approved · ${money(employeeEstimatedCents / 100)} est.`
+              ? `${fmtMoney(employeeUnpaidApprovedCents / 100)} unpaid approved · ${fmtMoney(employeeEstimatedCents / 100)} est.`
               : employeeEstimatedCents > employeeApprovedCents
-                ? `${money(employeeEstimatedCents / 100)} estimated (incl. pending)`
+                ? `${fmtMoney(employeeEstimatedCents / 100)} estimated (incl. pending)`
                 : 'Matches the Approved earnings KPI above.'}
           </p>
         </div>
@@ -1610,7 +1627,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
             </button>
             <button type="button" onClick={() => go('Payroll')}>
               <span><Wallet size={16} aria-hidden="true" />Approved earnings</span>
-              <strong className="tabular">{money(employeeApprovedCents / 100)}</strong>
+              <strong className="tabular">{fmtMoney(employeeApprovedCents / 100)}</strong>
             </button>
           </section>
 
@@ -2034,8 +2051,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
                       const isScoped = filters.project === p.id;
                       const isFav = favoriteIds.includes(String(p.id));
                       const rateLabel = isTaskBasis
-                        ? `${money(p.rate_cents / 100)} / task`
-                        : `${money(p.rate_cents / 100)} / hr`;
+                        ? `${fmtMoney(p.rate_cents / 100)} / task`
+                        : `${fmtMoney(p.rate_cents / 100)} / hr`;
                       const statusLabel = normalizeProjectStatus(p.status, detail?.phase ?? p.phase);
                       const statusTone = projectStatusTone(statusLabel);
                       const dueInfo = formatDeadlinePht(detail?.due ?? p.due, now);
@@ -2242,7 +2259,7 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 <span>Payable Payroll</span>
                 <Wallet size={16} aria-hidden="true" />
               </div>
-              <strong className="tabular">{money(selectedPay.total_cents / 100)}</strong>
+              <strong className="tabular">{fmtMoney(selectedPay.total_cents / 100)}</strong>
               <div className="admin-kpi-card__foot">
                 <small className="tabular">{selectedPay.people.length} ready</small>
                 {missingPayoutCount > 0 && (
@@ -2378,8 +2395,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
                         const isLeadsLinked = !!p.is_leads_linked;
                         const isScoped = filters.project === p.id;
                         const rateLabel = basis === 'TASK'
-                          ? `${money(p.rate_cents / 100)} / task`
-                          : `${money(p.rate_cents / 100)} / hr`;
+                          ? `${fmtMoney(p.rate_cents / 100)} / task`
+                          : `${fmtMoney(p.rate_cents / 100)} / hr`;
 
                         return (
                           <article

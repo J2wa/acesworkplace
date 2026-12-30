@@ -520,6 +520,31 @@ async function mutate(c: Context, action: string, input: unknown) {
         p,
       );
     await record(action, b.task, { p, decision: b.decision, score: b.score });
+  } else if (action === 'qa_thresholds') {
+    guard(p && lead);
+    const b = z
+      .object({
+        version: number,
+        threshold: percent,
+        sample: percent,
+        quality: copy.optional(),
+      })
+      .parse(input);
+    const current = await first('SELECT data,version FROM wz_spaces WHERE scope=?', p);
+    guard((current?.version ?? 0) === b.version, 'Page changed. Refresh before editing.', 409);
+    const existing = JSON.parse(String(current?.data || '{}')) as Record<string, unknown>;
+    const merged = {
+      ...existing,
+      threshold: b.threshold,
+      sample: b.sample,
+      ...(b.quality !== undefined ? { quality: b.quality } : {}),
+    };
+    await run('INSERT OR REPLACE INTO wz_spaces VALUES(?,?,?)', p, JSON.stringify(merged), b.version + 1);
+    await record('qa_thresholds', p, {
+      version: b.version + 1,
+      threshold: b.threshold,
+      sample: b.sample,
+    });
   } else if (action === 'guideline_remove') {
     guard(p && manage);
     const existing = await first('SELECT filename FROM wz_project_guidelines WHERE project_id=?', p);

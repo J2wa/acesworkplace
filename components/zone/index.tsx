@@ -2100,6 +2100,9 @@ export default function Zone({
                       quality={view === 'quality'}
                       hideSubmissions={view === 'tasks'}
                       user={data.user.id}
+                      current={current}
+                      now={now}
+                      onEditReturnedTask={onEditTask}
                     />
                     {view === 'tasks' && (
                       <ProjectTaskManager

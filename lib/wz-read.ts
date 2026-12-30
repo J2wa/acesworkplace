@@ -175,7 +175,7 @@ export async function readZone(c: Context, url: URL) {
         {
           key: 'queue',
           s: stmt(
-            `SELECT t.id,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,u.name,a.name account,route.reviewer assigned_qa,fields.details,
+            `SELECT t.id,t.project_id,t.account_id,t.duration_seconds,t.pay_basis,t.video_id,t.date,t.status,t.version,t.notes,t.user_id,t.updated_at,u.name,a.name account,route.reviewer assigned_qa,fields.details,
  r.score,r.category,r.feedback,r.decision FROM task_entries t JOIN users u ON u.id=t.user_id JOIN accounts a ON a.id=t.account_id LEFT JOIN wz_routing route ON route.task_id=t.id LEFT JOIN wz_task_fields fields ON fields.task_id=t.id LEFT JOIN wz_reviews r ON r.id=(SELECT id FROM wz_reviews WHERE task_id=t.id ORDER BY created DESC LIMIT 1)
  WHERE t.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY t.status='PENDING' DESC,t.updated_at DESC LIMIT 101 OFFSET ?`,
             p,
@@ -190,7 +190,7 @@ export async function readZone(c: Context, url: URL) {
         {
           key: 'reviews',
           s: stmt(
-            `SELECT t.video_id,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer LEFT JOIN wz_routing route ON route.task_id=r.task_id WHERE r.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY r.created DESC LIMIT 100`,
+            `SELECT r.id,r.task_id,r.reviewer,t.video_id,t.user_id AS contributor_id,t.date AS task_date,r.version AS task_version,u.name,r.score,r.category,r.feedback,r.decision,r.created FROM wz_reviews r JOIN task_entries t ON t.id=r.task_id JOIN users u ON u.id=r.reviewer LEFT JOIN wz_routing route ON route.task_id=r.task_id WHERE r.project_id=? AND (? OR t.user_id=?) AND (? OR route.reviewer IS NULL OR route.reviewer=? OR t.user_id=?) ORDER BY r.created DESC LIMIT 300`,
             p,
             +(review || lead),
             u.id,

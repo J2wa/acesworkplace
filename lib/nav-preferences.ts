@@ -576,3 +576,27 @@ export function setTimerExpanded(expanded: boolean): void {
   emitPrefsChange();
 }
 
+const HIDE_FINANCIALS_KEY = 'aces-hide-financials';
+
+export function getHideFinancialAmounts(): boolean {
+  try {
+    return localStorage.getItem(HIDE_FINANCIALS_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setHideFinancialAmounts(hidden: boolean): void {
+  try {
+    localStorage.setItem(HIDE_FINANCIALS_KEY, String(hidden));
+  } catch {
+    // Ignore storage errors.
+  }
+  emitPrefsChange();
+}
+
+export function toggleHideFinancialAmounts(): boolean {
+  const next = !getHideFinancialAmounts();
+  setHideFinancialAmounts(next);
+  return next;
+}
