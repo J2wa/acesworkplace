@@ -1,3 +1,4 @@
+import { pricingAction, savePricing } from './project-pricing';
 import { manageInvites, guestInvite, acceptInvite } from './project-invites';
 import {fieldNames} from './wz-common';
 import type {Row} from '@/lib/workspace-row';
@@ -903,6 +904,10 @@ export async function handle(req: Request) {
             admin(u);
             return json(await updateDirectAssignmentRole(u, await req.json()));
         }
+        if (path === 'projects/pricing' && method === 'POST') {
+            admin(u);
+            return json(await pricingAction(u, await req.json()));
+        }
         if (path === 'projects' && method === 'POST') {
             admin(u);
             const managed = workforceEnabled();
@@ -942,6 +947,17 @@ export async function handle(req: Request) {
                 ss.push(b.task_target === null
                     ? stmt('DELETE FROM project_task_targets WHERE project_id=?',eid)
                     : stmt('INSERT INTO project_task_targets(project_id,target) VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET target=excluded.target',eid,b.task_target));
+            }
+            if (input.pricing !== undefined && (!old || b.client_rate_cents == null))
+                fail('Choose an existing project and a client rate to reprice work.');
+            if (old && b.client_rate_cents !== undefined) {
+                const rate = b.client_rate_cents;
+                const result = await accountTransaction(true, async tx => {
+                    const pricing = await savePricing(tx,u,eid,b.pay_basis,rate,input.pricing);
+                    await tx.batch(ss);
+                    return pricing;
+                });
+                return json({saved:true,id:eid,...result});
             }
             await DB().batch(ss);
 
