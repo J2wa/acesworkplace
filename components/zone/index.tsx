@@ -36,14 +36,24 @@ import {
   Wallet,
   Briefcase,
   ChevronDown,
+  CheckCheck,
+  MailOpen,
 } from 'lucide-react';
 import {
   getFavoriteProjects,
   toggleFavoriteProject,
   getProjectViewMode,
   setProjectViewMode,
+  getNotificationReadState,
+  isNoticeUnread,
+  markAllNotificationsReadLocal,
+  markNotificationRead,
+  markNotificationUnread,
   NAV_PREFS_EVENT,
+  type NotificationReadState,
 } from '@/lib/nav-preferences';
+import { formatManilaDateTime } from '@/lib/status-labels';
+import NotificationsCenter from '../notifications-center';
 import {
   computeProjectProgress,
   formatDeadlinePht,
@@ -51,7 +61,7 @@ import {
   normalizeProjectStatus,
 } from '@/lib/project-display';
 import { day, addDays, PAY_BASES } from '@/lib/core.mjs';
-import { widgets, modules, topics } from '@/lib/wz-common';
+import { widgets, modules } from '@/lib/wz-common';
 import {
   api,
   path,
@@ -63,7 +73,6 @@ import {
   shortDate,
   greeting,
   manilaLongDate,
-  toggle,
   projectGradient,
   AvatarStack,
   StatusPill,
@@ -191,10 +200,12 @@ export function CompanyNotice({
   onUnread,
   onProjects,
   onPosts,
+  userId,
 }: Pick<Nav, 'go'> & {
   onUnread: (n: number) => void;
   onProjects: (projects: Row[]) => void;
   onPosts?: (posts: Row[]) => void;
+  userId?: string;
 }) {
   const [notice, setNotice] = useState<{ title: string; count: number } | null>(null);
   useEffect(() => {
@@ -213,11 +224,14 @@ export function CompanyNotice({
         if (controller.signal.aborted) return;
         onProjects(result.projects ?? []);
         onPosts?.(result.posts ?? []);
-        onUnread(result.notices.filter((n: Row) => n.created > result.seen).length);
-        const required = result.posts.filter((n: Row) => n.required && !n.ack);
+        const readState = userId ? getNotificationReadState(userId) : { readIds: [], unreadIds: [] };
+        const notices: Row[] = result.notices ?? [];
+        const seen = Number(result.seen ?? 0);
+        onUnread(notices.filter((n) => isNoticeUnread(n, seen, readState)).length);
+        const required = (result.posts ?? []).filter((n: Row) => n.required && !n.ack);
         const post =
           required[0] ||
-          result.posts.find((n: Row) => n.kind === 'Announcement' && n.pinned && !n.seen);
+          (result.posts ?? []).find((n: Row) => n.kind === 'Announcement' && n.pinned && !n.seen);
         setNotice(post ? { title: post.title, count: required.length } : null);
       } catch {
         /* A feed refresh must not block working on the dashboard. */
@@ -233,7 +247,7 @@ export function CompanyNotice({
       clearInterval(interval);
       window.removeEventListener('focus', read);
     };
-  }, [onUnread, onProjects, onPosts]);
+  }, [onUnread, onProjects, onPosts, userId]);
   if (!notice) return null;
   return (
     <button type="button" className="company-notice" onClick={() => go('Home')}>
@@ -245,16 +259,170 @@ export function CompanyNotice({
   );
 }
 
+function previewNoticeHref(n: Row): string {
+  if (n.scope && n.destination !== 'Timesheets' && n.destination !== 'Calendar') {
+    return path(String(n.scope), String(n.destination || 'overview'));
+  }
+  const dest = String(n.destination || '');
+  return jump(
+    dest === 'announcements'
+      ? 'Home'
+      : dest === 'resources'
+        ? 'Resources'
+        : dest || 'Notifications',
+  );
+}
+
 export function Finder({
   data,
   go,
   pages,
   unread,
+  onUnread,
   labelMap,
-}: Nav & { pages: string[]; unread: number; labelMap?: (page: string) => string }) {
+}: Nav & {
+  pages: string[];
+  unread: number;
+  onUnread?: (n: number) => void;
+  labelMap?: (page: string) => string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null),
+    notifWrapRef = useRef<HTMLDivElement>(null),
     [q, setQ] = useState(''),
-    [hits, setHits] = useState<{ term: string; items: Row[] }>({ term: '', items: [] });
+    [hits, setHits] = useState<{ term: string; items: Row[] }>({ term: '', items: [] }),
+    [notifOpen, setNotifOpen] = useState(false),
+    [notifFeed, setNotifFeed] = useState<{
+      notices: Row[];
+      seen: number;
+      muted: string[];
+      returnedCount: number;
+      requiredCount: number;
+      loaded: boolean;
+    } | null>(null),
+    [notifBusy, setNotifBusy] = useState(false),
+    [readState, setReadState] = useState<NotificationReadState>({ readIds: [], unreadIds: [] });
+
+  const userId = String(data.user?.id ?? '');
+
+  useEffect(() => {
+    const sync = () => setReadState(getNotificationReadState(userId));
+    const raf = requestAnimationFrame(sync);
+    window.addEventListener(NAV_PREFS_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener(NAV_PREFS_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [userId]);
+
+  const loadPreview = useCallback(async (signal?: AbortSignal) => {
+    if (!userId) return;
+    try {
+      const res = await fetch('/api/zone?view=Notifications', { signal, cache: 'no-store' });
+      if (!res.ok) return;
+      const body = await res.json();
+      if (signal?.aborted) return;
+      const notices: Row[] = body.notices ?? [];
+      const seen = Number(body.seen ?? 0);
+      const muted: string[] = body.muted ?? [];
+      const returnedCount = Array.isArray(body.returned_tasks) ? body.returned_tasks.length : 0;
+      const requiredCount = Array.isArray(body.posts)
+        ? body.posts.filter((post: Row) => post.required && !post.ack).length
+        : 0;
+      setNotifFeed({ notices, seen, muted, returnedCount, requiredCount, loaded: true });
+    } catch {
+      /* Preview stays non-blocking when offline. */
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    async function fetchInitial() {
+      try {
+        const res = await fetch('/api/zone?view=Notifications', {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (controller.signal.aborted) return;
+        const notices: Row[] = body.notices ?? [];
+        const seen = Number(body.seen ?? 0);
+        const muted: string[] = body.muted ?? [];
+        const returnedCount = Array.isArray(body.returned_tasks) ? body.returned_tasks.length : 0;
+        const requiredCount = Array.isArray(body.posts)
+          ? body.posts.filter((post: Row) => post.required && !post.ack).length
+          : 0;
+        setNotifFeed({ notices, seen, muted, returnedCount, requiredCount, loaded: true });
+      } catch {
+        /* Preview stays non-blocking when offline. */
+      }
+    }
+    void fetchInitial();
+    return () => controller.abort();
+  }, [userId]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNotifOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [notifOpen]);
+
+  const previewItems = useMemo(() => {
+    if (!notifFeed) return [];
+    return notifFeed.notices.map((n): Row & { nid: string; isUnread: boolean } => {
+      const nid = String(n.nid ?? `${String(n.kind)}:${String(n.title)}:${String(n.created)}`);
+      const isUnread = isNoticeUnread({ nid, created: n.created }, notifFeed.seen, readState);
+      return { ...n, nid, isUnread };
+    });
+  }, [notifFeed, readState]);
+
+  const effectiveUnread = useMemo(() => {
+    if (!notifFeed) return unread;
+    return previewItems.filter((n) => n.isUnread).length;
+  }, [notifFeed, previewItems, unread]);
+
+  useEffect(() => {
+    if (notifFeed) onUnread?.(effectiveUnread);
+  }, [notifFeed, effectiveUnread, onUnread]);
+
+  async function markAllPreviewRead() {
+    if (!notifFeed || notifBusy) return;
+    const nids = previewItems.map((n) => n.nid);
+    setReadState(markAllNotificationsReadLocal(userId, nids));
+    setNotifBusy(true);
+    try {
+      await api('', 'preferences', { read: true, muted: notifFeed.muted });
+      await loadPreview();
+    } catch {
+      /* Local read state remains applied. */
+    } finally {
+      setNotifBusy(false);
+    }
+  }
+
+  function togglePreviewRead(nid: string, currentlyUnread: boolean) {
+    setReadState(
+      currentlyUnread
+        ? markNotificationRead(userId, nid)
+        : markNotificationUnread(userId, nid),
+    );
+  }
+
   useEffect(() => {
     if (q.trim().length < 2) return;
     const controller = new AbortController();
@@ -300,6 +468,9 @@ export function Finder({
     setQ('');
     go(x.page, x.id, x.tab);
   }
+  const actionCount = (notifFeed?.returnedCount ?? 0) + (notifFeed?.requiredCount ?? 0);
+  const topSix = previewItems.slice(0, 6);
+
   return (
     <div className="z-finder">
       <button type="button" aria-label="Search workspace" onClick={() => dialog.current?.showModal()}>
@@ -307,14 +478,123 @@ export function Finder({
         <span>Search</span>
         <kbd>Ctrl K</kbd>
       </button>
-      <button
-        type="button"
-        aria-label={'Notifications ' + unread}
-        onClick={() => go('Notifications')}
-      >
-        <Bell size={17} />
-        {unread > 0 && <b>{unread}</b>}
-      </button>
+      <div className="notif-bell-wrap" ref={notifWrapRef}>
+        <button
+          type="button"
+          aria-label={'Notifications ' + effectiveUnread}
+          aria-haspopup="dialog"
+          aria-expanded={notifOpen}
+          onClick={() => {
+            if (!notifOpen) void loadPreview();
+            setNotifOpen((open) => !open);
+          }}
+        >
+          <Bell size={17} />
+          {effectiveUnread > 0 && <b>{effectiveUnread}</b>}
+        </button>
+        {notifOpen && (
+          <div className="notif-popover" role="dialog" aria-label="Notifications preview">
+            <div className="notif-popover-head">
+              <div className="notif-popover-title">
+                <strong>Notifications</strong>
+                <span className="z-count-pill tabular">{effectiveUnread} unread</span>
+              </div>
+              <button
+                type="button"
+                className="notif-popover-markall"
+                disabled={!effectiveUnread || notifBusy}
+                onClick={() => void markAllPreviewRead()}
+              >
+                <CheckCheck size={14} /> Mark all read
+              </button>
+            </div>
+            {actionCount > 0 && (
+              <button
+                type="button"
+                className="notif-popover-banner"
+                onClick={() => {
+                  setNotifOpen(false);
+                  go('Notifications');
+                }}
+              >
+                <AlertCircle size={15} />
+                <span>
+                  {actionCount} action {actionCount === 1 ? 'item' : 'items'} require attention
+                </span>
+                <ArrowRight size={14} />
+              </button>
+            )}
+            {topSix.length ? (
+              <ul className="notif-popover-list">
+                {topSix.map((n) => {
+                  const urgency = String(n.urgency || 'informational');
+                  const tag =
+                    urgency === 'urgent' ? 'Urgent' : urgency === 'actionable' ? 'Action' : 'Info';
+                  return (
+                    <li
+                      key={n.nid}
+                      className={`notif-popover-item is-${urgency}${n.isUnread ? ' is-unread' : ''}`}
+                    >
+                      <a
+                        className="notif-popover-link"
+                        href={previewNoticeHref(n)}
+                        onClick={() => {
+                          if (n.isUnread) togglePreviewRead(n.nid, true);
+                          setNotifOpen(false);
+                        }}
+                      >
+                        <div className="notif-item-top">
+                          <span className={`notif-urgency-pill is-${urgency}`}>{tag}</span>
+                          {n.project_name && <span className="notif-popover-proj">{String(n.project_name)}</span>}
+                        </div>
+                        <strong className="notif-popover-item-title">{String(n.title)}</strong>
+                        <time className="notif-time">{formatManilaDateTime(Number(n.created))}</time>
+                      </a>
+                      <button
+                        type="button"
+                        className="notif-popover-toggle"
+                        aria-label={n.isUnread ? `Mark "${String(n.title)}" as read` : `Mark "${String(n.title)}" as unread`}
+                        title={n.isUnread ? 'Mark read' : 'Mark unread'}
+                        onClick={() => togglePreviewRead(n.nid, n.isUnread)}
+                      >
+                        {n.isUnread ? <Check size={14} /> : <MailOpen size={14} />}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="notif-popover-empty">
+                <Bell size={18} />
+                <span>{notifFeed?.loaded ? 'You’re all caught up.' : 'Loading notifications…'}</span>
+              </div>
+            )}
+            <div className="notif-popover-foot">
+              <button
+                type="button"
+                className="notif-popover-viewall"
+                onClick={() => {
+                  setNotifOpen(false);
+                  go('Notifications');
+                }}
+              >
+                Open Notifications Center
+                <ArrowRight size={14} />
+              </button>
+              <button
+                type="button"
+                className="notif-popover-prefs"
+                onClick={() => {
+                  setNotifOpen(false);
+                  go('Notifications');
+                }}
+              >
+                Preferences
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
       <dialog
         ref={dialog}
         className="zone"
@@ -1121,7 +1401,9 @@ export default function Zone({
         zoneCache.set(cacheKey, d);
         setResult(d);
         setError('');
-        onUnread(d.notices.filter((n: Row) => n.created > d.seen).length);
+        const readState = getNotificationReadState(String(data.user.id));
+        const seen = Number(d.seen ?? 0);
+        onUnread((d.notices ?? []).filter((n: Row) => isNoticeUnread(n, seen, readState)).length);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       } finally {
@@ -1138,7 +1420,7 @@ export default function Zone({
       clearInterval(timer);
       window.removeEventListener('focus', read);
     };
-  }, [url, cacheKey, version, onUnread]);
+  }, [url, cacheKey, version, onUnread, data.user.id]);
 
   async function save(action: string, payload: Row, scope = p) {
     setBusy(true);
@@ -2172,81 +2454,14 @@ export default function Zone({
         {page === 'Executive' && d.admin && reports}
 
         {page === 'Notifications' && (
-          <article className="z-card">
-            <div className="z-card-head z-card-head--row">
-              <div className="z-head-inline">
-                <Bell size={18} className="z-accent-icon" />
-                <h1>Notifications</h1>
-                <span className="z-count-pill">{alerts.length} unread</span>
-              </div>
-              <button
-                type="button"
-                className="z-btn-subtle"
-                disabled={!alerts.length}
-                onClick={() => save('preferences', { read: true, muted: d.muted })}
-              >
-                <CheckCircle2 size={14} /> Mark all read
-              </button>
-            </div>
-            <details className="z-disclosure">
-              <summary>Notification preferences</summary>
-              <div className="z-pref-grid">
-                {topics.map((k) => (
-                  <label key={k}>
-                    <input
-                      type="checkbox"
-                      checked={!d.muted.includes(k)}
-                      onChange={() =>
-                        save('preferences', { read: false, muted: toggle(d.muted, k) })
-                      }
-                    />
-                    {k}
-                  </label>
-                ))}
-              </div>
-            </details>
-            {notices.length ? (
-              <div className="z-notif-list">
-                {notices.map((n, i) => {
-                  const isUnread = n.created > d.seen;
-                  const href =
-                    n.scope && n.destination !== 'Timesheets' && n.destination !== 'Calendar'
-                      ? path(n.scope, n.destination)
-                      : jump(
-                          n.destination === 'announcements'
-                            ? 'Home'
-                            : n.destination === 'resources'
-                              ? 'Resources'
-                              : n.destination,
-                        );
-                  return (
-                    <a
-                      key={i}
-                      className={`z-notif-row${isUnread ? ' is-unread' : ''}`}
-                      href={href}
-                    >
-                      <span className="z-notif-dot" aria-hidden="true" />
-                      <div className="z-notif-body">
-                        <div className="z-notif-top">
-                          <span className="z-mini-tag is-neutral">{n.kind}</span>
-                          <time>{format(n.created)}</time>
-                        </div>
-                        <strong>{n.title}</strong>
-                      </div>
-                      <ArrowUpRight size={15} className="z-muted-icon" />
-                    </a>
-                  );
-                })}
-              </div>
-            ) : (
-              <EmptyState
-                compact
-                icon={<Bell size={20} />}
-                title="You’re all caught up"
-                hint="New project updates, deadlines, and announcements will appear here."
-              />
-            )}
-          </article>
+          <NotificationsCenter
+            d={d}
+            userId={String(data.user.id)}
+            now={now}
+            save={save}
+            onUnreadChange={onUnread}
+            jump={jump}
+          />
         )}
       </fieldset>
     </div>

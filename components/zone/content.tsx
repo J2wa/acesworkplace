@@ -662,18 +662,18 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
             </label>
             <label>
               Priority
-              <select name="priority">
+              <select name="priority" defaultValue={edit.priority || 'Normal'}>
                 <option>Normal</option>
                 <option>High</option>
                 <option>Urgent</option>
               </select>
             </label>
             <label>
-              <input type="checkbox" name="pinned" />
+              <input type="checkbox" name="pinned" defaultChecked={!!edit.pinned} />
               Pin
             </label>
             <label>
-              <input type="checkbox" name="required" />
+              <input type="checkbox" name="required" defaultChecked={!!edit.required} />
               Require acknowledgment
             </label>
           </div>
@@ -771,6 +771,11 @@ export function Posts(props: Props & { kind: string; compact?: boolean }) {
                     <span className="z-post-meta">
                       {x.kind} · {format(x.event || x.publish)} · v{x.revision}
                     </span>
+                    {Number(x.revision) > 1 && x.change_note && (
+                      <span className="z-post-change-preview">
+                        Changed in v{x.revision}: {x.change_note}
+                      </span>
+                    )}
                   </div>
                 </summary>
                 <div className="z-post-body">
