@@ -1,4 +1,5 @@
 'use client';
+import {useQA} from './qa';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -90,6 +91,7 @@ export function Production({
   now?: number;
   onEditReturnedTask?: (task: Row) => void;
 }) {
+  const qa = useQA();
   const queueStateKey = `qa-queue:${p}:${quality ? 'qa' : 'tasks'}`;
   const hydratedRef = useRef(false);
   const [board, setBoard] = useState(true),
@@ -304,6 +306,7 @@ export function Production({
     'status',
     ...(d.metrics ? ['decision'] : []),
     ...(hasReviewMeta ? ['score', 'category', 'feedback'] : []),
+    ...(qa.enabled ? ['qa_result'] : []),
     'review',
   ];
 
@@ -942,6 +945,7 @@ export function Production({
                   {reviewers.find((x) => x.id === t.assigned_qa)?.name || '—'}
                 </span>
               ),
+            qa_result: (t) => qa.button(t.id),
             review: (t) =>
               (d.review || d.lead) && user !== t.user_id && t.status === 'PENDING' ? (
                 <button type="button" className="z-btn-ghost" onClick={() => setItem(t)}>

@@ -1,4 +1,5 @@
 'use client';
+import {QAResults} from './qa';
 import ProjectInvites from '@/components/project-invites';
 import ProjectAccounts from '@/components/project-accounts';
 import {platformUrl} from '@/lib/platform-url';
@@ -2155,6 +2156,7 @@ export default function Zone({
 
             {view === 'overview' && (
               <>
+                <QAResults key={p+view+data.user.id} p={p} view={view} user={data.user.id} owner={d.owner} preview={!!data.employee_preview} />
                 {contributorAccounts && (
                   <ProjectAccounts projectId={p} admin={false} reload={reload} expanded />
                 )}
@@ -2328,6 +2330,7 @@ export default function Zone({
                 {view === 'accounts' && contributorAccounts && (
                   <ProjectAccounts projectId={p} admin={false} reload={reload} expanded />
                 )}
+                {view === 'settings' && <QAResults key={p+view+data.user.id} p={p} view={view} user={data.user.id} owner={d.owner} preview={!!data.employee_preview} />}
                 {view === 'settings' && <Settings key={d.version} {...props} project={current} />}
                 {view === 'team' && <FoundationPanel key={p} {...props} now={now} />}
                 {view === 'team' && <Directory {...props} />}
@@ -2351,7 +2354,7 @@ export default function Zone({
                   </>
                 )}
                 {['tasks', 'quality'].includes(view) && (
-                  <>
+                  <QAResults key={p+view+data.user.id} p={p} view={view} user={data.user.id} owner={d.owner} preview={!!data.employee_preview}>
                     {view === 'tasks' &&
                       mutate &&
                       (current.claiming_enabled === 1 ||
@@ -2421,7 +2424,7 @@ export default function Zone({
                         </div>
                       </div>
                     )}
-                  </>
+                  </QAResults>
                 )}
                 {view === 'reports' && reports}
               </>

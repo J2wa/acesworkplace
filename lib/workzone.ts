@@ -563,6 +563,10 @@ export async function workzone(req: Request, u: Actor) {
     action = url.searchParams.get('action') || '';
   if (pilot() && write && ['import','reverse','invite','team'].includes(action))
     guard(false, 'Use the workforce approval flow.', 403);
+  if (action.startsWith('qa.')) {
+    const { qaRoute } = await import('./qa-results');
+    return qaRoute(req, u, p, action);
+  }
   if (action.startsWith('p2.') || action.startsWith('p5.')) return foundationAction(req, u, p, action);
   await ensureProjectGuidelineSchema();
   if (write && action === 'guideline') {

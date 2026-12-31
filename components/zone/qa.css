@@ -1,0 +1,208 @@
+.zone .qr {
+  color: var(--ink);
+  background: var(--surface, #fff);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.zone .qr-panel,
+.zone .qr-modal,
+.zone .qr-edit,
+.zone .qr-batch {
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 14px;
+  padding: 16px;
+  margin: 12px 0;
+}
+.zone .qr-modal {
+  width: min(740px, 96vw);
+  max-width: 96vw;
+  max-height: 92dvh;
+  margin: auto;
+  overscroll-behavior: contain;
+  overflow: auto;
+  padding: 0;
+  box-shadow: 0 20px 60px #0f172a40;
+}
+.qr-modal::backdrop {
+  background: #0b163a88;
+}
+body:has(.qr-modal[open]) {
+  overflow: hidden;
+}
+.zone .qr-modal fieldset {
+  border: none;
+  margin: 0;
+  padding: 16px;
+}
+.zone .qr .qr-line,
+.zone .qr h3,
+.zone .qr label.qr-check {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.zone .qr .qr-line {
+  margin: 10px 0;
+}
+.zone .qr .qr-line > :first-child {
+  margin-right: auto;
+}
+.zone .qr h3 {
+  font-size: 17px;
+  margin: 0;
+}
+.zone .qr h4 {
+  margin: 16px 0 6px;
+}
+.zone .qr header.qr-line,
+.zone .qr .qr-footer {
+  background: var(--surface, #fff);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 12px 16px;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+.zone .qr .qr-footer {
+  bottom: 0;
+  top: auto;
+  border: 0;
+  padding: 10px 0;
+}
+.zone .qr label {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  font-weight: 500;
+  min-width: 0;
+}
+.zone .qr :is(select, textarea, input:not([type='checkbox'])) {
+  width: 100%;
+  min-height: 42px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface, #fff);
+  border-radius: 8px;
+  padding: 9px;
+  color: var(--ink);
+}
+.zone .qr input[type='search'] {
+  flex: 1;
+  min-width: 150px;
+}
+.zone .qr input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.zone .qr button,
+.zone button.qr-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 9px;
+  padding: 8px 12px;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: normal;
+}
+.zone .qr button:not(.z-primary),
+.zone button.qr-action {
+  border: 1px solid var(--border, #cbd5e1);
+  color: var(--blue);
+  background: transparent;
+}
+.zone .qr button:hover,
+.zone button.qr-action:hover {
+  box-shadow: 0 0 0 1px var(--blue);
+}
+.zone .qr button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.zone .qr .qr-report {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  text-align: left;
+  color: var(--ink);
+  margin: 7px 0;
+  padding: 12px;
+}
+.zone .qr small,
+.zone .qr p {
+  display: block;
+  color: var(--quiet);
+  font-size: 13px;
+  margin: 5px 0;
+  font-weight: 400;
+}
+.zone .qr summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.zone .qr .qr-grid,
+.zone .qr .qr-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr));
+  gap: 8px;
+}
+.zone .qr .qr-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  font-size: 12px;
+  margin: 14px 0;
+}
+.zone .qr .qr-metrics > div,
+.zone .qr .qr-batch {
+  background: color-mix(in srgb, var(--blue) 6%, transparent);
+  padding: 12px;
+  border-radius: 9px;
+}
+.zone .qr .qr-metrics b {
+  display: block;
+  font-size: 21px;
+}
+.zone .qr .qr-pages {
+  max-height: 55dvh;
+  overflow: auto;
+  background: #eef2f7;
+}
+.zone .qr .qr-pages canvas {
+  display: block;
+}
+.zone .qr p.qr-text {
+  white-space: pre-wrap;
+  color: inherit;
+  font-size: 14px;
+}
+.zone .qr-error {
+  color: var(--danger, #bd3242) !important;
+}
+@media (max-width: 600px) {
+  .zone .qr .qr-report {
+    grid-template-columns: 1fr auto;
+  }
+  .zone .qr .qr-report > span:first-child {
+    grid-column: 1/-1;
+  }
+  .zone .qr-panel,
+  .zone .qr-modal fieldset,
+  .zone .qr .qr-edit {
+    padding: 10px;
+  }
+  .zone .qr :is(input, select, textarea) {
+    font-size: 16px;
+  }
+  .zone .qr button,
+  .zone button.qr-action,
+  .zone .qr .qr-check {
+    min-height: 44px;
+  }
+  .zone .qr .qr-line {
+    gap: 6px;
+  }
+}

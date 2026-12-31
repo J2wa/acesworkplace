@@ -379,6 +379,8 @@ try {
     remove: false,
   });
   await post(manager, a, 'route', { task: task.id, version: 1, reviewer: qaId });
+  const {checkResults} = await import("./qa-results.mjs");
+  await checkResults({db,handle,request,post,admin,employee,qa,qaTwo,manager,a,b,task,eid});
   const assigned = (await get(qa, a, 'quality')).queue;
   assert.equal(assigned.length, 1);
   assert.equal(JSON.parse(assigned[0].details)[0].value, 'Tagalog');

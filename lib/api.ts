@@ -464,6 +464,7 @@ export async function handle(req: Request) {
             fail('Route not found.', 404);
         }
         if (path === 'zone') {
+            if (preview && new URL(req.url).searchParams.get('action')?.startsWith('qa.')) fail('Private QA results are unavailable during employee preview.',403);
             if (preview?.mode === 'generic') {
                 return json(genericPreviewZone(new URL(req.url).searchParams.get('view')));
             }
