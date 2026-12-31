@@ -1,5 +1,6 @@
 'use client';
 
+import {useQA} from './zone/qa';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -283,6 +284,7 @@ export default function ProjectTaskManager({
     }
   }
 
+  const qa = useQA();
   const project = useMemo(
     () => projects.find((p: Row) => p.id === projectId),
     [projects, projectId],
@@ -811,6 +813,7 @@ export default function ProjectTaskManager({
               {tablePrefs.columns.assignee && <th scope="col">Annotator / account</th>}
               {tablePrefs.columns.time && <th scope="col">Time</th>}
               {tablePrefs.columns.qaStatus && <th scope="col">QA status</th>}
+              {qa.enabled && <th scope="col">QA result</th>}
               {tablePrefs.columns.paymentStatus && <th scope="col">Payment status</th>}
               {tablePrefs.columns.hoursApproval && <th scope="col">Hours approval</th>}
               {tablePrefs.columns.actions && <th scope="col">Actions</th>}
@@ -921,6 +924,7 @@ export default function ProjectTaskManager({
                     )}
                   </td>
                 )}
+                {qa.enabled && <td role="cell" data-label="QA result">{qa.button(t.id)}</td>}
                 {tablePrefs.columns.paymentStatus && (
                   <td role="cell" className="task-payment" data-label="Payment status">
                     <StatusBadge label={payInfo.label} tone={payInfo.tone} title={payInfo.detail} />

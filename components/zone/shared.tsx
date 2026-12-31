@@ -60,6 +60,7 @@ export function download(name: string, body: BlobPart) {
 }
 
 export const HUMAN_HEADERS: Record<string, string> = {
+  qa_result: 'QA result',
   video_id: 'Task ID',
   owner_name: 'Assignee',
   sheet_tab: 'Sheets tab',

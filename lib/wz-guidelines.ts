@@ -59,6 +59,10 @@ export async function readGuidelineUpload(
   } catch {
     fail('Invalid upload request. Submit a PDF using multipart form data.', 400);
   }
+  return parsePdf(form);
+}
+
+export async function parsePdf(form: FormData) {
   const entry = form.get('file');
   if (!(entry instanceof File) || entry.size <= 0) {
     fail('Choose a PDF file to upload.', 400);

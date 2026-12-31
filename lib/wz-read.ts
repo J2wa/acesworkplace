@@ -79,8 +79,9 @@ export async function readZone(c: Context, url: URL) {
     {
       key: 'inbox',
       s: stmt(
-        `SELECT * FROM wz_alerts WHERE recipient=? AND ${visible} UNION ALL SELECT 'inv:' || id,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=id) ORDER BY created DESC LIMIT 150`,
+        `SELECT * FROM wz_alerts WHERE recipient=? AND created<=? AND ${visible} UNION ALL SELECT 'inv:' || id,user_id,'','Payroll','New invoice available','Payroll',paid_at FROM payment_invoices WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM deleted_records d WHERE d.entity='invoices' AND d.entity_id=id) ORDER BY created DESC LIMIT 150`,
         u.id,
+        now,
         ...scope,
         u.id,
       ),
