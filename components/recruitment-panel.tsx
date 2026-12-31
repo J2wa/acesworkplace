@@ -22,6 +22,9 @@ import OnboardingEmailPreviewPanel, {
 type ProjectOption = { id: string; name: string; category: string | null };
 
 type ApplicantRow = {
+  languageQualifications?: {
+    language: string; variety: string; skills: string[]; role: string; project: string; date: string;
+  }[];
   portalApplication?: boolean;
   applicantId: string;
   fullName: string;
@@ -560,6 +563,20 @@ export default function RecruitmentPanel({
                       </td>
                       <td>
                         {a.appliedRole || 'Talent pool profile'}
+                        {a.languageQualifications?.length ? (
+                          <details style={{ maxWidth: 'min(18rem, 70vw)', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                            <summary style={{ cursor: 'pointer', paddingBlock: '12px' }}>
+                              Language qualifications ({a.languageQualifications.length})
+                            </summary>
+                            {a.languageQualifications.map((q, i) => (
+                              <div key={i} style={{ marginBottom: 12 }}>
+                                <b>{[q.language, q.variety].filter(Boolean).join(' · ')}</b>
+                                <small className="cell-sub">{q.role} · {q.project}</small>
+                                <small className="cell-sub">{q.skills.join(', ')} · {q.date}</small>
+                              </div>
+                            ))}
+                          </details>
+                        ) : null}
                         <small className="cell-sub">{a.applicationStatus ? humanizeCode(a.applicationStatus) : 'No application'}</small>
                       </td>
                       <td>
