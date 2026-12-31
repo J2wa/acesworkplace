@@ -1395,7 +1395,9 @@ button.queue-item__title:hover{color:var(--accent);text-decoration:underline}
   min-width: 0;
 }
 
-.credential-copy-btn {
+.credentials-body .credential-copy-row .credential-copy-btn {
+  width: auto;
+  margin-top: 0;
   flex: 0 0 auto;
   min-height: 44px;
   padding: 0 12px;
