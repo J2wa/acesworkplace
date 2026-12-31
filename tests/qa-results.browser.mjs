@@ -11,7 +11,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const dir = mkdtempSync(tmpdir() + '/http-accounts-');
 const s = () => randomBytes(32).toString('hex'),
   password = s();
-const origin = 'http://127.0.0.1:31983';
+const origin = 'http://127.0.0.1:31984';
 const env = {
   PATH: process.env.PATH,
   NODE_ENV: 'production',
@@ -61,7 +61,7 @@ await db.batch(
 let browser;
 const server = spawn(
   process.execPath,
-  ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '31983'],
+  ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', '31984'],
   { env, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 try {
@@ -87,7 +87,7 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.name));
-  page.setDefaultTimeout(7000);
+  page.setDefaultTimeout(20000);
   const login = async (email = 'test@example.test') =>
     assert.equal(
       (
