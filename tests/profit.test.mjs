@@ -72,3 +72,54 @@ test('pending hours use the hourly review, selected Manila dates and dashboard f
   assert.equal(profitProjection(companyProfitRows({tasks:[{...task,...change}],times:[time],sheets:[]},rates)).pending.count,0);
  }
 });
+
+test('each project appears once across pay bases and reconciles with the dashboard', () => {
+ const base = {date:'2027-01-02',user_id:'u',project_id:'mixed',status:'APPROVED',pay_basis:'TASK',rate_cents:1000};
+ const tasks = [
+  {...base,id:'paid',paid_invoice_id:'invoice'},
+  {...base,id:'video',pay_basis:'VIDEO_HOUR',duration_seconds:1800},
+  {...base,id:'pending',status:'PENDING'},
+  {...base,id:'only',project_id:'pending-only',status:'PENDING'},
+  {...base,id:'no-rate',project_id:'pending-only',status:'PENDING'},
+  {...base,id:'approved',project_id:'approved-only'},
+  {...base,id:'failed',project_id:'excluded',status:'FAILED'},
+ ];
+ const rates = tasks.filter(t=>t.id!=='no-rate').map(t=>({
+  kind:'task', work_id:t.id, rate_cents:t.id==='only'?0:3000,
+ }));
+ const rows = companyProfitRows({tasks,times:[],sheets:[]},rates);
+ const result = profitProjection(rows);
+ const byId = new Map(result.projects.map(p=>[p.project_id,p]));
+ assert.equal(result.projects.length,3);
+ assert.equal(byId.size,3);
+ assert.equal(result.groups.length,3);
+ assert.deepEqual(byId.get('mixed').projected,{revenue:7500,pay:2500,profit:5000});
+ assert.equal(byId.get('mixed').approved.profit,3000);
+ assert.equal(byId.get('mixed').pending.profit,2000);
+ assert.deepEqual(byId.get('pending-only').pending,{count:2,revenue:0,pay:1000,profit:-1000,unpriced:1});
+ assert.equal(byId.get('pending-only').projected.profit,-1000);
+ assert.equal(byId.get('approved-only').projected.profit,2000);
+ assert.equal(byId.get('approved-only').pending.count,0);
+ for (const field of ['revenue','pay','profit']) {
+  assert.equal(result.projects.reduce((n,p)=>n+p.projected[field],0),result.projected[field]);
+ }
+ assert.equal(result.projected.profit,6000);
+ for (const [project, expected] of byId) {
+  const filtered = profitProjection(rows,{project});
+  assert.deepEqual(filtered.projects,[expected]);
+  assert.deepEqual(filtered.projected,expected.projected);
+ }
+ assert.deepEqual(profitProjection(rows,{from:'2027-01-03'}).projects,[]);
+});
+
+test('approving pending work moves profit to current within the same project', () => {
+ const pending = {project_id:'p',pay_basis:'WORKING_HOUR',status:'PENDING',approved:false,
+  units:0.5,revenue_cents:1500,cents:500,profit_cents:1000};
+ const [before] = profitProjection([pending]).projects;
+ const [after] = profitProjection([{...pending,approved:true,status:'APPROVED'}]).projects;
+ assert.deepEqual(after.projected,before.projected);
+ assert.equal(before.approved.profit,0);
+ assert.equal(before.pending.profit,1000);
+ assert.equal(after.approved.profit,1000);
+ assert.equal(after.pending.profit,0);
+});
