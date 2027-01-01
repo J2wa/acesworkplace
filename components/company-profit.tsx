@@ -10,6 +10,7 @@ import {
 } from '@/lib/nav-preferences';
 import { formatCurrencyMasked } from '@/lib/status-labels';
 import HelpTip from './help-tip';
+import styles from './company-profit.module.css';
 import type { Row } from '@/lib/workspace-row';
 
 export default function CompanyProfit({ data, filters }: { data: Row; filters: Row }) {
@@ -28,7 +29,8 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
   }, []);
 
   const fmt = (cents: number) => formatCurrencyMasked(cents, hideAmounts);
-  const { groups, approved: totals, pending, projected } = profitProjection(data.profit_rows ?? [], filters);
+  const { groups, projects, approved: totals, pending, projected } = profitProjection(data.profit_rows ?? [], filters);
+  const projectNames = new Map<string, string>((data.projects ?? []).map((p: Row) => [p.id, p.name] as const));
   const projectionMetrics = [
     ['Projected client revenue', projected.revenue, pending.revenue],
     ['Projected employee pay', projected.pay, pending.pay],
@@ -112,6 +114,55 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
       <p className="earnings-scope">
         Figures use logged rates and any corrections to unpaid work. Revenue measures work value, not cash received. Gross profit excludes overhead and other business expenses.
       </p>
+      <section aria-labelledby="project-breakdown">
+        <div className="section-heading">
+          <div>
+            <h2 id="project-breakdown">Projected income by project</h2>
+            <p>Projected gross profit combines current gross profit and profit from pending work.</p>
+          </div>
+        </div>
+        <div className="card">
+          {projects.length ? (
+            <div className="table-scroll">
+              <table className={styles.breakdown} aria-labelledby="project-breakdown">
+                <thead>
+                  <tr>
+                    <th scope="col">Project</th>
+                    <th scope="col">Projected gross profit</th>
+                    <th scope="col">Current gross profit</th>
+                    <th scope="col">Profit from pending</th>
+                    <th scope="col">Projected revenue</th>
+                    <th scope="col">Projected employee pay</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {projects.map((project: Row) => {
+                    const { project_id, approved, pending, projected } = project;
+                    const unpriced = approved.unpriced + pending.unpriced;
+                    return (
+                      <tr key={project_id}>
+                        <td>
+                          <strong>{projectNames.get(project_id) ?? 'Project'}</strong>
+                          <div className={styles.detail}>
+                            {pending.count} pending{unpriced > 0 && ` · ${unpriced} excluded without client rates`}
+                          </div>
+                        </td>
+                        <td data-label="Projected gross profit"><strong>{fmt(projected.profit)}</strong></td>
+                        <td data-label="Current gross profit">{fmt(approved.profit)}</td>
+                        <td data-label="Profit from pending">{fmt(pending.profit)}</td>
+                        <td data-label="Projected revenue">{fmt(projected.revenue)}</td>
+                        <td data-label="Projected employee pay">{fmt(projected.pay)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty"><p>No approved, paid or pending work in this selection.</p></div>
+          )}
+        </div>
+      </section>
       <div className="section-heading"><h2>Approved and paid work by project</h2></div>
       <section className="card">
         <div className="table-scroll">
@@ -130,7 +181,7 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
             <tbody>
               {groups.map((g: Row) => (
                 <tr key={g.project_id + g.pay_basis}>
-                  <td>{data.projects.find((p: Row) => p.id === g.project_id)?.name ?? 'Project'}</td>
+                  <td>{projectNames.get(g.project_id) ?? 'Project'}</td>
                   <td>{PAY_BASES[g.pay_basis as keyof typeof PAY_BASES]}</td>
                   <td className="tabular">{g.units.toLocaleString('en-PH', { maximumFractionDigits: 4 })}</td>
                   <td className="tabular">{fmt(g.revenue_cents)}</td>
