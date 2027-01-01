@@ -370,11 +370,27 @@ export default function RecruitmentPanel({
             Admin-only unified onboarding from ACES Careers Talent Bench. No resumes or private notes are copied.
           </p>
         </div>
-        <div className="segmented" role="tablist" aria-label="Recruitment views">
+        <div
+          className="segmented"
+          role="tablist"
+          aria-label="Recruitment views"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              const next = subTab === 'applicants' ? 'pipeline' : 'applicants';
+              setSubTab(next);
+              const btn = e.currentTarget.querySelector<HTMLButtonElement>(`[data-recruit-tab="${next}"]`);
+              btn?.focus();
+            }
+          }}
+        >
           <button
             type="button"
+            id="recruit-tab-applicants"
+            data-recruit-tab="applicants"
             role="tab"
             aria-selected={subTab === 'applicants'}
+            tabIndex={subTab === 'applicants' ? 0 : -1}
             className={subTab === 'applicants' ? 'selected' : ''}
             onClick={() => setSubTab('applicants')}
           >
@@ -382,8 +398,11 @@ export default function RecruitmentPanel({
           </button>
           <button
             type="button"
+            id="recruit-tab-pipeline"
+            data-recruit-tab="pipeline"
             role="tab"
             aria-selected={subTab === 'pipeline'}
+            tabIndex={subTab === 'pipeline' ? 0 : -1}
             className={subTab === 'pipeline' ? 'selected' : ''}
             onClick={() => setSubTab('pipeline')}
           >
@@ -564,17 +583,19 @@ export default function RecruitmentPanel({
                       <td>
                         {a.appliedRole || 'Talent pool profile'}
                         {a.languageQualifications?.length ? (
-                          <details style={{ maxWidth: 'min(18rem, 70vw)', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                            <summary style={{ cursor: 'pointer', paddingBlock: '12px' }}>
+                          <details className="recruit-qual-details">
+                            <summary className="recruit-qual-summary">
                               Language qualifications ({a.languageQualifications.length})
                             </summary>
-                            {a.languageQualifications.map((q, i) => (
-                              <div key={i} style={{ marginBottom: 12 }}>
-                                <b>{[q.language, q.variety].filter(Boolean).join(' · ')}</b>
-                                <small className="cell-sub">{q.role} · {q.project}</small>
-                                <small className="cell-sub">{q.skills.join(', ')} · {q.date}</small>
-                              </div>
-                            ))}
+                            <div className="recruit-qual-list">
+                              {a.languageQualifications.map((q, i) => (
+                                <div key={i} className="recruit-qual-item">
+                                  <b>{[q.language, q.variety].filter(Boolean).join(' · ')}</b>
+                                  <small className="cell-sub">{q.role} · {q.project}</small>
+                                  <small className="cell-sub">{q.skills.join(', ')} · {q.date}</small>
+                                </div>
+                              ))}
+                            </div>
                           </details>
                         ) : null}
                         <small className="cell-sub">{a.applicationStatus ? humanizeCode(a.applicationStatus) : 'No application'}</small>

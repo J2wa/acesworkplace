@@ -839,7 +839,7 @@ export function Table({
           <thead>
             <tr>
               {selectable && (
-                <th className="z-col-check">
+                <th scope="col" className="z-col-check">
                   <input
                     type="checkbox"
                     aria-label="Select all eligible rows on this page"
@@ -859,7 +859,7 @@ export function Table({
                 const label = humanHeader(k);
                 const nonSortable = k === 'select' || k === 'photo' || k === 'action' || k === 'review';
                 return (
-                  <th key={k} className={k === 'select' || k === 'photo' ? 'z-col-icon' : undefined}>
+                  <th key={k} scope="col" className={k === 'select' || k === 'photo' ? 'z-col-icon' : undefined}>
                     {nonSortable || !label ? (
                       <span className="sr-only">{label || k}</span>
                     ) : (

@@ -795,14 +795,14 @@ export default function QaPerformancePanel({
               </div>
               {reviewerStats.evaluators.length > 0 ? (
                 <div className="table-scroll">
-                  <table className="qa-compact-table">
+                  <table className="qa-compact-table" aria-label="Evaluator performance">
                     <thead>
                       <tr>
-                        <th>Reviewer</th>
-                        <th>Reviews</th>
-                        <th>Avg score</th>
-                        <th>Approval rate</th>
-                        <th>Rev / Esc</th>
+                        <th scope="col">Reviewer</th>
+                        <th scope="col">Reviews</th>
+                        <th scope="col">Avg score</th>
+                        <th scope="col">Approval rate</th>
+                        <th scope="col">Rev / Esc</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -881,14 +881,14 @@ export default function QaPerformancePanel({
             </div>
             {reviewerStats.batches.length > 0 ? (
               <div className="table-scroll">
-                <table className="qa-compact-table">
+                <table className="qa-compact-table" aria-label="Batch quality and sampling progress">
                   <thead>
                     <tr>
-                      <th>Batch</th>
-                      <th>Submitted</th>
-                      <th>Sampling progress</th>
-                      <th>Approval rate</th>
-                      <th>Avg score vs target</th>
+                      <th scope="col">Batch</th>
+                      <th scope="col">Submitted</th>
+                      <th scope="col">Sampling progress</th>
+                      <th scope="col">Approval rate</th>
+                      <th scope="col">Avg score vs target</th>
                     </tr>
                   </thead>
                   <tbody>

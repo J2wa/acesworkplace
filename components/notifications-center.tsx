@@ -272,11 +272,28 @@ export default function NotificationsCenter({
         </section>
       )}
 
-      <div className="notif-tabs" role="tablist" aria-label="Notification views">
+      <div
+        className="notif-tabs"
+        role="tablist"
+        aria-label="Notification views"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const next = tab === 'action' ? 'all' : 'action';
+            setTab(next);
+            const btn = e.currentTarget.querySelector<HTMLButtonElement>(`[data-notif-tab="${next}"]`);
+            btn?.focus();
+          }
+        }}
+      >
         <button
           type="button"
+          id="notif-tab-action"
+          data-notif-tab="action"
           role="tab"
           aria-selected={tab === 'action'}
+          aria-controls="notif-panel-action"
+          tabIndex={tab === 'action' ? 0 : -1}
           className={tab === 'action' ? 'is-active' : undefined}
           onClick={() => setTab('action')}
         >
@@ -285,8 +302,12 @@ export default function NotificationsCenter({
         </button>
         <button
           type="button"
+          id="notif-tab-all"
+          data-notif-tab="all"
           role="tab"
           aria-selected={tab === 'all'}
+          aria-controls="notif-panel-all"
+          tabIndex={tab === 'all' ? 0 : -1}
           className={tab === 'all' ? 'is-active' : undefined}
           onClick={() => setTab('all')}
         >
@@ -296,7 +317,7 @@ export default function NotificationsCenter({
       </div>
 
       {tab === 'action' ? (
-        <div className="notif-action-grid" role="tabpanel" aria-label="Action required inbox">
+        <div id="notif-panel-action" className="notif-action-grid" role="tabpanel" aria-labelledby="notif-tab-action">
           {actionTotal === 0 ? (
             <EmptyState
               compact
@@ -433,7 +454,7 @@ export default function NotificationsCenter({
           )}
         </div>
       ) : (
-        <div role="tabpanel" aria-label="All notifications grouped by project">
+        <div id="notif-panel-all" role="tabpanel" aria-labelledby="notif-tab-all">
           <div className="z-toolbar notif-toolbar">
             <FilterChips
               label="Filter notifications by urgency"

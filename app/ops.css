@@ -3227,6 +3227,14 @@ dialog.onboarding-dialog::backdrop,
   min-width: 0;
 }
 
+@media (min-width: 901px) {
+  .aai-toolbar {
+    display: grid;
+    grid-template-columns: minmax(190px, 1.4fr) repeat(3, minmax(0, 1fr)) auto;
+    align-items: center;
+  }
+}
+
 .aai-search,
 .adir-search,
 .aact-search {
@@ -3245,15 +3253,26 @@ dialog.onboarding-dialog::backdrop,
   min-height: 36px;
   padding: 6px 28px 6px 10px;
   font-size: 12px;
+  width: 100%;
   max-width: 100%;
 }
 
-.aai-account-cell,
-.aai-project-cell {
+.aai-account-cell {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+}
+
+.aai-project-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  white-space: normal;
+  max-width: 240px;
 }
 
 .aai-proj-link {
@@ -3262,6 +3281,7 @@ dialog.onboarding-dialog::backdrop,
   gap: 4px;
   color: var(--accent, #2563eb);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .aai-proj-link:hover {
@@ -3278,6 +3298,7 @@ dialog.onboarding-dialog::backdrop,
   font-size: 11px;
   font-weight: 600;
   color: var(--text);
+  white-space: nowrap;
 }
 
 .aai-assignees {
@@ -3285,17 +3306,110 @@ dialog.onboarding-dialog::backdrop,
   flex-wrap: wrap;
   gap: 5px;
   white-space: normal;
+  max-width: 240px;
 }
 
 .aai-member-chip {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   background: var(--green-soft, #eaf1ff);
   color: var(--accent-strong, #1d4ed8);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.aai-table th,
+.aai-table td {
+  padding: 12px 12px;
+}
+
+.aai-table .record-actions {
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.aai-table .record-actions .button {
+  min-height: 34px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+
+/* Fit Earnings / Payroll breakdown table cleanly on desktop */
+.payroll-breakdown-table th,
+.payroll-breakdown-table td {
+  padding: 10px 7px;
+  font-size: 12px;
+}
+
+.payroll-breakdown-table thead th {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.payroll-breakdown-table td:nth-child(2) {
+  white-space: normal;
+  min-width: 120px;
+  max-width: 190px;
+  overflow-wrap: break-word;
+}
+
+/* Recruitment language qualifications compact pill (PR #52) */
+.recruit-qual-details {
+  margin-top: 6px;
+  max-width: min(20rem, 70vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.recruit-qual-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--green-soft, #eff6ff);
+  color: var(--accent-strong, #1d4ed8);
+  font-size: 11.5px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.recruit-qual-summary::-webkit-details-marker {
+  display: none;
+}
+
+.recruit-qual-summary::after {
+  content: '▾';
+  font-size: 10px;
+}
+
+.recruit-qual-details[open] .recruit-qual-summary::after {
+  content: '▴';
+}
+
+.recruit-qual-list {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--bg));
+}
+
+.recruit-qual-item {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.recruit-qual-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 
 /* Searchable Employee Directory & Quick Profile Side Drawer */
@@ -5333,7 +5447,7 @@ span.ts-missing-flag {
 }
 
 .payroll-tracker-steps li.is-pending .tracker-num {
-  background: #d97706;
+  background: #b45309;
   color: #fff;
 }
 

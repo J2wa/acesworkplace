@@ -106,7 +106,7 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
         </div>
       </section>
       {(totals.unpriced > 0 || pending.unpriced > 0) && (
-        <div className="notice">
+        <div className="notice" role="status">
           Totals and projections exclude work without client rates ({totals.unpriced} approved or paid, {pending.unpriced} pending).
           A Super Admin can price unpaid work in Project management.
         </div>
@@ -124,34 +124,34 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
         <div className="card">
           {projects.length ? (
             <div className="table-scroll">
-              <table className={styles.breakdown} aria-labelledby="project-breakdown">
-                <thead>
-                  <tr>
-                    <th scope="col">Project</th>
-                    <th scope="col">Projected gross profit</th>
-                    <th scope="col">Current gross profit</th>
-                    <th scope="col">Profit from pending</th>
-                    <th scope="col">Projected revenue</th>
-                    <th scope="col">Projected employee pay</th>
+              <table className={styles.breakdown} role="table" aria-label="Projected income by project">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th scope="col" role="columnheader">Project</th>
+                    <th scope="col" role="columnheader">Projected gross profit</th>
+                    <th scope="col" role="columnheader">Current gross profit</th>
+                    <th scope="col" role="columnheader">Profit from pending</th>
+                    <th scope="col" role="columnheader">Projected revenue</th>
+                    <th scope="col" role="columnheader">Projected employee pay</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {projects.map((project: Row) => {
                     const { project_id, approved, pending, projected } = project;
                     const unpriced = approved.unpriced + pending.unpriced;
                     return (
-                      <tr key={project_id}>
-                        <td>
+                      <tr key={project_id} role="row">
+                        <th scope="row" role="rowheader">
                           <strong>{projectNames.get(project_id) ?? 'Project'}</strong>
                           <div className={styles.detail}>
                             {pending.count} pending{unpriced > 0 && ` · ${unpriced} excluded without client rates`}
                           </div>
-                        </td>
-                        <td data-label="Projected gross profit"><strong>{fmt(projected.profit)}</strong></td>
-                        <td data-label="Current gross profit">{fmt(approved.profit)}</td>
-                        <td data-label="Profit from pending">{fmt(pending.profit)}</td>
-                        <td data-label="Projected revenue">{fmt(projected.revenue)}</td>
-                        <td data-label="Projected employee pay">{fmt(projected.pay)}</td>
+                        </th>
+                        <td role="cell" data-label="Projected gross profit"><strong>{fmt(projected.profit)}</strong></td>
+                        <td role="cell" data-label="Current gross profit">{fmt(approved.profit)}</td>
+                        <td role="cell" data-label="Profit from pending">{fmt(pending.profit)}</td>
+                        <td role="cell" data-label="Projected revenue">{fmt(projected.revenue)}</td>
+                        <td role="cell" data-label="Projected employee pay">{fmt(projected.pay)}</td>
                       </tr>
                     );
                   })}
@@ -163,41 +163,46 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
           )}
         </div>
       </section>
-      <div className="section-heading"><h2>Approved and paid work by project</h2></div>
-      <section className="card">
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Project</th>
-                <th>Pay basis</th>
-                <th>Priced units</th>
-                <th>Client revenue</th>
-                <th>Employee pay</th>
-                <th>Gross profit</th>
-                <th>Unpriced lines</th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.map((g: Row) => (
-                <tr key={g.project_id + g.pay_basis}>
-                  <td>{projectNames.get(g.project_id) ?? 'Project'}</td>
-                  <td>{PAY_BASES[g.pay_basis as keyof typeof PAY_BASES]}</td>
-                  <td className="tabular">{g.units.toLocaleString('en-PH', { maximumFractionDigits: 4 })}</td>
-                  <td className="tabular">{fmt(g.revenue_cents)}</td>
-                  <td className="tabular">{fmt(g.employee_cents)}</td>
-                  <td className="tabular">{fmt(g.profit_cents)}</td>
-                  <td className="tabular">{g.unpriced || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <section aria-labelledby="approved-work-breakdown">
+        <div className="section-heading">
+          <h2 id="approved-work-breakdown">Approved and paid work by project</h2>
         </div>
-        {!groups.length && (
-          <div className="empty">
-            <p>No approved or paid work in this selection.</p>
-          </div>
-        )}
+        <div className="card">
+          {groups.length ? (
+            <div className="table-scroll">
+              <table className={styles.approvedTable} role="table" aria-label="Approved and paid work by project">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th scope="col" role="columnheader">Project</th>
+                    <th scope="col" role="columnheader">Pay basis</th>
+                    <th scope="col" role="columnheader">Priced units</th>
+                    <th scope="col" role="columnheader">Client revenue</th>
+                    <th scope="col" role="columnheader">Employee pay</th>
+                    <th scope="col" role="columnheader">Gross profit</th>
+                    <th scope="col" role="columnheader">Unpriced lines</th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {groups.map((g: Row) => (
+                    <tr key={g.project_id + g.pay_basis} role="row">
+                      <th scope="row" role="rowheader">{projectNames.get(g.project_id) ?? 'Project'}</th>
+                      <td role="cell" data-label="Pay basis">{PAY_BASES[g.pay_basis as keyof typeof PAY_BASES]}</td>
+                      <td role="cell" data-label="Priced units" className="tabular">{g.units.toLocaleString('en-PH', { maximumFractionDigits: 4 })}</td>
+                      <td role="cell" data-label="Client revenue" className="tabular">{fmt(g.revenue_cents)}</td>
+                      <td role="cell" data-label="Employee pay" className="tabular">{fmt(g.employee_cents)}</td>
+                      <td role="cell" data-label="Gross profit" className="tabular"><strong>{fmt(g.profit_cents)}</strong></td>
+                      <td role="cell" data-label="Unpriced lines" className="tabular">{g.unpriced || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty">
+              <p>No approved or paid work in this selection.</p>
+            </div>
+          )}
+        </div>
       </section>
     </>
   );

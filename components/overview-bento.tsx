@@ -2570,6 +2570,8 @@ export default function OverviewBento(props: OverviewBentoProps) {
                 <label className="search-box">
                   <Search size={14} />
                   <input
+                    type="search"
+                    aria-label="Search recent tasks"
                     placeholder="Search task ID, person…"
                     value={search}
                     onChange={e => setSearch(e.target.value)}

@@ -727,17 +727,17 @@
 
 .z-pill--success {
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-text);
 }
 
 .z-pill--warning {
   background: var(--warning-soft);
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
 .z-pill--danger {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .z-pill--info {
@@ -1003,14 +1003,14 @@
 }
 
 .zone .z-chip--active b {
-  background: var(--accent);
+  background: var(--primary-bg, #1d4ed8);
   color: #fff;
 }
 
 .zone .z-chip--amber.z-chip--active {
   background: var(--warning-soft);
   border-color: var(--warning);
-  color: var(--warning);
+  color: var(--warning-text);
 }
 
 .zone .z-chip--amber.z-chip--active b {
@@ -2976,8 +2976,12 @@ a.z-compact-row:hover {
   gap: 8px;
 }
 
-.z-finder > button {
+.z-finder > button,
+.z-finder .notif-bell-wrap > button {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 999px;
   height: 38px;
   min-width: 38px;
@@ -2985,6 +2989,11 @@ a.z-compact-row:hover {
   color: var(--text-2);
   padding: 0 10px;
   font-size: 12.5px;
+}
+
+.z-finder .notif-bell-wrap > button {
+  width: 38px;
+  padding: 0;
 }
 
 .z-finder kbd {
@@ -2999,13 +3008,16 @@ a.z-compact-row:hover {
 
 .z-finder b {
   position: absolute;
-  top: -5px;
-  right: -4px;
+  top: 1px;
+  right: 1px;
   background: #235fd7;
   color: #fff;
   border-radius: 18px;
   font-size: 10px;
-  padding: 2px 5px;
+  line-height: 1;
+  min-width: 17px;
+  padding: 3px 5px;
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
 .z-finder dialog {
@@ -3152,6 +3164,7 @@ a.z-compact-row:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
   margin: 10px 0 4px;
   padding-top: 8px;
   border-top: 1px solid var(--line);
@@ -3173,24 +3186,30 @@ a.z-compact-row:hover {
   display: flex;
   align-items: center;
   gap: 4px;
+  width: 100%;
   min-width: 0;
 }
 
-.sidebar-shortcut-row > button:first-child {
-  flex: 1;
+.topnav-shell .sidebar nav .sidebar-shortcut-row > button:first-child {
+  flex: 1 1 auto;
+  width: auto;
   min-width: 0;
 }
 
-.sidebar-shortcut-row > button:first-child span {
+.topnav-shell .sidebar nav .sidebar-shortcut-row > button:first-child span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.sidebar-shortcut-star {
-  flex: 0 0 auto;
+.topnav-shell .sidebar nav .sidebar-shortcut-star {
+  flex: 0 0 28px;
   width: 28px;
+  min-width: 28px;
   height: 28px;
+  padding: 0;
   display: inline-grid;
   place-items: center;
   border-radius: 6px;
@@ -3351,14 +3370,21 @@ a.z-compact-row:hover {
   .sidebar-shortcut-star {
     min-height: 44px;
   }
-  .sidebar-shortcut-star {
+  .topnav-shell .sidebar nav .sidebar-shortcut-star {
+    flex: 0 0 44px;
     width: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .z-finder > button,
+  .z-finder .notif-bell-wrap > button,
   .app-header__left .navigation-toggle {
     min-width: 44px;
     min-height: 44px;
     height: 44px;
+  }
+  .z-finder .notif-bell-wrap > button {
+    width: 44px;
   }
   .app-header__left .navigation-toggle {
     width: 44px;

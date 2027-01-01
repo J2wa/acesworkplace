@@ -3,12 +3,13 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   useCallback,
   type ReactNode,
 } from 'react';
-import { FileText, Send, X } from 'lucide-react';
+import { Download, FileText, Send, X } from 'lucide-react';
 import { api } from './shared';
 import {
   actions,
@@ -88,6 +89,7 @@ function Dialog({
   busy: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
@@ -96,17 +98,20 @@ function Dialog({
   return (
     <dialog
       className="qr qr-modal"
-      aria-label={title}
+      aria-labelledby={titleId}
       ref={ref}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) close();
+      }}
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) close();
       }}
     >
       <header className="qr-line">
-        <h3>{title}</h3>
-        <button aria-label="Close" disabled={busy} onClick={close}>
-          <X size={18} />
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" aria-label="Close" disabled={busy} onClick={close}>
+          <X size={18} aria-hidden="true" />
         </button>
       </header>
       <fieldset disabled={busy}>{children}</fieldset>
@@ -143,16 +148,18 @@ export function QAResults({
     setBoard(data);
     return data as Board;
   }, [p]);
-  const run = async (fn: () => Promise<void>) => {
-    if (busy) return;
+  const run = async (fn: () => Promise<void>): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     setError('');
     setNote('');
     try {
       await fn();
       await refresh();
+      return true;
     } catch (e) {
       setError(message(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -195,12 +202,13 @@ export function QAResults({
   if (view === 'settings')
     return owner ? (
       <section className="qr qr-panel">
-        <h3>QA results</h3>
+        <h2>QA results</h2>
         <p>
           Send private PDF reports for submitted tasks. Turning this off hides saved reports without
           deleting them.
         </p>
         <button
+          type="button"
           disabled={busy}
           onClick={() =>
             run(async () => {
@@ -325,22 +333,23 @@ export function QAResults({
     <QA.Provider value={{ enabled: true, button }}>
       <section className="qr qr-panel">
         <div className="qr-line">
-          <h3>
-            <FileText size={18} />
+          <h2>
+            <FileText size={18} aria-hidden="true" />
             {send || owner || people.some((x) => x.id !== user) ? 'QA results' : 'My QA results'}
-          </h3>
-          <button aria-expanded={open} onClick={() => setOpen(!open)}>
+          </h2>
+          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? 'Collapse' : 'View reports (' + sent.length + ')'}
           </button>
           {send && (
             <button
+              type="button"
               className="z-primary"
               onClick={() => {
                 setError('');
                 setEdits([create()]);
               }}
             >
-              <Send size={15} /> Send QA result
+              <Send size={15} aria-hidden="true" /> Send QA result
             </button>
           )}
         </div>
@@ -352,7 +361,7 @@ export function QAResults({
               {metrics.map(([k, v]) => (
                 <div key={k}>
                   <b>{v}</b>
-                  {k}
+                  <span className="qr-metric-label">{k}</span>
                 </div>
               ))}
             </div>
@@ -378,27 +387,32 @@ export function QAResults({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <button disabled={busy} onClick={() => run(async () => {})}>
+              <button type="button" disabled={busy} onClick={() => run(async () => {})}>
                 Refresh
               </button>
             </div>
             {shown.length === 0 && <p>No matching QA reports.</p>}
-            {shown.map((r) => (
-              <button key={r.id} className="qr-report" onClick={() => show(r)}>
-                <span>
-                  <strong>
-                    {r.name} · {labels(r)}
-                  </strong>
-                  <small>
-                    {date(r.updated)} · v{r.revision} · {r.details.result}
-                    {appeal(r) ? ' · Open appeal' : ''}
-                    {r.mail === 'Failed' ? ' · Email failed' : ''}
-                  </small>
-                </span>
-                <b>{score(r.details.batches)}</b>
-                <span>{status(r)}</span>
-              </button>
-            ))}
+            {shown.map((r) => {
+              const st = status(r);
+              return (
+                <button key={r.id} type="button" className="qr-report" onClick={() => show(r)}>
+                  <span>
+                    <strong className="qr-report-title">
+                      {r.name} · {labels(r)}
+                      {appeal(r) && (
+                        <span className="qr-status-pill is-appeal">Open appeal</span>
+                      )}
+                    </strong>
+                    <small>
+                      {date(r.updated)} · v{r.revision} · {r.details.result}
+                      {r.mail === 'Failed' ? ' · Email failed' : ''}
+                    </small>
+                  </span>
+                  <b className="qr-report-score">{score(r.details.batches)}</b>
+                  <span className={'qr-status-pill is-' + st.toLowerCase()}>{st}</span>
+                </button>
+              );
+            })}
           </>
         )}
       </section>
@@ -476,6 +490,7 @@ function Editor({
 }) {
   const [problem, setProblem] = useState('');
   const [uploadVersion, setUploadVersion] = useState(0);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const first = edits[0],
     locked = !!(first.previous || first.draft);
   const ids = edits.flatMap((item) => item.details.batches.map((t) => t.id));
@@ -508,7 +523,7 @@ function Editor({
   }
   return (
     <>
-      <label>
+      <label className="qr-upload-label">
         {locked ? 'Replacement PDF' : 'Upload one or more PDFs'} · 4 MB each
         <input
           type="file"
@@ -520,7 +535,11 @@ function Editor({
           }}
         />
       </label>
-      {problem && <p role="alert">{problem}</p>}
+      {problem && (
+        <p role="alert" className="qr-error">
+          {problem}
+        </p>
+      )}
       <p>
         Check the suggested batch IDs and recipient against each PDF. A combined report must belong
         to one evaluator.
@@ -556,7 +575,9 @@ function Editor({
             <div className="qr-line">
               <strong>{item.file?.name || draft?.filename || 'Choose a PDF'}</strong>
               {edits.length > 1 && (
-                <button onClick={() => set(edits.filter((_, n) => n !== i))}>Remove PDF</button>
+                <button type="button" onClick={() => set(edits.filter((_, n) => n !== i))}>
+                  Remove PDF
+                </button>
               )}
             </div>
             {!item.previous && (
@@ -594,6 +615,7 @@ function Editor({
                   </strong>
                   {!item.previous && !item.draft && (
                     <button
+                      type="button"
                       onClick={() => edit({ batches: d.batches.filter((x) => x.id !== b.id) })}
                     >
                       Remove
@@ -695,19 +717,33 @@ function Editor({
       )}
       {warning}
       <div className="qr-line qr-footer">
-        {first.draft && (
-          <button
-            onClick={() => {
-              if (confirm('Discard this private draft?')) discard(first.draft!);
-            }}
-          >
-            Discard draft
-          </button>
-        )}
-        <button disabled={!ready} onClick={() => save(false)}>
+        {first.draft &&
+          (confirmDiscard ? (
+            <span className="qr-confirm-bar" role="group" aria-label="Confirm discard draft">
+              <span>Discard this private draft?</span>
+              <button
+                type="button"
+                className="qr-danger"
+                onClick={() => {
+                  setConfirmDiscard(false);
+                  discard(first.draft!);
+                }}
+              >
+                Confirm discard
+              </button>
+              <button type="button" onClick={() => setConfirmDiscard(false)}>
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button type="button" onClick={() => setConfirmDiscard(true)}>
+              Discard draft
+            </button>
+          ))}
+        <button type="button" disabled={!ready} onClick={() => save(false)}>
           Save draft
         </button>
-        <button className="z-primary" disabled={!confirmed} onClick={() => save(true)}>
+        <button type="button" className="z-primary" disabled={!confirmed} onClick={() => save(true)}>
           {edits.length === 1 ? 'Send QA result' : 'Send ' + edits.length + ' reports'}
         </button>
       </div>
@@ -729,7 +765,7 @@ function ReportView({
   user: string;
   reports: Report[];
   send: boolean;
-  act: (type: string, text?: string) => void;
+  act: (type: string, text?: string) => Promise<boolean>;
   revise: () => void;
   show: (r: Report) => void;
 }) {
@@ -737,15 +773,17 @@ function ReportView({
   const d = r.details,
     mine = r.recipient === user,
     prior = reports.find((x) => x.id === r.previous),
-    next = reports.find((x) => x.previous === r.id && x.sent);
+    next = reports.find((x) => x.previous === r.id && x.sent),
+    st = status(r);
   const file = url(p, 'pdf', r.id);
   return (
     <>
       <div className="qr-line">
-        <strong>
+        <strong className="qr-report-title">
           {r.name} · {d.result}
+          {appeal(r) && <span className="qr-status-pill is-appeal">Open appeal</span>}
         </strong>
-        <b>{status(r)}</b>
+        <span className={'qr-status-pill is-' + st.toLowerCase()}>{st}</span>
       </div>
       <p>
         Sent by {r.reviewer} · {date(r.sent!)} PHT
@@ -755,7 +793,7 @@ function ReportView({
           <strong>
             Batch {t.label} · {score([t])}
           </strong>
-          {t.reviewed && (
+          {t.reviewed != null && t.reviewed > 0 && (
             <div>
               {t.reviewed} reviewed · {t.mistakes ?? '—'} confirmed mistakes · {t.replay ?? '—'}{' '}
               awaiting replay
@@ -767,7 +805,10 @@ function ReportView({
       <strong>{d.actions.join(' · ')}</strong>
       {d.deadline && <p>Acknowledge by {d.deadline} (PHT)</p>}
       <div className="qr-line">
-        <a href={file + '&download=1'}>Download {r.filename}</a>
+        <a className="qr-download-btn" href={file + '&download=1'}>
+          <Download size={15} aria-hidden="true" />
+          Download {r.filename}
+        </a>
       </div>
       <Preview source={file} />
       <h4>Report history</h4>
@@ -778,11 +819,25 @@ function ReportView({
       {r.acknowledged && <div>Acknowledged · {date(r.acknowledged)}</div>}
       {r.corrected && <div>Corrections completed · {date(r.corrected)}</div>}
       <div className="qr-line">
-        {prior && <button onClick={() => show(prior)}>Previous version</button>}
-        {next && <button onClick={() => show(next)}>Newer version</button>}
-        {!r.superseded && send && !mine && <button onClick={revise}>Revise report</button>}
+        {prior && (
+          <button type="button" onClick={() => show(prior)}>
+            Previous version
+          </button>
+        )}
+        {next && (
+          <button type="button" onClick={() => show(next)}>
+            Newer version
+          </button>
+        )}
+        {!r.superseded && send && !mine && (
+          <button type="button" onClick={revise}>
+            Revise report
+          </button>
+        )}
         {!r.superseded && send && user === r.sender && ['Pending', 'Failed'].includes(r.mail) && (
-          <button onClick={() => act('retry')}>Retry email</button>
+          <button type="button" onClick={() => void act('retry')}>
+            Retry email
+          </button>
         )}
       </div>
       {r.events.map((e, i) => (
@@ -799,12 +854,14 @@ function ReportView({
           {mine && (
             <div className="qr-line">
               {!r.acknowledged && (
-                <button className="z-primary" onClick={() => act('ack')}>
+                <button type="button" className="z-primary" onClick={() => void act('ack')}>
                   Acknowledge receipt
                 </button>
               )}
               {d.actions.includes(actions[1]) && !r.corrected && (
-                <button onClick={() => act('correct')}>Mark corrections complete</button>
+                <button type="button" onClick={() => void act('correct')}>
+                  Mark corrections complete
+                </button>
               )}
             </div>
           )}
@@ -827,10 +884,11 @@ function ReportView({
               (type) => (
                 <button
                   key={type}
+                  type="button"
                   disabled={!text.trim()}
-                  onClick={() => {
-                    act(type, text);
-                    setText('');
+                  onClick={async () => {
+                    const ok = await act(type, text);
+                    if (ok) setText('');
                   }}
                 >
                   {

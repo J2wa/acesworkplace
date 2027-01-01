@@ -993,7 +993,7 @@ export function Production({
               <Search size={15} aria-hidden="true" />
               <input
                 aria-label="Search review history"
-                placeholder="Search task, reviewer, or feedback"
+                placeholder="Search task or reviewer…"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
               />

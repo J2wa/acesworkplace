@@ -357,14 +357,14 @@ export default function AdminAccountInventory({
         </div>
 
         <div className="table-scroll">
-          <table className="aai-table">
+          <table className="aai-table" aria-label="Work accounts inventory">
             <thead>
               <tr>
-                <th>Account</th>
-                <th>Project &amp; availability</th>
-                <th>Assignees</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th scope="col">Account</th>
+                <th scope="col">Project &amp; availability</th>
+                <th scope="col">Assignees</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -423,8 +423,12 @@ export default function AdminAccountInventory({
                     <td data-label="Actions">
                       <div className="record-actions">
                         {!a.deleted_at && project?.status === 'active' && (
-                          <a className="button row-action" href={path(String(a.project_id), 'accounts')}>
-                            Manage access
+                          <a
+                            className="button row-action"
+                            href={path(String(a.project_id), 'accounts')}
+                            aria-label={`Manage access for ${String(a.name)}`}
+                          >
+                            Manage
                             <ArrowUpRight size={13} aria-hidden="true" />
                           </a>
                         )}

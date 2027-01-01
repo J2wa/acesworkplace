@@ -1,7 +1,22 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+
 export default function Preview({
+  source,
+  onReady,
+}: {
+  source: File | string;
+  onReady?: () => void;
+}) {
+  const sourceKey =
+    typeof source === 'string'
+      ? `url:${source}`
+      : `file:${source.name}:${source.size}:${source.lastModified}`;
+  return <PreviewContent key={sourceKey} source={source} onReady={onReady} />;
+}
+
+function PreviewContent({
   source,
   onReady,
 }: {
@@ -69,22 +84,37 @@ export default function Preview({
     };
   }, [doc, page]);
   if (error)
-    return <p role="alert">Unable to preview this PDF. Check the file or try another browser.</p>;
+    return (
+      <p role="alert" className="qr-error">
+        Unable to preview this PDF. Check the file or try another browser.
+      </p>
+    );
   return (
     <div>
-      <div className="qr-line">
-        <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-          Previous
+      <div className="qr-pdf-bar">
+        <div className="qr-pdf-pager">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            Previous
+          </button>
+          <span className="qr-pdf-page" aria-live="polite">
+            {doc ? `Page ${page} of ${doc.numPages}` : 'Loading PDF…'}
+          </span>
+          <button
+            type="button"
+            disabled={!doc || page >= doc.numPages}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </button>
+        </div>
+        <button type="button" onClick={() => setZoom(!zoom)}>
+          {zoom ? 'Fit width' : 'Zoom in'}
         </button>
-        <span>{doc ? `Page ${page} of ${doc.numPages}` : 'Loading PDF…'}</span>
-        <button disabled={!doc || page >= doc.numPages} onClick={() => setPage(page + 1)}>
-          Next
-        </button>
-        <button onClick={() => setZoom(!zoom)}>{zoom ? 'Fit width' : 'Zoom in'}</button>
       </div>
-      <div className="qr-pages">
+      <div className="qr-pages" tabIndex={0} aria-label="PDF preview viewport">
         <canvas
           ref={canvas}
+          role="img"
           aria-label={'PDF page ' + page}
           style={{ width: zoom ? '200%' : '100%', maxWidth: 'none' }}
         />

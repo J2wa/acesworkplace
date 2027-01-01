@@ -688,18 +688,18 @@ export default function PayrollPanel({
           </div>
         </div>
         <div className="table-scroll">
-          <table className="payroll-breakdown-table">
+          <table className="payroll-breakdown-table" aria-label="Earnings by project, rate, and calculation basis">
             <thead>
               <tr>
-                {isAdmin && <th>Employee</th>}
-                <th>Project</th>
-                <th>Rate &amp; basis</th>
-                <th>Units</th>
-                <th>Pending approval</th>
-                <th>Approved unpaid</th>
-                <th>Paid</th>
-                <th>Estimated</th>
-                {isAdmin && <th>Action</th>}
+                {isAdmin && <th scope="col">Employee</th>}
+                <th scope="col">Project</th>
+                <th scope="col">Rate &amp; basis</th>
+                <th scope="col">Units</th>
+                <th scope="col">Pending approval</th>
+                <th scope="col">Approved unpaid</th>
+                <th scope="col">Paid</th>
+                <th scope="col">Estimated</th>
+                {isAdmin && <th scope="col">Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -817,16 +817,16 @@ export default function PayrollPanel({
       )}
       <section className="card">
         <div className="table-scroll">
-          <table className="invoices-table">
+          <table className="invoices-table" aria-label="Invoices and payment history">
             <thead>
               <tr>
-                <th>Invoice</th>
-                <th>Employee</th>
-                <th>Paid on · PHT (UTC+8)</th>
-                <th>Amount paid</th>
-                <th>Reference</th>
-                <th>Email status</th>
-                <th className="invoice-actions-heading">Actions</th>
+                <th scope="col">Invoice</th>
+                <th scope="col">Employee</th>
+                <th scope="col">Paid on · PHT (UTC+8)</th>
+                <th scope="col">Amount paid</th>
+                <th scope="col">Reference</th>
+                <th scope="col">Email status</th>
+                <th scope="col" className="invoice-actions-heading">Actions</th>
               </tr>
             </thead>
             <tbody>

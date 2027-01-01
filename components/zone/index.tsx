@@ -1660,33 +1660,22 @@ export default function Zone({
             </strong>
           )}
         </div>
-        <div className="z-line" style={{ gap: 8, flexWrap: 'nowrap' }}>
-          {p && (
-            <button
-              type="button"
-              className="z-fav-btn"
-              aria-pressed={favorites.includes(p)}
-              aria-label={favorites.includes(p) ? 'Remove project from favorites' : 'Favorite project'}
-              title={favorites.includes(p) ? 'Remove from favorites' : 'Add to favorites'}
-              onClick={() => setFavorites(toggleFavoriteProject(p))}
+        {!p && (
+          <div className="z-line" style={{ gap: 8, flexWrap: 'nowrap' }}>
+            <select
+              aria-label="Switch project"
+              value={p}
+              onChange={(e) => go('Projects', e.target.value)}
             >
-              <Star size={15} fill={favorites.includes(p) ? 'currentColor' : 'none'} />
-              <span>{favorites.includes(p) ? 'Favorited' : 'Favorite'}</span>
-            </button>
-          )}
-          <select
-            aria-label="Switch project"
-            value={p}
-            onChange={(e) => go('Projects', e.target.value)}
-          >
-            <option value="">Switch project</option>
-            {projects.map((q) => (
-              <option key={q.id} value={q.id}>
-                {q.name}
-              </option>
-            ))}
-          </select>
-        </div>
+              <option value="">Switch project</option>
+              {projects.map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {notice && (

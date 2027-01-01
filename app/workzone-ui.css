@@ -547,22 +547,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  position: relative;
+  min-width: 26px;
+  min-height: 26px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border-radius: 999px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  color: var(--text-2);
   cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
 .help-tip-btn:hover,
 .help-tip-btn:focus-visible,
 .help-tip-btn[aria-expanded="true"] {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-strong, var(--accent));
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .help-tip-popover {
@@ -570,10 +574,10 @@
   bottom: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
-  width: min(260px, calc(100vw - 32px));
-  padding: 9px 11px;
+  width: min(260px, calc(100vw - 24px));
+  padding: 10px 12px;
   border-radius: var(--wz-radius-sm);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong, var(--line));
   background: var(--surface);
   color: var(--text);
   font-size: 12px;
@@ -583,7 +587,12 @@
   letter-spacing: normal;
   white-space: normal;
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
-  z-index: 80;
+  z-index: 120;
+}
+
+.help-tip-popover.is-below {
+  bottom: auto;
+  top: calc(100% + 8px);
 }
 
 [data-theme="dark"] .help-tip-popover {
@@ -677,10 +686,22 @@
     justify-content: center;
   }
 
-  .help-tip-popover {
-    left: auto;
-    right: -12px;
-    transform: none;
+  .help-tip-btn::after {
+    content: '';
+    position: absolute;
+    inset: -9px;
+  }
+
+  .status-tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+    mask-image: linear-gradient(to right, #000 86%, transparent 100%);
+    padding-right: 32px;
+  }
+
+  .status-tabs::-webkit-scrollbar {
+    display: none;
   }
 }
 
