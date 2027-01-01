@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
-import { profitSummary } from '@/lib/profit-core.mjs';
+import { profitProjection } from '@/lib/profit-core.mjs';
 import { PAY_BASES } from '@/lib/core.mjs';
 import {
   NAV_PREFS_EVENT,
@@ -28,16 +28,12 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
   }, []);
 
   const fmt = (cents: number) => formatCurrencyMasked(cents, hideAmounts);
-  const groups = profitSummary(data.profit_rows ?? [], filters);
-  const totals = groups.reduce(
-    (sum: Row, g: Row) => ({
-      revenue: sum.revenue + g.revenue_cents,
-      pay: sum.pay + g.employee_cents,
-      profit: sum.profit + g.profit_cents,
-      unpriced: sum.unpriced + g.unpriced,
-    }),
-    { revenue: 0, pay: 0, profit: 0, unpriced: 0 },
-  );
+  const { groups, approved: totals, pending, projected } = profitProjection(data.profit_rows ?? [], filters);
+  const projectionMetrics = [
+    ['Projected client revenue', projected.revenue, pending.revenue],
+    ['Projected employee pay', projected.pay, pending.pay],
+    ['Projected gross profit', projected.profit, pending.profit],
+  ] as const;
 
   return (
     <>
@@ -54,7 +50,7 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
         </button>
       </div>
       <div className="stats-grid profit-stats">
-        <article className="stat-card">
+        <article className="stat-card min-w-0">
           <div className="stat-label">
             <span className="label-with-tip">
               Client revenue
@@ -64,15 +60,15 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
               />
             </span>
           </div>
-          <div className="stat-value money-value tabular">{fmt(totals.revenue)}</div>
+          <div className="stat-value money-value tabular wrap-anywhere">{fmt(totals.revenue)}</div>
           <div className="stat-foot">Approved and paid work with a client rate</div>
         </article>
-        <article className="stat-card">
+        <article className="stat-card min-w-0">
           <div className="stat-label">Employee pay</div>
-          <div className="stat-value money-value tabular">{fmt(totals.pay)}</div>
+          <div className="stat-value money-value tabular wrap-anywhere">{fmt(totals.pay)}</div>
           <div className="stat-foot">Cost of the same work</div>
         </article>
-        <article className="stat-card">
+        <article className="stat-card min-w-0">
           <div className="stat-label">
             <span className="label-with-tip">
               Company gross profit
@@ -82,18 +78,41 @@ export default function CompanyProfit({ data, filters }: { data: Row; filters: R
               />
             </span>
           </div>
-          <div className="stat-value money-value tabular">{fmt(totals.profit)}</div>
+          <div className="stat-value money-value tabular wrap-anywhere">{fmt(totals.profit)}</div>
           <div className="stat-foot">Client revenue minus employee pay</div>
         </article>
       </div>
-      <p className="earnings-scope">
-        Uses logged rates, including any client or employee rate corrections applied to unpaid work. Revenue is the value of approved work, not client payments received. Gross profit excludes other business expenses.
-      </p>
-      {!!totals.unpriced && (
+      <section aria-labelledby="projected-income">
+        <div className="section-heading">
+          <div>
+            <h2 id="projected-income">Projected income</h2>
+            <p>
+              {pending.count
+                ? `Assumes approval of ${pending.count === 1 ? 'the pending work line' : `all ${pending.count} pending work lines`} in this selection.`
+                : 'No pending work in this selection. Projections match approved totals.'}
+            </p>
+          </div>
+        </div>
+        <div className="stats-grid profit-stats">
+          {projectionMetrics.map(([label, amount, change]) => (
+            <article className="stat-card min-w-0" key={label}>
+              <div className="stat-label">{label}</div>
+              <div className="stat-value money-value tabular wrap-anywhere">{fmt(amount)}</div>
+              <div className="stat-foot"><span className="whitespace-normal wrap-anywhere">{fmt(change)} from pending work</span></div>
+            </article>
+          ))}
+        </div>
+      </section>
+      {(totals.unpriced > 0 || pending.unpriced > 0) && (
         <div className="notice">
-          {totals.unpriced} work line{totals.unpriced === 1 ? '' : 's'} without a captured client rate are excluded from these totals. A Super Admin can price unpaid work in Project management.
+          Totals and projections exclude work without client rates ({totals.unpriced} approved or paid, {pending.unpriced} pending).
+          A Super Admin can price unpaid work in Project management.
         </div>
       )}
+      <p className="earnings-scope">
+        Figures use logged rates and any corrections to unpaid work. Revenue measures work value, not cash received. Gross profit excludes overhead and other business expenses.
+      </p>
+      <div className="section-heading"><h2>Approved and paid work by project</h2></div>
       <section className="card">
         <div className="table-scroll">
           <table>
