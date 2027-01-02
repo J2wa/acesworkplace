@@ -29,6 +29,15 @@ import {
 import { formatManilaDateTime } from '@/lib/status-labels';
 import { api, jump, path, type Row } from './shared';
 
+export type ZoneNotificationFeed = {
+  notices: Row[];
+  seen: number;
+  muted: string[];
+  returnedCount: number;
+  requiredCount: number;
+  loaded: boolean;
+};
+
 export const zoneCache = new Map<string, Row>();
 export function clearZoneCache() {
   zoneCache.clear();
@@ -137,11 +146,13 @@ export function CompanyNotice({
   onUnread,
   onProjects,
   onPosts,
+  onFeed,
   userId,
 }: Pick<Nav, 'go'> & {
   onUnread: (n: number) => void;
   onProjects: (projects: Row[]) => void;
   onPosts?: (posts: Row[]) => void;
+  onFeed?: (feed: ZoneNotificationFeed) => void;
   userId?: string;
 }) {
   const [notice, setNotice] = useState<{ title: string; count: number } | null>(null);
@@ -164,6 +175,12 @@ export function CompanyNotice({
         const readState = userId ? getNotificationReadState(userId) : { readIds: [], unreadIds: [] };
         const notices: Row[] = result.notices ?? [];
         const seen = Number(result.seen ?? 0);
+        const muted: string[] = Array.isArray(result.muted) ? result.muted : [];
+        const returnedCount = Array.isArray(result.returned_tasks) ? result.returned_tasks.length : 0;
+        const requiredCount = Array.isArray(result.posts)
+          ? result.posts.filter((post: Row) => post.required && !post.ack).length
+          : 0;
+        onFeed?.({ notices, seen, muted, returnedCount, requiredCount, loaded: true });
         onUnread(notices.filter((n) => isNoticeUnread(n, seen, readState)).length);
         const required = (result.posts ?? []).filter((n: Row) => n.required && !n.ack);
         const post =
@@ -184,7 +201,7 @@ export function CompanyNotice({
       clearInterval(interval);
       window.removeEventListener('focus', read);
     };
-  }, [onUnread, onProjects, onPosts, userId]);
+  }, [onUnread, onProjects, onPosts, onFeed, userId]);
   if (!notice) return null;
   return (
     <button type="button" className="company-notice" onClick={() => go('Home')}>
@@ -217,28 +234,26 @@ export function Finder({
   unread,
   onUnread,
   labelMap,
+  initialFeed,
+  deferInitialFetch = false,
 }: Nav & {
   pages: string[];
   unread: number;
   onUnread?: (n: number) => void;
   labelMap?: (page: string) => string;
+  initialFeed?: ZoneNotificationFeed | null;
+  deferInitialFetch?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null),
     notifWrapRef = useRef<HTMLDivElement>(null),
     [q, setQ] = useState(''),
     [hits, setHits] = useState<{ term: string; items: Row[] }>({ term: '', items: [] }),
     [notifOpen, setNotifOpen] = useState(false),
-    [notifFeed, setNotifFeed] = useState<{
-      notices: Row[];
-      seen: number;
-      muted: string[];
-      returnedCount: number;
-      requiredCount: number;
-      loaded: boolean;
-    } | null>(null),
+    [notifFeed, setNotifFeed] = useState<ZoneNotificationFeed | null>(null),
     [notifBusy, setNotifBusy] = useState(false),
     [readState, setReadState] = useState<NotificationReadState>({ readIds: [], unreadIds: [] });
 
+  const activeFeed = notifFeed ?? initialFeed ?? null;
   const userId = String(data.user?.id ?? '');
 
   useEffect(() => {
@@ -274,7 +289,7 @@ export function Finder({
   }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || deferInitialFetch) return;
     const controller = new AbortController();
     async function fetchInitial() {
       try {
@@ -299,7 +314,7 @@ export function Finder({
     }
     void fetchInitial();
     return () => controller.abort();
-  }, [userId]);
+  }, [userId, deferInitialFetch]);
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -320,30 +335,30 @@ export function Finder({
   }, [notifOpen]);
 
   const previewItems = useMemo(() => {
-    if (!notifFeed) return [];
-    return notifFeed.notices.map((n): Row & { nid: string; isUnread: boolean } => {
+    if (!activeFeed) return [];
+    return activeFeed.notices.map((n): Row & { nid: string; isUnread: boolean } => {
       const nid = String(n.nid ?? `${String(n.kind)}:${String(n.title)}:${String(n.created)}`);
-      const isUnread = isNoticeUnread({ nid, created: n.created }, notifFeed.seen, readState);
+      const isUnread = isNoticeUnread({ nid, created: n.created }, activeFeed.seen, readState);
       return { ...n, nid, isUnread };
     });
-  }, [notifFeed, readState]);
+  }, [activeFeed, readState]);
 
   const effectiveUnread = useMemo(() => {
-    if (!notifFeed) return unread;
+    if (!activeFeed) return unread;
     return previewItems.filter((n) => n.isUnread).length;
-  }, [notifFeed, previewItems, unread]);
+  }, [activeFeed, previewItems, unread]);
 
   useEffect(() => {
-    if (notifFeed) onUnread?.(effectiveUnread);
-  }, [notifFeed, effectiveUnread, onUnread]);
+    if (activeFeed) onUnread?.(effectiveUnread);
+  }, [activeFeed, effectiveUnread, onUnread]);
 
   async function markAllPreviewRead() {
-    if (!notifFeed || notifBusy) return;
+    if (!activeFeed || notifBusy) return;
     const nids = previewItems.map((n) => n.nid);
     setReadState(markAllNotificationsReadLocal(userId, nids));
     setNotifBusy(true);
     try {
-      await api('', 'preferences', { read: true, muted: notifFeed.muted });
+      await api('', 'preferences', { read: true, muted: activeFeed.muted });
       await loadPreview();
     } catch {
       /* Local read state remains applied. */
@@ -405,7 +420,7 @@ export function Finder({
     setQ('');
     go(x.page, x.id, x.tab);
   }
-  const actionCount = (notifFeed?.returnedCount ?? 0) + (notifFeed?.requiredCount ?? 0);
+  const actionCount = (activeFeed?.returnedCount ?? 0) + (activeFeed?.requiredCount ?? 0);
   const topSix = previewItems.slice(0, 6);
 
   return (
@@ -503,7 +518,7 @@ export function Finder({
             ) : (
               <div className="notif-popover-empty">
                 <Bell size={18} />
-                <span>{notifFeed?.loaded ? 'You’re all caught up.' : 'Loading notifications…'}</span>
+                <span>{activeFeed?.loaded ? 'You’re all caught up.' : 'Loading notifications…'}</span>
               </div>
             )}
             <div className="notif-popover-foot">

@@ -2,10 +2,6 @@ import type { Metadata } from 'next';
 import { Inter, Manrope } from 'next/font/google';
 import Script from 'next/script';
 import './globals.css';
-import './dashboard.css';
-import './zone.css';
-import './ops.css';
-import './workzone-ui.css';
 
 const inter = Inter({
   subsets: ['latin'],

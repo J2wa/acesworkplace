@@ -199,6 +199,12 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
       if (!lightTasks) {
         entries.push({ key: 'workClientRates', s: stmt('SELECT * FROM work_client_rates') });
       }
+      if (optNames.has('wz_links')) {
+        entries.push({ key: 'wzLinks', s: stmt('SELECT project_id FROM wz_links') });
+      }
+      if (optNames.has('wz_staffing')) {
+        entries.push({ key: 'wzStaffing', s: stmt('SELECT DISTINCT ws.project_id FROM wz_staffing ws, json_each(ws.needs)') });
+      }
       if (checkSuperAdmin) {
         entries.push({ key: 'superAdmin', s: stmt('SELECT 1 FROM wz_owner WHERE user_id=?', u.id) });
       }
@@ -353,16 +359,8 @@ export async function snapshot(u: {id:string;role:string;email?:string}, q?: URL
     result.pending_onboarding_user_ids = (rows.pendingOnboarding ?? []).map(r => String(r.id));
 
     const clientRates = rows.clientRates;
-    const linkedProjects = new Set<string>();
-    const staffedProjects = new Set<string>();
-    if (optNames.has('wz_links')) {
-      const lr = await client.execute('SELECT project_id FROM wz_links');
-      for (const r of lr.rows) linkedProjects.add(String(r.project_id));
-    }
-    if (optNames.has('wz_staffing')) {
-      const sr = await client.execute('SELECT DISTINCT ws.project_id FROM wz_staffing ws, json_each(ws.needs)');
-      for (const r of sr.rows) staffedProjects.add(String(r.project_id));
-    }
+    const linkedProjects = new Set<string>((rows.wzLinks ?? []).map(r => String(r.project_id)));
+    const staffedProjects = new Set<string>((rows.wzStaffing ?? []).map(r => String(r.project_id)));
     projects = projects.map(p => {
       const pid = String(p.id);
       const isLinked = linkedProjects.has(pid);

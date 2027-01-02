@@ -42,6 +42,7 @@ import WorkspaceSkeleton from './workspace-skeleton';
 import type {Row} from '@/lib/workspace-row';
 
 const SuperAdminConsole = dynamic(() => import('./super-admin-console'), {
+  ssr: false,
   loading: () => <WorkspaceSkeleton variant="cards" rows={3} />,
 });
 

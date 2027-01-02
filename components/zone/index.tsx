@@ -85,20 +85,20 @@ import {
 export { clearZoneCache, zonePages, locationPage, MobileBottomNav, CompanyNotice, Finder };
 
 const PanelFallback = () => <WorkspaceSkeleton variant="cards" rows={3} />;
-const QAResults = dynamic(() => import('./qa').then(m => m.QAResults), { loading: PanelFallback });
+const QAResults = dynamic(() => import('./qa').then(m => m.QAResults), { ssr: false, loading: PanelFallback });
 const GuidelinePdfViewer = dynamic(() => import('./guideline-pdf').then(m => m.GuidelinePdfViewer), {
   ssr: false,
   loading: PanelFallback,
 });
-const NotificationsCenter = dynamic(() => import('../notifications-center'), { loading: PanelFallback });
-const Production = dynamic(() => import('./production').then(m => m.Production), { loading: PanelFallback });
-const Reports = dynamic(() => import('./production').then(m => m.Reports), { loading: PanelFallback });
-const Importer = dynamic(() => import('./importer'), { loading: PanelFallback });
-const FoundationPanel = dynamic(() => import('./foundation').then(m => m.FoundationPanel), { loading: PanelFallback });
-const ProjectTaskManager = dynamic(() => import('../project-task-manager'), { loading: PanelFallback });
-const ProjectAccounts = dynamic(() => import('../project-accounts'), { loading: PanelFallback });
-const ProjectInvites = dynamic(() => import('../project-invites'), { loading: PanelFallback });
-const TaskClaims = dynamic(() => import('../task-claims'), { loading: PanelFallback });
+const NotificationsCenter = dynamic(() => import('../notifications-center'), { ssr: false, loading: PanelFallback });
+const Production = dynamic(() => import('./production').then(m => m.Production), { ssr: false, loading: PanelFallback });
+const Reports = dynamic(() => import('./production').then(m => m.Reports), { ssr: false, loading: PanelFallback });
+const Importer = dynamic(() => import('./importer'), { ssr: false, loading: PanelFallback });
+const FoundationPanel = dynamic(() => import('./foundation').then(m => m.FoundationPanel), { ssr: false, loading: PanelFallback });
+const ProjectTaskManager = dynamic(() => import('../project-task-manager'), { ssr: false, loading: PanelFallback });
+const ProjectAccounts = dynamic(() => import('../project-accounts'), { ssr: false, loading: PanelFallback });
+const ProjectInvites = dynamic(() => import('../project-invites'), { ssr: false, loading: PanelFallback });
+const TaskClaims = dynamic(() => import('../task-claims'), { ssr: false, loading: PanelFallback });
 
 type Nav = { data: Row; go: (page: string, p?: string, tab?: string) => void };
 

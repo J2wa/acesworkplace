@@ -228,7 +228,7 @@ export async function handle(req: Request) {
         if (path === 'auth/me') {
             const u = await session(req);
             // The authenticated workspace handler initializes its schemas. Keep the identity check lightweight.
-            return json({ preview:process.env.VERCEL_ENV==='preview',user: u, setup: !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: googleEnabled, google_only: false });
+            return json({ preview:process.env.VERCEL_ENV==='preview',user: u, setup: u ? false : !await one('SELECT id FROM users LIMIT 1'), owner_setup: false, google_configured: googleEnabled, google_only: false });
         }
         if (!googleEnabled && (path === 'auth/google' || path === 'auth/google/callback')) fail('Sign in using your email and password.',404);
         if (path === 'auth/setup' && method === 'POST') {
@@ -494,16 +494,19 @@ export async function handle(req: Request) {
         }
         if (path === 'presence' && method === 'POST') { await recordPresence(req,u.id); return json({saved:true}); }
         if (path === 'workspace' && method === 'GET') {
-            const caps = {
+            const baseCaps = {
                 workforceManagedProjects: !preview && realUser.role === 'ADMIN' && workforceEnabled(),
                 unifiedRecruitment: !preview && realUser.role === 'ADMIN' && isUnifiedRecruitmentEnabled(),
                 projectMarketplace: isProjectMarketplaceEnabled(),
-                employeePreview: !preview && isEmployeePreviewEnabled() && Boolean(await superAdmin(realUser)),
             };
             if (preview?.mode === 'generic') {
-                return json(genericPreviewSnapshot(realUser, caps));
+                return json(genericPreviewSnapshot(realUser, { ...baseCaps, employeePreview: false }));
             }
             const snap = await snapshot(u, new URL(req.url).searchParams, { readOnly: Boolean(preview) });
+            const caps = {
+                ...baseCaps,
+                employeePreview: !preview && isEmployeePreviewEnabled() && Boolean(snap.super_admin),
+            };
             return json({
                 ...snap,
                 capabilities: caps,

@@ -70,10 +70,10 @@ export default function Recovery() {
   return <AuthShell brandTitle="Work thoughtfully. Build intelligently."
     brandSubtitle="One unified workspace for tasks, projects, and Asia/Manila working time."
     brandBody={<AuthSignInFeatures />} eyebrow="ACES WORKZONE" title={title} subtitle={subtitle}
-    footer={<p className="auth-footer-note"><Link href="/">Back to sign in</Link></p>}>
+    footer={<p className="auth-footer-note"><Link href="/login">Back to sign in</Link></p>}>
     <div aria-live="polite" className="auth-form">
       {step === 'sent' && <p role="status">Check your spam folder. If the email doesn’t arrive within a few minutes, contact your administrator.</p>}
-      {step === 'done' && <Link className="button primary auth-submit" href="/">Sign in</Link>}
+      {step === 'done' && <Link className="button primary auth-submit" href="/login">Sign in</Link>}
       {(step === 'request' || step === 'reset') &&
         <form className="auth-form" onSubmit={submit}>
           {step === 'request' ?

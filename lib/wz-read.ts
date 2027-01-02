@@ -31,9 +31,12 @@ export async function readZone(c: Context, url: URL) {
   const now = Date.now(),
     scope = [+admin, u.id],
     branch = p ? [p] : scope;
-  const hasUserProfiles = Boolean(
-    (await tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_profiles'")).rows.length,
-  );
+  const needsUserProfiles = Boolean(p) || view === 'Directory' || view === 'Executive';
+  const hasUserProfiles = needsUserProfiles
+    ? Boolean(
+        (await tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_profiles'")).rows.length,
+      )
+    : false;
 
   const queries: { key: string; s: ReturnType<typeof stmt> }[] = [
     {

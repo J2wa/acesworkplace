@@ -403,13 +403,13 @@ export function JoinProject() {
     [busy, setBusy] = useState(false),
     [sent, setSent] = useState(false);
   const continueWith = useCallback(
-    (secret: string) => {
+    (secret: string, target: '/' | '/login' = '/') => {
       try {
         sessionStorage.setItem(pendingKey, secret);
       } catch {
         throw new Error('Open the invitation in a browser with site storage enabled to continue.');
       }
-      router.replace('/');
+      router.replace(target);
     },
     [router],
   );
@@ -418,7 +418,7 @@ export function JoinProject() {
       request<Details>('guest', { action: 'inspect', token: secret }).then((data) => {
         if (!active()) return;
         if (data.next === 'signin' || (data.signedIn && data.match)) {
-          continueWith(secret);
+          continueWith(secret, data.signedIn ? '/' : '/login');
           return;
         }
         setInfo(data);
@@ -435,9 +435,9 @@ export function JoinProject() {
       active = false;
     };
   }, [inspect]);
-  function continueInWorkspace() {
+  function continueInWorkspace(target: '/' | '/login' = '/') {
     try {
-      continueWith(token);
+      continueWith(token, target);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -500,7 +500,7 @@ export function JoinProject() {
             </p>
           ) : (
             <>
-              <button className="button primary" onClick={continueInWorkspace}>
+              <button className="button primary" onClick={() => continueInWorkspace('/login')}>
                 Sign in to Workzone
               </button>
               {info.full ? (

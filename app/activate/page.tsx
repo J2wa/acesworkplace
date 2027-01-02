@@ -90,7 +90,7 @@ export default function Activation() {
         !done ? (
           <p className="auth-footer-note">
             Already activated?{' '}
-            <Link className="auth-link" href="/">
+            <Link className="auth-link" href="/login">
               Sign in
             </Link>
           </p>
@@ -105,7 +105,7 @@ export default function Activation() {
               <span>{status.text}</span>
             </div>
           )}
-          <Link href="/" className="button primary auth-submit">
+          <Link href="/login" className="button primary auth-submit">
             Continue to sign in
             <ArrowRight size={16} aria-hidden="true" />
           </Link>

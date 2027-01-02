@@ -149,7 +149,7 @@ export default function OnboardPage() {
         !done ? (
           <p className="auth-footer-note">
             Already onboarded?{' '}
-            <Link className="auth-link" href="/">
+            <Link className="auth-link" href="/login">
               Sign in to Workzone
             </Link>
           </p>
@@ -175,7 +175,7 @@ export default function OnboardPage() {
                 : 'Email verification synced across Careers and Workzone. Sign in with your existing password to continue.'}
             </span>
           </div>
-          <Link href="/" className="button primary auth-submit">
+          <Link href={done.signedIn ? '/' : '/login'} className="button primary auth-submit">
             {done.signedIn ? 'Continue to onboarding' : 'Sign in to Workzone'}
             <ArrowRight size={16} aria-hidden="true" />
           </Link>
