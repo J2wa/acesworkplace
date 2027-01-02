@@ -1,4 +1,5 @@
 'use client';
+import dynamic from 'next/dynamic';
 import { path } from './zone/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -35,10 +36,14 @@ import {
   projectStatusTone,
 } from '@/lib/project-display';
 import { formatCurrencyMasked } from '@/lib/status-labels';
-import { ClaimBadge } from './task-claims';
-import SuperAdminConsole from './super-admin-console';
+import { ClaimBadge } from './claim-badge';
+import WorkspaceSkeleton from './workspace-skeleton';
 
 import type {Row} from '@/lib/workspace-row';
+
+const SuperAdminConsole = dynamic(() => import('./super-admin-console'), {
+  loading: () => <WorkspaceSkeleton variant="cards" rows={3} />,
+});
 
 const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   'current-work': 'Current work & deadlines',

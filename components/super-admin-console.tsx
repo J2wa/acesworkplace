@@ -26,7 +26,7 @@ import {
   saveManagementFilter,
   type SavedManagementFilter,
 } from '@/lib/nav-preferences';
-import { classifyAccountStatus } from './admin-account-inventory';
+import { classifyAccountStatus } from '@/lib/account-status';
 import AdminDirectoryPanel, { type PayoutStatusEntry, type PresenceEntry } from './admin-directory';
 import AdminActivityPanel from './admin-activity-panel';
 import HelpTip from './help-tip';

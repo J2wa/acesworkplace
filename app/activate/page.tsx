@@ -1,5 +1,6 @@
 'use client';
 
+import '@/app/auth.css';
 import Link from 'next/link';
 import { useState, useSyncExternalStore } from 'react';
 import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';

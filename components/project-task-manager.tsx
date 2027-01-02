@@ -37,7 +37,7 @@ import {
 } from '@/lib/nav-preferences';
 import { formatManilaDate, formatTaskPaymentStatus, formatTaskQaStatus } from '@/lib/status-labels';
 import type { Row } from '@/lib/workspace-row';
-import { ClaimBadge } from './task-claims';
+import { ClaimBadge } from './claim-badge';
 import LoadingStatus from './loading-status';
 import StatusBadge from './status-badge';
 import TaskBulkActionDialog from './task-bulk-action-dialog';

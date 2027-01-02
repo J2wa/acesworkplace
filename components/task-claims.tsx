@@ -9,11 +9,8 @@ export type ClaimRow={task_notes?:string;english_subtitles?:number|null;extensio
 type Project={work_url?:string;work_enabled?:number;pay_basis?:string;id:string;name:string;claiming_enabled?:number;claim_max_active?:number;status:string;deleted_at?:number};
 type Account={id:string;project_id:string;name:string;active:number;deleted_at?:number};
 type Props={pool:ClaimRow[];projects:Project[];accounts:Account[];users:{id:string;name:string}[];userId:string;isAdmin:boolean;now:number;mutate:(path:string,body:Record<string,unknown>)=>Promise<unknown>;reload:()=>Promise<void>;onDelegate:()=>void};
-export const claimDate=(ms:number|null)=>ms===null?'—':new Date(ms).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'});
-export function ClaimBadge({deadline,status,overdue,now}:{deadline:number;status:string;overdue:number;now:number}){
- const left=deadline-now,completed=status==='COMPLETED';
- return <span className={'claim-badge '+(!completed&&(overdue||left<7200000)?'claim-urgent':'')}><b>{completed?'Claim submitted':overdue||left<=0?'Claim overdue':'Claimed'}</b><small>{completed?'Countdown stopped':left>0?duration(Math.ceil(left/1000))+' remaining':'Awaiting server expiry review'} · {claimDate(deadline)} PHT (UTC+8)</small></span>;
-}
+import { ClaimBadge, claimDate } from './claim-badge';
+export { ClaimBadge, claimDate };
 export default function TaskClaims({pool,projects,accounts,users,userId,isAdmin,now,mutate,reload,onDelegate}:Props){
  const [inputs,setInputs]=useState([{id:'',duration:'0:00:00',subtitles:false}]);
  const [showImport,setShowImport]=useState(false),[query,setQuery]=useState('');

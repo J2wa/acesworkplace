@@ -25,13 +25,6 @@ type Details = {
   full: boolean;
 };
 const pendingKey = 'workzone.projectInvite';
-function pendingToken() {
-  try {
-    return sessionStorage.getItem(pendingKey);
-  } catch {
-    return null;
-  }
-}
 class InviteConflict extends Error {}
 async function request<T>(route: string, body: object): Promise<T> {
   const r = await fetch('/api/project-invites/' + route, {
@@ -397,93 +390,7 @@ function InviteForm({ projectId, name, close }: { projectId: string; name: strin
   );
 }
 
-export function InviteSignInNotice() {
-  const [name, setName] = useState('');
-  useEffect(() => {
-    const token = pendingToken();
-    if (!token) return;
-    let current = true;
-    request<Details>('guest', { action: 'inspect', token })
-      .then((data) => {
-        if (current && !data.signedIn) setName(data.name);
-      })
-      .catch(() => {
-        /* Ordinary sign-in stays available if the invite has expired. */
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
-  if (!name) return null;
-  return (
-    <div className={styles.signIn} role="status">
-      <strong>Invitation to {name}</strong>
-      Sign in with the invited email, then select Join project. Your other projects stay assigned.
-    </div>
-  );
-}
-
-export function PendingInvite() {
-  const router = useRouter();
-  const [pending, setPending] = useState<{ token: string; name: string }>();
-  const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const token = pendingToken();
-    if (!token) return;
-    let current = true;
-    request<Details>('guest', { action: 'inspect', token })
-      .then((info) => {
-        if (current && info.match && info.signedIn) setPending({ token, name: info.name });
-        else if (current) setError('Sign in with the invited email to join this project.');
-      })
-      .catch((e) => {
-        if (current) setError(e.message);
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
-  if (!pending && !error) return null;
-  return (
-    <section className={styles.banner}>
-      {pending && (
-        <>
-          <strong>Invitation to {pending.name}</strong>
-          <button
-            className="button primary"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const data = await request<{ projectId: string }>('accept', { token: pending.token });
-                sessionStorage.removeItem(pendingKey);
-                router.push('/projects/' + encodeURIComponent(data.projectId));
-              } catch (e) {
-                setError((e as Error).message);
-                setBusy(false);
-              }
-            }}
-          >
-            Join project
-          </button>
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
-      <button
-        className="button"
-        disabled={busy}
-        onClick={() => {
-          sessionStorage.removeItem(pendingKey);
-          setPending(undefined);
-          setError('');
-        }}
-      >
-        Dismiss
-      </button>
-    </section>
-  );
-}
+export { InviteSignInNotice, PendingInvite } from './invite-notices';
 
 export function JoinProject() {
   const router = useRouter();

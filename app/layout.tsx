@@ -4,7 +4,6 @@ import Script from 'next/script';
 import './globals.css';
 import './dashboard.css';
 import './zone.css';
-import './auth.css';
 import './ops.css';
 import './workzone-ui.css';
 

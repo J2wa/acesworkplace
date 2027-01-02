@@ -4,28 +4,20 @@ import { useState } from 'react';
 import { day, PAY_BASES } from '@/lib/core.mjs';
 import type { Row } from '@/lib/workspace-row';
 
-type Scope = {mode:'future'|'unpaid'|'from';from?:string};
-export type PricingChoice = {
-  employee:Scope;
-  client:Scope;
-  preview?: {key:string;revision:string;summary:Row};
-};
-export const futureOnly:PricingChoice={employee:{mode:'future'},client:{mode:'future'}};
-export const needsPreview=(choice:PricingChoice)=>choice.client.mode!=='future'||choice.employee.mode!=='future';
+import {
+  futureOnly,
+  needsPreview,
+  pricingRequest,
+  validPreview,
+  type PricingChoice,
+  type PricingScope as Scope,
+} from '@/lib/project-pricing-utils';
+export { futureOnly, needsPreview, pricingRequest, validPreview, type PricingChoice };
 const labels={future:'Future entries only',unpaid:'All existing unpaid entries',from:'Unpaid entries from a date'};
 const money=(n:number|null)=>n==null?'Unpriced':(n/100).toLocaleString('en-PH',{style:'currency',currency:'PHP'});
-const cents=(value:unknown)=>value===''||value==null?null:Math.round(Number(value)*100);
 const describe=(s:Scope)=>labels[s.mode]+(s.from?' · '+s.from:'');
 const prior=(rates:(number|null)[]|undefined,fallback:number|null)=>
   !rates?.length?money(fallback):rates.length>3?'Multiple rates':rates.map(money).join(', ');
-
-export function pricingRequest(form:Row,choice:PricingChoice) {
-  return {id:form.id,basis:form.pay_basis,rate:cents(form.client_rate),scope:choice.client,
-    employeeRate:choice.employee.mode==='future'?undefined:cents(form.rate),employeeScope:choice.employee};
-}
-export function validPreview(form:Row,choice:PricingChoice) {
-  return choice.preview?.key===JSON.stringify(pricingRequest(form,choice)) ? choice.preview : undefined;
-}
 
 function RateSummary({row}:{row:Row}) {
   const employee=row.employeeScope && (row.employeeScope.mode!=='future'||(row.employeeRate!=null&&row.employeeRate!==row.previousEmployee));

@@ -1,6 +1,8 @@
 'use client';
+import '@/app/auth.css';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import Zone,{Finder,zonePages,locationPage,CompanyNotice,MobileBottomNav,clearZoneCache} from '@/components/zone';
+import { Finder, zonePages, locationPage, CompanyNotice, MobileBottomNav, clearZoneCache } from '@/components/zone/shell';
 import {fieldNames} from '@/lib/wz-common';
 import {jump,path} from '@/components/zone/shared';
 import {Home,Bell,Library,Building2,Contact,Upload,ChartColumn,Star,Receipt,KeyRound,Megaphone} from 'lucide-react';
@@ -37,17 +39,10 @@ import { formatManilaDate, formatTaskPaymentStatus, formatTaskQaStatus, formatTi
 import StatusBadge from '@/components/status-badge';
 import TaskTableControls from '@/components/task-table-controls';
 import FloatingTimer from '@/components/floating-timer';
-import TimesheetsPanel from '@/components/timesheets-panel';
 import { getBlockedActionMessage, getProjectCategoryKind } from '@/lib/project-display';
-import ProfileContracts, { EmployeeOnboarding } from '@/components/profile-contracts';
-import ProjectAccounts from '@/components/project-accounts';
-import MyWorkAccounts from '@/components/my-work-accounts';
 import ProjectActions from '@/components/project-actions';
-import AccountCredentials from '@/components/account-credentials';
-import TaskClaims, {ClaimBadge} from '@/components/task-claims';
+import { ClaimBadge } from '@/components/claim-badge';
 import { taskMutationReason } from '@/lib/task-eligibility.mjs';
-import TaskDeleteDialog from '@/components/task-delete-dialog';
-import TaskBulkActionDialog from '@/components/task-bulk-action-dialog';
 import ActionDialog from '@/components/action-dialog';
 import WorkspaceSkeleton from '@/components/workspace-skeleton';
 import UserPresence, {PresenceHeartbeat} from '@/components/user-presence';
@@ -57,27 +52,44 @@ import { downloadFile } from '@/lib/download-file';
 import { datePreset } from '@/lib/date-presets.mjs';
 import { Fragment, useEffect, useState, useMemo, useRef } from 'react';
 import { FileText, LayoutDashboard, ListChecks, Clock3, FolderKanban, Users, Wallet, Settings, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, Download, Play, Square, Check, CheckCheck, X, Sun, Moon, ArrowRight, LogOut, FileSpreadsheet, History, SlidersHorizontal, CalendarDays, HelpCircle, Timer, PanelLeftClose, Menu, ShieldCheck, AlertCircle, RefreshCw, ArrowDownUp, Video, Trash2, Archive, Database, Ban, RotateCcw, UserPlus, WifiOff, Headphones, Image as ImageIcon } from 'lucide-react';
-import { day, midnight, weekStart, addDays, duration, parseDuration, payrollRows, PAY_BASES, allocateTaskTime, hours, STATUSES, splitDays, duplicateEntry, overlaps, csv, xlsx } from '@/lib/core.mjs';
-import { demoData } from '@/lib/demo.mjs';
+import { day, midnight, weekStart, addDays, duration, parseDuration, payrollRows, PAY_BASES, allocateTaskTime, hours, STATUSES, splitDays, duplicateEntry, overlaps } from '@/lib/core.mjs';
 import { restoreWorkspace } from '@/lib/workspace-session.mjs';
-import BulkTaskEntry from '@/components/bulk-task-entry';
-import ArchiveAction from '@/components/archive-action';
-import ProjectPricing, { futureOnly, needsPreview, pricingRequest, validPreview, type PricingChoice } from '@/components/project-pricing';
-import CompanyProfit from '@/components/company-profit';
-import PayrollPanel from '@/components/payroll-panel';
-import OverviewBento from '@/components/overview-bento';
-import EmployeeTaskArchive from '@/components/employee-task-archive';
-import DatabaseHealth from '@/components/database-health';
-import RecruitmentPanel from '@/components/recruitment-panel';
-import ProjectInvites, { InviteSignInNotice, PendingInvite } from '@/components/project-invites';
-import ProjectTeamTab from '@/components/project-team-tab';
-import DirectAssignmentModal from '@/components/direct-assignment-modal';
-import AdminAccountInventory, { classifyAccountStatus } from '@/components/admin-account-inventory';
-import AdminDirectoryPanel, { type PresenceEntry } from '@/components/admin-directory';
-import { AvailableProjectsView, ProjectMarketplaceAdmin } from '@/components/marketplace-panel';
+import { futureOnly, needsPreview, pricingRequest, validPreview, type PricingChoice } from '@/lib/project-pricing-utils';
+import { InviteSignInNotice, PendingInvite } from '@/components/invite-notices';
+import { classifyAccountStatus } from '@/lib/account-status';
+import type { PresenceEntry } from '@/components/admin-directory';
 import { Briefcase, Eye } from 'lucide-react';
 import { AuthShell, AuthSignInFeatures, PasswordInput } from '@/components/auth-shell';
 import type {Row} from '@/lib/workspace-row';
+
+const PageFallback = () => <WorkspaceSkeleton variant="page" rows={4} />;
+const PanelFallback = () => <WorkspaceSkeleton variant="cards" rows={3} />;
+const Zone = dynamic(() => import('@/components/zone'), { loading: PageFallback });
+const OverviewBento = dynamic(() => import('@/components/overview-bento'), { loading: PageFallback });
+const TimesheetsPanel = dynamic(() => import('@/components/timesheets-panel'), { loading: PageFallback });
+const PayrollPanel = dynamic(() => import('@/components/payroll-panel'), { loading: PageFallback });
+const CompanyProfit = dynamic(() => import('@/components/company-profit'), { loading: PageFallback });
+const ProfileContracts = dynamic(() => import('@/components/profile-contracts'), { loading: PageFallback });
+const EmployeeOnboarding = dynamic(() => import('@/components/profile-contracts').then(m => m.EmployeeOnboarding), { loading: PageFallback });
+const RecruitmentPanel = dynamic(() => import('@/components/recruitment-panel'), { loading: PanelFallback });
+const AdminDirectoryPanel = dynamic(() => import('@/components/admin-directory'), { loading: PanelFallback });
+const AdminAccountInventory = dynamic(() => import('@/components/admin-account-inventory'), { loading: PanelFallback });
+const ProjectAccounts = dynamic(() => import('@/components/project-accounts'), { loading: PanelFallback });
+const MyWorkAccounts = dynamic(() => import('@/components/my-work-accounts'), { loading: PanelFallback });
+const AccountCredentials = dynamic(() => import('@/components/account-credentials'), { loading: () => null });
+const TaskClaims = dynamic(() => import('@/components/task-claims'), { loading: PanelFallback });
+const BulkTaskEntry = dynamic(() => import('@/components/bulk-task-entry'), { loading: () => null });
+const DirectAssignmentModal = dynamic(() => import('@/components/direct-assignment-modal'), { loading: () => null });
+const ProjectTeamTab = dynamic(() => import('@/components/project-team-tab'), { loading: PanelFallback });
+const ProjectInvites = dynamic(() => import('@/components/project-invites'), { loading: PanelFallback });
+const ProjectPricing = dynamic(() => import('@/components/project-pricing'), { loading: () => null });
+const AvailableProjectsView = dynamic(() => import('@/components/marketplace-panel').then(m => m.AvailableProjectsView), { loading: PageFallback });
+const ProjectMarketplaceAdmin = dynamic(() => import('@/components/marketplace-panel').then(m => m.ProjectMarketplaceAdmin), { loading: PanelFallback });
+const EmployeeTaskArchive = dynamic(() => import('@/components/employee-task-archive'), { loading: PageFallback });
+const DatabaseHealth = dynamic(() => import('@/components/database-health'), { loading: PageFallback });
+const TaskDeleteDialog = dynamic(() => import('@/components/task-delete-dialog'), { loading: () => null });
+const TaskBulkActionDialog = dynamic(() => import('@/components/task-bulk-action-dialog'), { loading: () => null });
+const ArchiveAction = dynamic(() => import('@/components/archive-action'), { loading: () => null });
 const nav = [
     ['Overview', LayoutDashboard], ['Super Admin', ShieldCheck], ['Task log', ListChecks], ['Timesheets', Clock3],
     ['Projects', FolderKanban], ['Available projects', Briefcase], ['Calendar', CalendarDays], ['Payroll', Wallet], ['Home', Home],
@@ -158,6 +170,7 @@ export default function Workhub() {
     const workspaceUrl = lightTaskPage ? '/api/workspace?view=tasks' : '/api/workspace?' + new URLSearchParams({scope:['Home','Executive','Overview','Timesheets'].includes(page)?'1':'0',from:page==='Executive'?financeRange.from:filters.from,to:page==='Executive'?financeRange.to:filters.to,week}).toString();
     const workspaceUrlRef = useRef(workspaceUrl);
     workspaceUrlRef.current = workspaceUrl;
+    const lastRestoredUrlRef = useRef<string | null>(null);
     const [updateMessage, setUpdateMessage] = useState('');
     const [isOffline, setIsOffline] = useState(false);
     const [timeDeleteTarget, setTimeDeleteTarget] = useState<Row | null>(null);
@@ -182,7 +195,15 @@ export default function Workhub() {
     }), []);
     useEffect(() => {
         if (mode !== 'live') return;
-        const updates = startWorkspaceUpdates({ refresh: () => workspaceRefresh.refresh(true), visible: () => document.visibilityState === 'visible', report: setUpdateMessage });
+        const updates = startWorkspaceUpdates({
+            refresh: () => workspaceRefresh.refresh(true),
+            visible: () => document.visibilityState === 'visible',
+            report: setUpdateMessage,
+            initialDelay: 20000,
+            intervalMs: 20000,
+            maxDelayMs: 60000,
+            hiddenDelayMs: 60000,
+        });
         const resume = () => { void updates.retry(); };
         window.addEventListener('focus', resume);
         window.addEventListener('online', resume);
@@ -190,7 +211,12 @@ export default function Workhub() {
         return () => { updates.stop(); workspaceRefresh.invalidate(); window.removeEventListener('focus', resume); window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume); };
     }, [mode, data?.user?.id, workspaceRefresh]);
     useEffect(() => {
-        if(mode === 'live') void workspaceRefresh.refresh().catch(error=>setError(error.message));
+        if (mode !== 'live') return;
+        if (lastRestoredUrlRef.current === workspaceUrl) {
+            lastRestoredUrlRef.current = null;
+            return;
+        }
+        void workspaceRefresh.refresh().catch(error => setError(error.message));
     }, [workspaceUrl, mode, workspaceRefresh]);
     const [period, setPeriod] = useState('week');
     function applyPeriod(value:string) { setPeriod(value); if(value!=='custom') setFilters(previous=>({...previous,...datePreset(value)})); }
@@ -264,10 +290,12 @@ export default function Workhub() {
         let cancelled = false;
         setMode('loading');
         setSessionError('');
-        restoreWorkspace(fetch,workspaceUrlRef.current).then(({ auth: restoredAuth, data: workspace }) => {
+        const targetUrl = workspaceUrlRef.current;
+        restoreWorkspace(fetch, targetUrl).then(({ auth: restoredAuth, data: workspace }) => {
             if (cancelled) return;
             setAuth(restoredAuth);
             setData(workspace);
+            lastRestoredUrlRef.current = workspace ? targetUrl : null;
             setMode(workspace ? 'live' : 'demo');
         }).catch((cause: unknown) => {
             if (cancelled) return;
@@ -283,9 +311,13 @@ export default function Workhub() {
             setDark(initialDark);
             document.documentElement.dataset.theme = initialDark ? 'dark' : 'light';
         } catch { }
-        const tick = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(tick);
     }, []);
+    const hasActiveTimer = mode === 'live' && Boolean(data?.times?.some((t: Row) => t.user_id === data?.user?.id && !t.end_ms));
+    useEffect(() => {
+        if (mode !== 'live') return;
+        const tick = setInterval(() => setNow(Date.now()), hasActiveTimer ? 1000 : 30000);
+        return () => clearInterval(tick);
+    }, [mode, hasActiveTimer]);
     function toggleTheme() {
         const next = !dark;
         setDark(next);
@@ -1067,7 +1099,7 @@ export default function Workhub() {
     else if(kind === 'payroll')
         rows = [['DATE','EMPLOYEE','PROJECT','PAY BASIS','UNITS','RATE (PHP)','ESTIMATED PAY (PHP)','APPROVED PAY (PHP)'], ...payRows.map((r:Row)=>[r.date,person(r.user_id),project(r.project_id)?.name,r.pay_basis,r.units,r.rate_cents/100,r.cents/100,r.approved_cents/100])];
     else
-        rows = [['DATE', 'ANNOTATOR', 'PROJECT', 'HOURS', 'HOURLY RATE (PHP)', 'GROSS PAY (PHP)', 'TIMESHEET STATUS'], ...filteredTime.filter((t: Row) => t.end_ms).map((t: Row) => [t.date, person(t.user_id), project(t.project_id)?.name, Number(hours(t.seconds)), t.rate_cents / 100, Number((t.seconds / 3600 * t.rate_cents / 100).toFixed(2)), data?.sheets.find((s: Row) => s.user_id === t.user_id && s.week_start === weekStart(t.date))?.status ?? 'DRAFT'])]; const summary = [['STATUS', 'TASK COUNT'], ...STATUSES.map(s => [s, tasks.filter((t: Row) => t.status === s).length])]; const blob = new Blob([format === 'csv' ? csv(rows) : xlsx([{ name: 'Entries', rows }, ...(kind === 'tasks' ? [{ name: 'Summary', rows: summary }] : [])])], { type: format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = `aces-${kind}-demo.${format}`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setToast('Exported'); }
+        rows = [['DATE', 'ANNOTATOR', 'PROJECT', 'HOURS', 'HOURLY RATE (PHP)', 'GROSS PAY (PHP)', 'TIMESHEET STATUS'], ...filteredTime.filter((t: Row) => t.end_ms).map((t: Row) => [t.date, person(t.user_id), project(t.project_id)?.name, Number(hours(t.seconds)), t.rate_cents / 100, Number((t.seconds / 3600 * t.rate_cents / 100).toFixed(2)), data?.sheets.find((s: Row) => s.user_id === t.user_id && s.week_start === weekStart(t.date))?.status ?? 'DRAFT'])]; const summary = [['STATUS', 'TASK COUNT'], ...STATUSES.map(s => [s, tasks.filter((t: Row) => t.status === s).length])]; const { csv, xlsx } = await import('@/lib/core.mjs'); const blob = new Blob([format === 'csv' ? csv(rows) : xlsx([{ name: 'Entries', rows }, ...(kind === 'tasks' ? [{ name: 'Summary', rows: summary }] : [])])], { type: format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = `aces-${kind}-demo.${format}`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setToast('Exported'); }
     async function showAudit(task?: Row) { setError(''); setModal({ type: 'audit' }); if (String(mode) === 'demo') {
         setAuditRows((data?.audit ?? []).filter((a: Row) => !task || a.entity_id === task.id));
         return;
@@ -1095,7 +1127,7 @@ export default function Workhub() {
     async function signOut() { setBusy(true); try { const r = await fetch('/api/auth/logout', {method:'POST'}); if (!r.ok) throw new Error('Sign out failed. Please try again.'); clearZoneCache(); setMode('demo'); setData(null);go('Overview'); setAuth({...auth,user:null}); setModal(null); setForm({}); setError(''); } catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};setError(e.message);} finally {setBusy(false);} }
     if (mode === 'loading') return <main className="loading auth-loading" role="status"><aces-logo className="aces-logo" size="128" theme={dark ? 'dark' : 'light'} loading="" data-animate="none"/><LoadingStatus>Opening Workzone…</LoadingStatus></main>;
     if (mode === 'unavailable') return <AuthShell dark={dark} onToggleTheme={toggleTheme} brandTitle="Work thoughtfully. Build intelligently." brandSubtitle="One unified workspace for tasks, projects, and Asia/Manila working time." brandBody={<AuthSignInFeatures />} eyebrow="ACES INTELLIGENCE" title="Unable to open Workzone"><div className="auth-alert is-error" role="alert"><AlertCircle size={16} aria-hidden="true"/><span>{sessionError}</span></div><button className="button primary auth-submit" onClick={() => setRestoreAttempt(attempt => attempt + 1)}>Try again<RefreshCw size={16}/></button></AuthShell>;
-    if (mode !== 'live') return <AuthShell dark={dark} onToggleTheme={toggleTheme} brandTitle="Work thoughtfully. Build intelligently." brandSubtitle="One unified workspace for tasks, projects, and Asia/Manila working time." brandBody={<AuthSignInFeatures />} eyebrow="ACES INTELLIGENCE" title="Welcome to Workzone" subtitle="Sign in to manage your tasks, projects, and working hours." notice={auth.preview ? 'Isolated review · Use test data only. Changes reset when the server restarts.' : undefined} footer={<p className="auth-footer-note">Access is managed by your administrator.<br/>All working time uses Asia/Manila (UTC+08).</p>}><form className="auth-form" onSubmit={async e=>{e.preventDefault();setBusy(true);setError('');try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});const j =await r.json();if(!r.ok)throw new Error(j.error);await reload();setAuth({...auth,user:j.user});setMode('live');setForm({});}catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};setError(e.message);}finally{setBusy(false);}}}><InviteSignInNotice/><label className="field auth-field">Email address<input type="email" required autoComplete="username" placeholder="name@company.com" value={form.email ?? ''} onChange={e => update('email', e.target.value)}/></label><PasswordInput label="Password" required autoComplete="current-password" placeholder="Enter your password" value={form.password ?? ''} onChange={v => update('password', v)} disabled={busy}/><a href="/reset-password" className="auth-forgot-link">Forgot password?</a><button className="button primary auth-submit" disabled={busy} type="submit">{busy?<LoadingStatus>Signing in…</LoadingStatus>:<>Sign in<ArrowRight size={16}/></>}</button>{error&&<div role="alert" className="auth-alert is-error"><AlertCircle size={16} aria-hidden="true"/><span>{error}</span></div>}</form></AuthShell>;
+    if (mode !== 'live') return <AuthShell dark={dark} onToggleTheme={toggleTheme} brandTitle="Work thoughtfully. Build intelligently." brandSubtitle="One unified workspace for tasks, projects, and Asia/Manila working time." brandBody={<AuthSignInFeatures />} eyebrow="ACES INTELLIGENCE" title="Welcome to Workzone" subtitle="Sign in to manage your tasks, projects, and working hours." notice={auth.preview ? 'Isolated review · Use test data only. Changes reset when the server restarts.' : undefined} footer={<p className="auth-footer-note">Access is managed by your administrator.<br/>All working time uses Asia/Manila (UTC+08).</p>}><form className="auth-form" onSubmit={async e=>{e.preventDefault();setBusy(true);setError('');try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});const j =await r.json();if(!r.ok)throw new Error(j.error);await reload();lastRestoredUrlRef.current=workspaceUrlRef.current;setAuth({...auth,user:j.user});setMode('live');setForm({});}catch (cause) { const e=cause as Error & {duplicate?:boolean;existing_id?:string;existing?:Row};setError(e.message);}finally{setBusy(false);}}}><InviteSignInNotice/><label className="field auth-field">Email address<input type="email" required autoComplete="username" placeholder="name@company.com" value={form.email ?? ''} onChange={e => update('email', e.target.value)}/></label><PasswordInput label="Password" required autoComplete="current-password" placeholder="Enter your password" value={form.password ?? ''} onChange={v => update('password', v)} disabled={busy}/><a href="/reset-password" className="auth-forgot-link">Forgot password?</a><button className="button primary auth-submit" disabled={busy} type="submit">{busy?<LoadingStatus>Signing in…</LoadingStatus>:<>Sign in<ArrowRight size={16}/></>}</button>{error&&<div role="alert" className="auth-alert is-error"><AlertCircle size={16} aria-hidden="true"/><span>{error}</span></div>}</form></AuthShell>;
     if (!data)
         return <div className="loading" style={{ maxWidth: 1120, margin: '0 auto', padding: '32px 20px' }}><WorkspaceSkeleton variant="page" label="Loading Workzone…" rows={4}/></div>;
     if (onboarding) return <EmployeeOnboarding key={user.id} user={data.user} requirements={onboarding} onReload={reload} onSignOut={signOut} signOutError={error}/>;
@@ -1348,7 +1380,7 @@ export default function Workhub() {
  {page === 'Task archive' && !isAdmin && <EmployeeTaskArchive key={user.id}/>}
  {page === 'Database health' && isAdmin && <DatabaseHealth/>}
  {page === 'Profile' && <ProfileContracts renderProjectActions={renderProjectActions} key={modal?.type === 'password' ? 'changing-password' : 'profile'} user={user as {id:string;name:string;email:string;role:string;photo?:string|null}} onPasswordChange={() => open('password')} onReload={reload} readOnly={inPreview} focusSection={profileFocus} onClearFocus={() => setProfileFocus('')}/>}
- {page === 'Settings' && <div className="settings-grid"><section className="card settings-card"><div className="setting-icon"><Users size={22}/></div><h2>Your account</h2><p>{user.name}<br />{user.email}</p><div className="setting-line"><span>Role</span><b>{isAdmin ? 'Administrator' : 'Employee'}</b></div><div className="setting-line"><span>Timezone</span><b>Asia/Manila (UTC +08:00)</b></div><div className="setting-line"><span>Session timeout</span><b>30 minutes idle</b></div><button className="button" onClick={() => open('password')}>Change password</button><button className="button" disabled={busy} onClick={() => act('auth/sessions/revoke-others',{},false)}>Sign out other sessions</button>{mode === 'live' && <button className="text-button" onClick={signOut}><LogOut size={15}/>Sign out</button>}</section><section className="card settings-card"><div className="setting-icon"><FileSpreadsheet size={22}/></div><h2>Reports &amp; exports</h2><p>Download branded Excel (.xlsx) workbooks and print-ready PDF (.pdf) reports for your workspace data — with styled headers, KPI summaries, PHP currency formatting, and text-safe task IDs.</p><div className="setting-line"><span>Scope</span><b>{isAdmin ? 'All workspace datasets' : 'Your tasks, timesheets & payroll'}</b></div><div className="setting-line"><span>Formats</span><b>Excel (.xlsx) · PDF (.pdf) · CSV</b></div><div className="heading-actions">{isAdmin ? <><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('all', 'xlsx', true)}><FileSpreadsheet size={15}/>Full workspace (.xlsx)</button><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('all', 'pdf', true)}><FileText size={15}/>Full workspace (.pdf)</button></> : <><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('tasks', 'xlsx', false)}><FileSpreadsheet size={15}/>My tasks (.xlsx)</button><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('payroll', 'pdf', false)}><FileText size={15}/>My payroll (.pdf)</button></>}<button className="button" type="button" onClick={() => open('export')}><Download size={15}/>Open export builder</button></div><small>Excel workbooks preserve leading zeroes in task IDs and prevent formula injection. CSV remains available for single-table datasets.</small></section>{isAdmin && <section className="card settings-card"><div className="setting-icon"><History size={22}/></div><h2>Workspace history</h2><p>A clear record of who changed what, and when.</p><button className="button" onClick={() => showAudit()}>View audit history<ArrowRight size={15}/></button></section>}{String(mode) === 'demo' && <section className="card settings-card"><h2>Explore the employee view</h2><p>This switches your demo perspective only.</p><select aria-label="Demo user" value={user.id} onChange={e => { setData({ ...data, user: users.find((u: Row) => u.id === e.target.value) }); setPage('Overview'); setTimeUser(''); setFilters({ ...filters, employee: '' }); }}>{users.map((u: Row) => <option key={u.id} value={u.id}>{u.name} · {u.role}</option>)}</select><button className="text-button" onClick={() => { setData(demoData()); setToast('Demo reset'); }}>Reset sample workspace</button></section>}</div>}
+ {page === 'Settings' && <div className="settings-grid"><section className="card settings-card"><div className="setting-icon"><Users size={22}/></div><h2>Your account</h2><p>{user.name}<br />{user.email}</p><div className="setting-line"><span>Role</span><b>{isAdmin ? 'Administrator' : 'Employee'}</b></div><div className="setting-line"><span>Timezone</span><b>Asia/Manila (UTC +08:00)</b></div><div className="setting-line"><span>Session timeout</span><b>30 minutes idle</b></div><button className="button" onClick={() => open('password')}>Change password</button><button className="button" disabled={busy} onClick={() => act('auth/sessions/revoke-others',{},false)}>Sign out other sessions</button>{mode === 'live' && <button className="text-button" onClick={signOut}><LogOut size={15}/>Sign out</button>}</section><section className="card settings-card"><div className="setting-icon"><FileSpreadsheet size={22}/></div><h2>Reports &amp; exports</h2><p>Download branded Excel (.xlsx) workbooks and print-ready PDF (.pdf) reports for your workspace data — with styled headers, KPI summaries, PHP currency formatting, and text-safe task IDs.</p><div className="setting-line"><span>Scope</span><b>{isAdmin ? 'All workspace datasets' : 'Your tasks, timesheets & payroll'}</b></div><div className="setting-line"><span>Formats</span><b>Excel (.xlsx) · PDF (.pdf) · CSV</b></div><div className="heading-actions">{isAdmin ? <><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('all', 'xlsx', true)}><FileSpreadsheet size={15}/>Full workspace (.xlsx)</button><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('all', 'pdf', true)}><FileText size={15}/>Full workspace (.pdf)</button></> : <><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('tasks', 'xlsx', false)}><FileSpreadsheet size={15}/>My tasks (.xlsx)</button><button className="button primary" type="button" disabled={downloading} onClick={() => void exportFile('payroll', 'pdf', false)}><FileText size={15}/>My payroll (.pdf)</button></>}<button className="button" type="button" onClick={() => open('export')}><Download size={15}/>Open export builder</button></div><small>Excel workbooks preserve leading zeroes in task IDs and prevent formula injection. CSV remains available for single-table datasets.</small></section>{isAdmin && <section className="card settings-card"><div className="setting-icon"><History size={22}/></div><h2>Workspace history</h2><p>A clear record of who changed what, and when.</p><button className="button" onClick={() => showAudit()}>View audit history<ArrowRight size={15}/></button></section>}{String(mode) === 'demo' && <section className="card settings-card"><h2>Explore the employee view</h2><p>This switches your demo perspective only.</p><select aria-label="Demo user" value={user.id} onChange={e => { setData({ ...data, user: users.find((u: Row) => u.id === e.target.value) }); setPage('Overview'); setTimeUser(''); setFilters({ ...filters, employee: '' }); }}>{users.map((u: Row) => <option key={u.id} value={u.id}>{u.name} · {u.role}</option>)}</select><button className="text-button" onClick={async () => { const { demoData } = await import('@/lib/demo.mjs'); setData(demoData()); setToast('Demo reset'); }}>Reset sample workspace</button></section>}</div>}
  {error && !modal && <div role="alert" className="notice error"><AlertCircle size={18} aria-hidden="true"/>{error}<button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><X size={15} aria-hidden="true"/></button></div>}
  {/* eslint-disable-next-line @next/next/no-img-element */}
  <footer className="page-footer"><span><img className="footer-logo" src={dark ? '/aces-logo-dark.svg' : '/aces-logo.svg'} alt="Aces Intelligence"/> ACES INTELLIGENCE <i /> Work thoughtfully. Build intelligently.</span><span>All times in Asia/Manila (PHT, UTC+8)</span></footer></main>

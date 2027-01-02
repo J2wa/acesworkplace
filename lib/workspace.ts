@@ -12,15 +12,51 @@ import {enrichTaskHours} from './workspace-aggregation';
 import {computeProfileCompletion, profilePhotoUrl} from './profile';
 import type {Row} from '@/lib/workspace-row';
 type SnapshotRows = Row[];
+const EXPECTED_OPTIONAL_TABLES = [
+  'user_profiles',
+  'wz_staff',
+  'payout_profiles',
+  'payout_profile_details',
+  'payment_proofs',
+  'payment_invoice_metadata',
+  'payment_invoice_emails',
+  'wz_links',
+  'wz_staffing',
+  'work_account_controls',
+  'work_account_credentials',
+  'project_account_claiming',
+  'approved_shared_accounts',
+  'dedicated_accounts',
+  'wz_spaces',
+  'wz_roles',
+  'user_onboarding',
+  'contract_templates',
+  'contract_assignments',
+  'contract_signatures',
+  'wz_recruitment_onboardings',
+] as const;
+const OPTIONAL_TABLES_SQL = `SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN (${EXPECTED_OPTIONAL_TABLES.map(name => `'${name}'`).join(',')})`;
+const optionalTablesCache = new WeakMap<object, { names: Set<string>; expiresAt: number }>();
+
+async function getOptionalTables(client: ReturnType<typeof getClient>): Promise<Set<string>> {
+  const cached = optionalTablesCache.get(client);
+  if (cached && Date.now() < cached.expiresAt) return cached.names;
+  const res = await client.execute(OPTIONAL_TABLES_SQL);
+  const names = new Set(res.rows.map(r => String(r.name)));
+  if (names.size === EXPECTED_OPTIONAL_TABLES.length) {
+    optionalTablesCache.set(client, { names, expiresAt: Infinity });
+  } else if (process.env.NODE_ENV === 'production') {
+    optionalTablesCache.set(client, { names, expiresAt: Date.now() + 60_000 });
+  }
+  return names;
+}
+
 export async function snapshot(u: {id:string;role:string;email?:string}, q?: URLSearchParams, opts?: { readOnly?: boolean }) {
   const client = getClient();
   if (!opts?.readOnly) {
     await Promise.all([ensureClaimsSchema(client), ensureClaimDetailsSchema(client)]);
   }
-  const optTablesRes = await client.execute(
-    "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('user_profiles','wz_staff','payout_profiles','payout_profile_details','payment_proofs','payment_invoice_metadata','payment_invoice_emails','wz_links','wz_staffing','work_account_controls','work_account_credentials','project_account_claiming','approved_shared_accounts','dedicated_accounts','wz_spaces','wz_roles','user_onboarding','contract_templates','contract_assignments','contract_signatures','wz_recruitment_onboardings')",
-  );
-  const optNames = new Set(optTablesRes.rows.map(r => String(r.name)));
+  const optNames = await getOptionalTables(client);
   const hasUserProfiles = optNames.has('user_profiles');
   const hasWzStaff = optNames.has('wz_staff');
   const hasPayoutProfiles = optNames.has('payout_profiles');

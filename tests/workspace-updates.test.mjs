@@ -42,3 +42,11 @@ test('updates recur, pause while hidden, recover after errors, and stop on clean
  visible=true;fail=true;await loop.retry();assert.equal(delay,10000);assert.match(reports.at(-1),/Reconnecting/);
  fail=false;await loop.retry();assert.equal(delay,5000);assert.equal(reports.at(-1),'');loop.stop();assert.equal(next,null);await loop.retry();assert.equal(calls,3);
 });
+test('startWorkspaceUpdates honors custom timing options', async () => {
+ let next,delay,visible=true,calls=0;
+ const loop=startWorkspaceUpdates({refresh:async()=>{calls++;},visible:()=>visible,initialDelay:20000,intervalMs:20000,maxDelayMs:60000,hiddenDelayMs:60000,schedule:(fn,ms)=>{next=fn;delay=ms;return 1;},cancel:()=>{next=null;}});
+ assert.equal(delay,20000);
+ await next();assert.equal(calls,1);assert.equal(delay,20000);
+ visible=false;await next();assert.equal(calls,1);assert.equal(delay,60000);
+ loop.stop();
+});
